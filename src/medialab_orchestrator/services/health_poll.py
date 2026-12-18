@@ -28,9 +28,9 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import (
+    NO_HASH_MESSAGE,
     TORRENT_GONE_MESSAGE,
     download_error_message,
-    not_submitted_message,
 )
 from medialab_orchestrator.services.progress import (
     AWAITING_DOWNLOAD,
@@ -188,7 +188,7 @@ class HealthPoller:
     def _flag_if_never_submitted(self, job: PipelineJob) -> None:
         age = self._clock() - datetime.fromisoformat(job.created_at)
         if age.total_seconds() > self._unsubmitted_grace:
-            self._flag(job, not_submitted_message("no torrent hash after submit"))
+            self._flag(job, NO_HASH_MESSAGE)
 
     def _flag(self, job: PipelineJob, reason: str) -> None:
         app_logger.warning("Health poll: job %s needs attention: %s", job.id, reason)

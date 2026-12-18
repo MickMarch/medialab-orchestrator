@@ -5,10 +5,11 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import status as fastapi_status
 from medialab_contracts import MediaType
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
-from medialab_orchestrator.services.attention import NOT_SUBMITTED_PREFIX
+from medialab_orchestrator.services.attention import NO_HASH_MESSAGE, NOT_SUBMITTED_PREFIX
 from medialab_orchestrator.services.health_poll import HealthPoller
 from medialab_orchestrator.store import JobStatus, JobStore
 
@@ -37,13 +38,15 @@ class TestRefusedSubmission:
         self, app_client, store: JobStore, torrent_client: AsyncMock
     ):
         torrent_client.download.side_effect = AppException(
-            status_code=503, code=ErrorCode.SOURCE_UNREACHABLE, detail="source down"
+            status_code=fastapi_status.HTTP_503_SERVICE_UNAVAILABLE,
+            code=ErrorCode.SOURCE_UNREACHABLE,
+            detail="source down",
         )
         resp = app_client.post(
             "/api/v1/download",
             json={"source_url": PAGE_URL, "media_type": "movie", "tmdb_id": 99},
         )
-        assert resp.status_code == 503
+        assert resp.status_code == fastapi_status.HTTP_503_SERVICE_UNAVAILABLE
         assert resp.json()["code"] == ErrorCode.SOURCE_UNREACHABLE.value
         (job,) = store.list_jobs()
         assert job.status is JobStatus.NEEDS_ATTENTION
@@ -76,8 +79,9 @@ class TestHealthPollCatchesHashlessJobs:
 
         flagged = store.get_job_by_id(job.id)
         assert flagged.status is JobStatus.NEEDS_ATTENTION
-        assert flagged.last_error is not None
-        assert flagged.last_error.startswith(NOT_SUBMITTED_PREFIX)
+        # The torrent may have been added without a readable hash: say so,
+        # rather than claim it never reached qBittorrent.
+        assert flagged.last_error == NO_HASH_MESSAGE
 
     async def test_a_fresh_hashless_job_is_left_alone(
         self, store: JobStore, torrent_client: AsyncMock

@@ -2,7 +2,7 @@
 
 A job is born keyed by a surrogate id; the real info-hash is not known up
 front for a ``.torrent``-URL source, so it is stamped from the downloader's
-response (or backfilled by the completion webhook).
+response.
 """
 
 from __future__ import annotations
@@ -52,8 +52,10 @@ async def submit_job(
     The tmdb_id is known at submit, so ``/jobs`` shows "Title (Year)" from the
     start; a metadata hiccup must not block the download, and RESOLVE_META
     backfills it. The downloader returns the hash it resolved (parsed from a
-    magnet, or read back from qBittorrent for a ``.torrent`` URL); when it is
-    missing the completion webhook backfills it.
+    magnet, or read back from qBittorrent for a ``.torrent`` URL). When it is
+    missing nothing backfills it: the completion webhook resolves by hash and
+    orphan-inserts, and the health poll flags the hashless row after the grace
+    period. A refused download flags the row and re-raises.
     """
     try:
         title, year = await resolve_title_year(torrent, payload.media_type, payload.tmdb_id)

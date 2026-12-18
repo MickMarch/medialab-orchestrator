@@ -13,8 +13,14 @@ from enum import Enum
 from medialab_orchestrator.store import JobStatus, PipelineJob
 
 TORRENT_GONE_MESSAGE = "torrent no longer in qBittorrent"
-NOT_SUBMITTED_PREFIX = "download never reached qBittorrent: "
 """Written by the health poll when a job's transfer vanished before completion."""
+NOT_SUBMITTED_PREFIX = "download never reached qBittorrent: "
+"""Written at submit when the downloader refused the download."""
+NO_HASH_MESSAGE = (
+    "no torrent hash recorded after submit; the torrent may have been added without one, "
+    "so check the transfers before redoing it"
+)
+"""Written by the health poll when a job stays hashless past the grace period."""
 
 _DOWNLOAD_ERROR_PREFIX = "qBittorrent state "
 _STEP_SEPARATOR = ": "

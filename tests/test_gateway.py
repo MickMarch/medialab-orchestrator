@@ -8,6 +8,7 @@ from medialab_contracts import MediaType, SubmissionState
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.routers import gateway as gateway_module
 from medialab_orchestrator.services import deletion as deletion_module
+from medialab_orchestrator.services.attention import not_submitted_message
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
 
 HASH = "abcdef0123456789abcdef0123456789abcdef01"
@@ -703,6 +704,32 @@ class TestRedo:
         assert len(store.list_jobs()) == 2
         assert store.get_job_by_id(old.id).status is JobStatus.DELETED
         assert store.get_job_by_id(replacement.id).torrent_hash == self.NEW_HASH
+
+    def test_a_replacement_flagged_while_waiting_is_reused_and_reset(
+        self, app_client, store: JobStore, media, torrent_client, jellyfin_client
+    ):
+        # The poll flags a hashless replacement after the grace period; a later
+        # redo retry must reuse it, not create a second replacement.
+        jellyfin_client.scan.side_effect = AppException(
+            status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="jellyfin down"
+        )
+        old = self._done_movie(store, media)
+        self._redo(app_client, old.id, "movie", 1)
+        replacement = next(job for job in store.list_jobs() if job.id != old.id)
+        store.update_job(
+            replacement.id,
+            status=JobStatus.NEEDS_ATTENTION,
+            last_error=not_submitted_message("no torrent hash after submit"),
+        )
+
+        jellyfin_client.scan.side_effect = None
+        torrent_client.download.return_value = {"status": "success", "torrent_hash": self.NEW_HASH}
+        resp = self._redo(app_client, old.id, "movie", 1)
+        assert resp.json()["job"]["id"] == replacement.id
+        assert len(store.list_jobs()) == 2
+        reused = store.get_job_by_id(replacement.id)
+        assert reused.status is JobStatus.DOWNLOAD_SUBMITTED
+        assert reused.last_error is None
 
     def test_redone_by_on_the_old_job_view(
         self, app_client, store: JobStore, media, torrent_client

@@ -69,8 +69,8 @@ DISMISSED            POST /jobs/{id}/dismiss from FAILED or NEEDS_ATTENTION: a h
 ```
 
 Columns: `id` (surrogate uuid PK), `torrent_hash` (nullable, unique when
-present, lowercase; stamped from the downloader's `POST /download` response
-or backfilled by the webhook `%I`), `seq` (rowid, newest-first ordering),
+present, lowercase; stamped from the downloader's `POST /download` response;
+a completion for an unknown hash orphan-inserts, it never backfills), `seq` (rowid, newest-first ordering),
 `release_name`, `media_type`, `tmdb_id`, `season` and `episode` (nullable search
 scope; both null is the whole title), `resolved_title`, `resolved_year`,
 `source_path` (the on-disk root name from qBittorrent's content path; the display
