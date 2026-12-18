@@ -13,6 +13,7 @@ from enum import Enum
 from medialab_orchestrator.store import JobStatus, PipelineJob
 
 TORRENT_GONE_MESSAGE = "torrent no longer in qBittorrent"
+NOT_SUBMITTED_PREFIX = "download never reached qBittorrent: "
 """Written by the health poll when a job's transfer vanished before completion."""
 
 _DOWNLOAD_ERROR_PREFIX = "qBittorrent state "
@@ -38,6 +39,11 @@ def download_error_message(state: str, resumes: int) -> str:
 def step_error_message(step: JobStatus, detail: str) -> str:
     """Written by the worker when a pipeline step raises."""
     return f"{step.value}{_STEP_SEPARATOR}{detail}"
+
+
+def not_submitted_message(detail: str) -> str:
+    """A job whose download was refused or never got a torrent hash."""
+    return f"{NOT_SUBMITTED_PREFIX}{detail}"
 
 
 def _step_prefix(step: JobStatus) -> str:

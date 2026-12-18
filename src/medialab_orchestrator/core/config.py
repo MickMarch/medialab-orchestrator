@@ -34,6 +34,9 @@ class AppConfig(BaseSettings):
     health_poll_interval_seconds: float = Field(default=300.0)
     auto_resume_max: int = Field(default=3)
     auto_retry_max: int = Field(default=2)
+    # A job still without a torrent hash this long after submit never reached
+    # qBittorrent; the health poll flags it NEEDS_ATTENTION.
+    unsubmitted_grace_seconds: float = Field(default=600.0)
 
     # Follow poll (auto-download for followed shows). 0 pauses the poll.
     follow_poll_interval_seconds: int = Field(default=21600)

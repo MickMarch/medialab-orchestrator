@@ -55,7 +55,9 @@ DONE                 removes the job's (media_type, tmdb_id) from the watchlist 
                      saved (a followed show stays); orphans skip it
 FAILED               any step error; last_error stored; POST /jobs/{id}/retry re-enters
                      from the last good state; the health poll retries it AUTO_RETRY_MAX times
-NEEDS_ATTENTION      the poll's budget for a job is spent; a human retry, redo or dismiss moves it
+NEEDS_ATTENTION      the poll's budget for a job is spent, the downloader refused the submit, or
+                     the job has no torrent hash UNSUBMITTED_GRACE_SECONDS after creation; a
+                     human retry, redo or dismiss moves it
 DELETED              undone via DELETE /jobs/{id} (marks the job's follow_submission ignored), or
                      replaced via POST /jobs/{id}/redo (repoints the submission; from DONE, or from
                      NEEDS_ATTENTION with nothing placed: replacement row created first with
