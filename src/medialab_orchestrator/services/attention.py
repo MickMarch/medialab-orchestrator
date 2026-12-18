@@ -14,6 +14,13 @@ from medialab_orchestrator.store import JobStatus, PipelineJob
 
 TORRENT_GONE_MESSAGE = "torrent no longer in qBittorrent"
 """Written by the health poll when a job's transfer vanished before completion."""
+NOT_SUBMITTED_PREFIX = "download never reached qBittorrent: "
+"""Written at submit when the downloader refused the download."""
+NO_HASH_MESSAGE = (
+    "no torrent hash recorded after submit; the torrent may have been added without one, "
+    "so check the transfers before redoing it"
+)
+"""Written by the health poll when a job stays hashless past the grace period."""
 
 _DOWNLOAD_ERROR_PREFIX = "qBittorrent state "
 _STEP_SEPARATOR = ": "
@@ -38,6 +45,11 @@ def download_error_message(state: str, resumes: int) -> str:
 def step_error_message(step: JobStatus, detail: str) -> str:
     """Written by the worker when a pipeline step raises."""
     return f"{step.value}{_STEP_SEPARATOR}{detail}"
+
+
+def not_submitted_message(detail: str) -> str:
+    """A job whose download was refused or never got a torrent hash."""
+    return f"{NOT_SUBMITTED_PREFIX}{detail}"
 
 
 def _step_prefix(step: JobStatus) -> str:

@@ -90,9 +90,13 @@ async def redo_job(
     """
     _check_redoable(old, payload)
     request = _replacement_request(old, payload)
-    replacement = store.find_replacement(old.id) or create_submitted_job(
-        store, request, redo_of=old.id
-    )
+    replacement = store.find_replacement(old.id)
+    if replacement is None:
+        replacement = create_submitted_job(store, request, redo_of=old.id)
+    elif replacement.status is not JobStatus.DOWNLOAD_SUBMITTED:
+        replacement = store.update_job(
+            replacement.id, status=JobStatus.DOWNLOAD_SUBMITTED, last_error=None
+        )
     watchlist.repoint_submission(old.id, replacement.id)
     deletion = DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin)
     try:

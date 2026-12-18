@@ -51,8 +51,7 @@ class PipelineJob(BaseModel):
 
     ``id`` is a surrogate uuid assigned at creation; ``torrent_hash`` is the
     real BTIH info-hash, which is not known up front for a ``.torrent``-URL
-    download and so is nullable until stamped (by the download readback or the
-    completion webhook).
+    download and so is nullable until stamped by the download readback.
     """
 
     id: str
@@ -369,12 +368,17 @@ class JobStore:
 
     def find_replacement(self, redo_of: str) -> PipelineJob | None:
         """The newest replacement for ``redo_of`` whose download was never
-        submitted (still ``DOWNLOAD_SUBMITTED`` with no hash), else None."""
+        submitted (no hash, still ``DOWNLOAD_SUBMITTED`` or flagged by the
+        health poll while it waited), else None."""
         with self._cursor() as cur:
             row = cur.execute(
                 "SELECT * FROM pipeline_job WHERE redo_of = ? AND torrent_hash IS NULL"
-                " AND status = ? ORDER BY seq DESC LIMIT 1",
-                (redo_of, JobStatus.DOWNLOAD_SUBMITTED.value),
+                " AND status IN (?, ?) ORDER BY seq DESC LIMIT 1",
+                (
+                    redo_of,
+                    JobStatus.DOWNLOAD_SUBMITTED.value,
+                    JobStatus.NEEDS_ATTENTION.value,
+                ),
             ).fetchone()
         return _row_to_job(row) if row is not None else None
 

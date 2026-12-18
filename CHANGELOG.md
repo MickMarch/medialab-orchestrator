@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A job whose download never reached qBittorrent no longer stays
+  `DOWNLOAD_SUBMITTED` forever (MickMarch/medialab#184). A download the
+  downloader refuses flags the job `NEEDS_ATTENTION` with the reason and still
+  returns the error, and the health poll flags any job still without a torrent
+  hash `UNSUBMITTED_GRACE_SECONDS` (default 600) after it was created.
+
 ## [2.0.0] - 2026-11-20
 
 ### Removed

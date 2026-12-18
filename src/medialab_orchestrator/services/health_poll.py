@@ -11,6 +11,7 @@ applies one rule per job (see ``docs/specs/stuck-download-remediation.md``):
 - torrent gone from qBittorrent -> NEEDS_ATTENTION
 - FAILED pipeline job         -> retry, up to ``auto_retry_max`` attempts
 - budget exhausted            -> NEEDS_ATTENTION, and the poll stops touching it
+- no torrent hash past the grace period -> NEEDS_ATTENTION (it never reached qBittorrent)
 
 Every rule is idempotent and a human retry resets the budgets.
 """
@@ -18,6 +19,8 @@ Every rule is idempotent and a human retry resets the budgets.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
@@ -25,6 +28,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import (
+    NO_HASH_MESSAGE,
     TORRENT_GONE_MESSAGE,
     download_error_message,
 )
@@ -69,6 +73,8 @@ class HealthPoller:
         worker: PipelineWorker,
         auto_resume_max: int | None = None,
         auto_retry_max: int | None = None,
+        unsubmitted_grace_seconds: float | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._store = store
         self._torrent = torrent_client
@@ -77,6 +83,8 @@ class HealthPoller:
         # applies at the next tick. Tests pin explicit values.
         self._auto_resume_max_fixed = auto_resume_max
         self._auto_retry_max_fixed = auto_retry_max
+        self._unsubmitted_grace_fixed = unsubmitted_grace_seconds
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     @property
     def _auto_resume_max(self) -> int:
@@ -89,6 +97,12 @@ class HealthPoller:
         if self._auto_retry_max_fixed is not None:
             return self._auto_retry_max_fixed
         return int(config.auto_retry_max)
+
+    @property
+    def _unsubmitted_grace(self) -> float:
+        if self._unsubmitted_grace_fixed is not None:
+            return self._unsubmitted_grace_fixed
+        return float(config.unsubmitted_grace_seconds)
 
     async def run(self) -> None:
         """Tick forever. The interval is read from config before every sleep
@@ -122,6 +136,9 @@ class HealthPoller:
     async def _check(self, job: PipelineJob, transfers: dict[str, dict[str, Any]]) -> None:
         if job.status is JobStatus.FAILED:
             await self._retry_failed(job)
+            return
+        if job.status is JobStatus.DOWNLOAD_SUBMITTED and job.torrent_hash is None:
+            self._flag_if_never_submitted(job)
             return
         if job.status not in AWAITING_DOWNLOAD or job.torrent_hash is None:
             return
@@ -167,6 +184,11 @@ class HealthPoller:
             return
         app_logger.info("Health poll: retrying FAILED job %s (attempt %d)", job.id, job.attempts)
         await self._worker.process(job.torrent_hash)
+
+    def _flag_if_never_submitted(self, job: PipelineJob) -> None:
+        age = self._clock() - datetime.fromisoformat(job.created_at)
+        if age.total_seconds() > self._unsubmitted_grace:
+            self._flag(job, NO_HASH_MESSAGE)
 
     def _flag(self, job: PipelineJob, reason: str) -> None:
         app_logger.warning("Health poll: job %s needs attention: %s", job.id, reason)

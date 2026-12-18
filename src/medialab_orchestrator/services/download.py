@@ -2,7 +2,7 @@
 
 A job is born keyed by a surrogate id; the real info-hash is not known up
 front for a ``.torrent``-URL source, so it is stamped from the downloader's
-response (or backfilled by the completion webhook).
+response.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.schemas.jobs import DownloadRequest
+from medialab_orchestrator.services.attention import not_submitted_message
 from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.store import HashInUseError, JobStatus, JobStore, PipelineJob
 
@@ -51,8 +52,10 @@ async def submit_job(
     The tmdb_id is known at submit, so ``/jobs`` shows "Title (Year)" from the
     start; a metadata hiccup must not block the download, and RESOLVE_META
     backfills it. The downloader returns the hash it resolved (parsed from a
-    magnet, or read back from qBittorrent for a ``.torrent`` URL); when it is
-    missing the completion webhook backfills it.
+    magnet, or read back from qBittorrent for a ``.torrent`` URL). When it is
+    missing nothing backfills it: the completion webhook resolves by hash and
+    orphan-inserts, and the health poll flags the hashless row after the grace
+    period. A refused download flags the row and re-raises.
     """
     try:
         title, year = await resolve_title_year(torrent, payload.media_type, payload.tmdb_id)
@@ -61,11 +64,20 @@ async def submit_job(
     except AppException as exc:
         app_logger.warning("Title resolve at submit failed for %s: %s", job.id, exc.detail)
 
-    result = await torrent.download(
-        source_url=payload.source_url,
-        media_type=payload.media_type,
-        tmdb_id=payload.tmdb_id,
-    )
+    try:
+        result = await torrent.download(
+            source_url=payload.source_url,
+            media_type=payload.media_type,
+            tmdb_id=payload.tmdb_id,
+        )
+    except Exception as exc:
+        # The row exists but no torrent does: flag it so it is not left
+        # DOWNLOAD_SUBMITTED forever, then let the caller see the error.
+        detail = exc.detail if isinstance(exc, AppException) else str(exc)
+        store.update_job(
+            job.id, status=JobStatus.NEEDS_ATTENTION, last_error=not_submitted_message(detail)
+        )
+        raise
     torrent_hash = result.get(_RESPONSE_HASH_KEY) if isinstance(result, dict) else None
     if torrent_hash:
         try:
