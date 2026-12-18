@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-18
+
 ### Fixed
 
 - A job whose download never reached qBittorrent no longer stays
