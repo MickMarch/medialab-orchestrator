@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A person's credits sorted by popularity put guest TV appearances last
+  (MickMarch/medialab#195).
+
 ## [2.1.0] - 2026-12-21
 
 ### Added
