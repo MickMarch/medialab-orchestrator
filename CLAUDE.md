@@ -172,7 +172,7 @@ src/medialab_orchestrator/
 │                numbering (a show's ShowNumbering from the downloader, the follow's
 │                group, release codes),
 │                notify (Discord webhook notice; the one httpx use outside clients/)
-├── routers/     system (/health), search (proxies), discover (annotated proxies), shows, watchlist
+├── routers/     system (/health), search (proxies), discover (annotated proxies), people (title and person pages, people search), shows, watchlist
 │                (saved titles, follow / unfollow / pause / resume / check, the episode view
 │                with submitted + wanted, Retry),
 │                settings (suite settings, local + relayed),
