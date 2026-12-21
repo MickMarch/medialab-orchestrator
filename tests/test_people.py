@@ -91,6 +91,11 @@ class TestPersonPage:
         assert len(body["credits"]) == len(CREDITS) - 20
         assert body["page"] == 3
 
+    def test_page_past_the_end_is_empty_with_total(self, app_client, person, library):
+        body = app_client.get(f"/api/v1/people/{PERSON_ID}", params={"page": 9}).json()
+        assert body["credits"] == []
+        assert body["total"] == len(CREDITS)
+
     def test_page_size_outside_choices_is_422(self, app_client, person, library):
         resp = app_client.get(f"/api/v1/people/{PERSON_ID}", params={"page_size": 15})
         assert resp.status_code == 422

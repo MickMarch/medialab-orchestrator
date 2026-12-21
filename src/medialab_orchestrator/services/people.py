@@ -45,7 +45,7 @@ def _sorted(credits: list[PersonCredit], sort: CreditSort) -> list[PersonCredit]
         return sorted(
             credits, key=lambda c: (c.year or UNDATED_SORT_YEAR, c.popularity), reverse=True
         )
-    return sorted(credits, key=lambda c: c.popularity, reverse=True)
+    return sorted(credits, key=lambda c: (c.popularity, c.tmdb_id), reverse=True)
 
 
 async def credits_page(
