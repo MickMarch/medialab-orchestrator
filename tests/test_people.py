@@ -76,6 +76,12 @@ class TestPersonPage:
         flagged = {c["tmdb_id"] for c in credits if c["in_library"]}
         assert flagged == {1, 3}
 
+    def test_watchlist_flags_on_credits(self, app_client, person, library, watchlist):
+        watchlist.add(MediaType.SHOW, 3, WatchlistAddRequest(title="t3"))
+        credits = app_client.get(f"/api/v1/people/{PERSON_ID}").json()["credits"]
+        saved = {c["tmdb_id"]: c["watchlist_kind"] for c in credits if c["on_watchlist"]}
+        assert saved == {3: WatchlistKind.SAVED.value}
+
     def test_newest_puts_undated_first(self, app_client, person, library):
         body = app_client.get(f"/api/v1/people/{PERSON_ID}", params={"sort": "newest"}).json()
         assert [c["tmdb_id"] for c in body["credits"][:2]] == [4, 2]

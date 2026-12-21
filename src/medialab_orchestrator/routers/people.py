@@ -82,7 +82,13 @@ async def person_page(
         )
     person = await ctx.torrent.person_detail(person_id)
     return await credits_page(
-        person, jellyfin=ctx.jellyfin, page=page, page_size=page_size, sort=sort, kind=kind
+        person,
+        jellyfin=ctx.jellyfin,
+        watchlist=ctx.watchlist,
+        page=page,
+        page_size=page_size,
+        sort=sort,
+        kind=kind,
     )
 
 

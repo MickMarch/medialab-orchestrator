@@ -20,6 +20,7 @@ from medialab_orchestrator.services.discover import (
     library_tmdb_ids,
     watchlist_flags,
 )
+from medialab_orchestrator.store import WatchlistStore
 
 MEDIA_TYPE_BY_KIND: dict[CreditKind, MediaType] = {
     CreditKind.MOVIE: MediaType.MOVIE,
@@ -52,21 +53,30 @@ async def credits_page(
     person: PersonDetail,
     *,
     jellyfin: JellyfinClient,
+    watchlist: WatchlistStore,
     page: int,
     page_size: int,
     sort: CreditSort,
     kind: CreditKind,
 ) -> PersonCreditsPage:
     """Filter by ``kind``, sort, slice page ``page`` (1-based), then badge only
-    that slice: one best-effort library lookup per media type on it."""
+    that slice: one best-effort library lookup and one watchlist read per
+    media type on it."""
     wanted = MEDIA_TYPE_BY_KIND.get(kind)
     matching = [c for c in person.credits if wanted is None or c.media_type is wanted]
     start = (page - 1) * page_size
     shown = _sorted(matching, sort)[start : start + page_size]
     present = list(dict.fromkeys(c.media_type for c in shown))
     libraries = {media_type: await library_tmdb_ids(jellyfin, media_type) for media_type in present}
+    kinds = {media_type: watchlist.keys(media_type) for media_type in present}
     badged = [
-        c.model_copy(update={IN_LIBRARY_KEY: c.tmdb_id in libraries[c.media_type]}) for c in shown
+        c.model_copy(
+            update={
+                **watchlist_flags(kinds[c.media_type], c.tmdb_id),
+                IN_LIBRARY_KEY: c.tmdb_id in libraries[c.media_type],
+            }
+        )
+        for c in shown
     ]
     return PersonCreditsPage(
         **person.model_dump(exclude={"credits"}),
