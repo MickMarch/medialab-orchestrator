@@ -82,6 +82,16 @@ class TestPersonPage:
         saved = {c["tmdb_id"]: c["watchlist_kind"] for c in credits if c["on_watchlist"]}
         assert saved == {3: WatchlistKind.SAVED.value}
 
+    def test_guest_spots_sort_last_by_popularity(self, app_client, torrent_client, library):
+        guest = _credit(9, MediaType.SHOW, "1990", 999.0).model_copy(update={"guest": True})
+        torrent_client.person_detail.return_value = PersonDetail(
+            person_id=PERSON_ID, name="Tom Hanks", credits=[guest, *CREDITS[:3]]
+        )
+        ids = [
+            c["tmdb_id"] for c in app_client.get(f"/api/v1/people/{PERSON_ID}").json()["credits"]
+        ]
+        assert ids == [1, 3, 2, 9]
+
     def test_newest_puts_undated_first(self, app_client, person, library):
         body = app_client.get(f"/api/v1/people/{PERSON_ID}", params={"sort": "newest"}).json()
         assert [c["tmdb_id"] for c in body["credits"][:2]] == [4, 2]
