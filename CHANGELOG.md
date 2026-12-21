@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Title and person pages (MickMarch/medialab#191): `GET /titles/{media_type}/{tmdb_id}`
+  (cast, crew, watchlist and library flags), `GET /people/{person_id}` (credits
+  filtered by kind, sorted by popularity or newest, paged 10, 20 or 50, with
+  the in-library badge) and `GET /search/people`. `TMDB_NOT_FOUND` is relayed
+  as 404.
+
 ## [2.0.1] - 2026-12-18
 
 ### Fixed

@@ -10,8 +10,11 @@ from medialab_contracts import (
     EpisodeGroupsResponse,
     GenresResponse,
     MediaType,
+    PeopleSearchResponse,
+    PersonDetail,
     SeriesEpisodesResponse,
     ShowNumbering,
+    TitleDetail,
     TorrentSearchScope,
     VideosResponse,
 )
@@ -23,6 +26,8 @@ from medialab_orchestrator.core.errors import ErrorCode
 # TMDB outages and out-of-range pages keep their meaning for the UI instead of
 # collapsing into DOWNSTREAM_UNAVAILABLE.
 _DISCOVER_RELAYED = frozenset({ErrorCode.TMDB_UNAVAILABLE, ErrorCode.INVALID_INPUT})
+# A title or person TMDB does not have is a 404 the page can show.
+_LOOKUP_RELAYED = _DISCOVER_RELAYED | {ErrorCode.TMDB_NOT_FOUND}
 # A details page the downloader could not fetch is retryable; the UI says so
 # instead of showing a generic gateway failure.
 _DOWNLOAD_RELAYED = frozenset({ErrorCode.SOURCE_UNREACHABLE})
@@ -103,6 +108,24 @@ class TorrentDownloaderClient(DownstreamClient):
             relay=_DISCOVER_RELAYED,
         )
         return VideosResponse.model_validate(body)
+
+    async def title_detail(self, media_type: MediaType, tmdb_id: int) -> TitleDetail:
+        body = await self.get(
+            f"{API_PREFIX}/search/tmdb/{media_type.value}/{tmdb_id}/full", relay=_LOOKUP_RELAYED
+        )
+        return TitleDetail.model_validate(body)
+
+    async def person_detail(self, person_id: int) -> PersonDetail:
+        body = await self.get(f"{API_PREFIX}/search/tmdb/person/{person_id}", relay=_LOOKUP_RELAYED)
+        return PersonDetail.model_validate(body)
+
+    async def search_people(self, query: str, page: int) -> PeopleSearchResponse:
+        body = await self.get(
+            f"{API_PREFIX}/search/tmdb/people",
+            params={"query": query, "page": page},
+            relay=_DISCOVER_RELAYED,
+        )
+        return PeopleSearchResponse.model_validate(body)
 
     async def discover(
         self,
