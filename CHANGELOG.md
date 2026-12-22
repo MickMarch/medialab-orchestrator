@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-22
+
 ### Added
 
 - A private Discord message when new media is ready, stored in the same step that finishes the job and tracked per person until Discord accepts it: `/notices` routes, `media_notice_detail` and `notice_overdue_minutes` settings, and `notice_warnings` in `GET /health` (MickMarch/medialab#206).
