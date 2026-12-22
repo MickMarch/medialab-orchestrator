@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-22
+
 ### Added
 
 - New files carry a quality label (`Title (Year) [tmdbid-N] - 1080p.mkv`, `Title S01E01 - 1080p.mkv`), so Jellyfin shows several copies as versions of one title. A movie recorded in a cinema is labelled `CAM` (MickMarch/medialab#216).
