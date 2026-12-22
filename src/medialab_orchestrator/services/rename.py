@@ -198,6 +198,11 @@ def quality_label(media_type: MediaType, *files: str) -> str:
     return _UHD_LABELS.get(label, label)
 
 
+def is_unplaceable(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    return suffix in ANY_VIDEO_EXTENSIONS and suffix not in VIDEO_EXTENSIONS
+
+
 def is_unfinished(path: Path) -> bool:
     """A file on its way in, possibly the only copy of it."""
     return path.name.startswith(_UNFINISHED_PREFIX)
@@ -584,7 +589,7 @@ def video_count(plan: RenamePlan) -> int:
 
 def is_started(plan: RenamePlan, tag: str, placed: Collection[Path]) -> bool:
     """Whether applying the plan has moved anything; until then it may be redone."""
-    return any(p.exists() for p in [*placed, *unfinished_copies(plan, tag)])
+    return bool(placed) or any(copy.exists() for copy in unfinished_copies(plan, tag))
 
 
 def apply_plan(
@@ -612,14 +617,17 @@ def apply_plan(
         src.name
         for (src, dest), copy in zip(plan.moves, copies, strict=True)
         if src.suffix.lower() in VIDEO_EXTENSIONS
-        and not (src.exists() or copy.exists() or (dest in placed and dest.exists()))
+        # One that was placed and is gone since was removed on purpose.
+        and not (src.exists() or copy.exists() or dest in placed)
     ]
     if lost:
         raise RenameIncompleteError("Missing from the download folder: " + ", ".join(lost))
     for (src, dest), copy in zip(plan.moves, copies, strict=True):
-        if dest in placed and dest.exists() and not copy.exists():
-            # Whatever is in the download folder now belongs to another job.
-            done.append(dest)
+        if dest in placed and not copy.exists():
+            # Placed earlier, and maybe removed since. Whatever is in the download
+            # folder now belongs to another job.
+            if dest.exists():
+                done.append(dest)
             continue
         if not src.exists() and not copy.exists():
             continue

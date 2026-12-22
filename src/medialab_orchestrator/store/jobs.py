@@ -88,6 +88,13 @@ class PipelineJob(BaseModel):
     created_at: str
     updated_at: str
 
+    @property
+    def files_known(self) -> bool:
+        """Whether an empty ``placed_paths`` means that this job has no files.
+        Jobs from before plans were stored may have placed some without a list;
+        ``dest_path`` then says where."""
+        return bool(self.placed_paths or self.rename_plan or not self.dest_path)
+
 
 # The row order is preserved by a monotonic rowid so "newest first" listing is
 # stable even though the primary key is now an unordered uuid.
@@ -419,6 +426,15 @@ class JobStore:
                 ),
             ).fetchone()
         return _row_to_job(row) if row is not None else None
+
+    def release_path(self, path: str, owner_id: str) -> None:
+        """Take ``path`` from every job but ``owner_id``: it was free when that one
+        took it, so what another job had placed there is gone."""
+        for job in self.list_jobs():
+            kept = [p for p in job.placed_paths if p.casefold() != path.casefold()]
+            if job.id != owner_id and len(kept) != len(job.placed_paths):
+                gone: dict[str, object] = {} if kept else {"dest_path": None}
+                self.update_job(job.id, placed_paths=kept, **gone)
 
     def update_job(self, job_id: str, **fields: object) -> PipelineJob:
         """Patch the named columns on a job (keyed by id), bumping ``updated_at``.

@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deleting an old job no longer takes a newer copy that has since got the same name, nor a download another job is still using (MickMarch/medialab#218).
+- A download with a video type that cannot be placed, such as `.wmv`, fails before anything moves. A retry could report it as done with only its sample placed (MickMarch/medialab#218).
+- A job deleted while it is being processed stays deleted, a season pack finishes when one of its placed episodes was deleted meanwhile, and a half-placed copy no longer makes the next one use a second folder (MickMarch/medialab#218).
+
 ## [2.6.0] - 2026-12-22
 
 ### Added

@@ -25,6 +25,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import step_error_message
+from medialab_orchestrator.services.deletion import SETTLED_STATUSES
 from medialab_orchestrator.services.library_folder import existing_folder
 from medialab_orchestrator.services.metadata import (
     ORPHAN_TMDB_ID,
@@ -40,6 +41,7 @@ from medialab_orchestrator.services.rename import (
     dump_plan,
     free_beside,
     is_started,
+    is_unplaceable,
     list_files,
     load_plan,
     plan_rename,
@@ -52,8 +54,8 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, Watchl
 from medialab_orchestrator.store.notices import NoticeStore
 
 NO_VIDEO = "No video file in {name!r}. It may be fake or packed; it was left where it is, unopened."
+UNPLACEABLE = "Video type not supported, so nothing was moved: {names}"
 _FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED})
-_SETTLED = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 _REENTRY_STATUSES = frozenset(
     {
         JobStatus.DOWNLOAD_SUBMITTED,
@@ -120,6 +122,8 @@ class PipelineWorker:
             # Forward-retry saga: any step failure (a mapped AppException or an
             # unexpected error) marks the job FAILED with the step recorded, so
             # the background task never crashes silently and retry can resume.
+            if self._store.get_job_by_id(job.id).status is JobStatus.DELETED:
+                return self._store.get_job_by_id(job.id)
             detail = exc.detail if isinstance(exc, AppException) else str(exc)
             app_logger.warning(
                 "Job %s failed at %s: %s", job.torrent_hash, job.status.value, detail
@@ -165,6 +169,9 @@ class PipelineWorker:
             if content_path:
                 fields["source_path"] = source_root_name(content_path)
         await self._torrent.remove_transfer(job.torrent_hash)
+        current = self._store.get_job_by_id(job.id)
+        if current.status is not job.status:
+            return current  # deleted meanwhile
         return self._store.update_job(job.id, **fields)
 
     async def _content_path_of(self, torrent_hash: str) -> str | None:
@@ -190,6 +197,9 @@ class PipelineWorker:
             title, year = parse_release_title_year(job.release_name)
         else:
             title, year = await resolve_title_year(self._torrent, job.media_type, job.tmdb_id)
+            current = self._store.get_job_by_id(job.id)
+            if current.status is not job.status:
+                return current  # deleted meanwhile
         return self._store.update_job(
             job.id,
             status=JobStatus.RENAME,
@@ -277,6 +287,14 @@ class PipelineWorker:
                 code=ErrorCode.RENAME_INCOMPLETE,
                 detail=NO_VIDEO.format(name=root_name),
             )
+        unplaced = [f.path.name for f in files if is_unplaceable(f.path)]
+        if unplaced:
+            # Before anything moves: a sample placed alone would look like the movie.
+            raise AppException(
+                status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code=ErrorCode.RENAME_INCOMPLETE,
+                detail=UNPLACEABLE.format(names=", ".join(unplaced)),
+            )
         if plan.extras:
             app_logger.warning(
                 "Job %s: %d video(s) with no episode number placed under %s: %s",
@@ -291,6 +309,7 @@ class PipelineWorker:
         recorded = list(job.placed_paths)
 
         def record(dest: Path) -> None:
+            self._store.release_path(str(dest), job.id)
             if str(dest) not in recorded:
                 recorded.append(str(dest))
                 self._store.update_job(job.id, placed_paths=recorded)
@@ -321,7 +340,7 @@ class PipelineWorker:
         return {
             dest
             for other in self._store.list_jobs()
-            if other.id != job.id and other.rename_plan and other.status not in _SETTLED
+            if other.id != job.id and other.rename_plan and other.status not in SETTLED_STATUSES
             for _, dest in load_plan(other.rename_plan).moves
         }
 
@@ -351,11 +370,12 @@ class PipelineWorker:
                 other.id != job.id
                 and other.status is JobStatus.DONE
                 and other.media_type is MediaType.MOVIE
-                and not other.placed_paths
+                and not other.files_known
                 and other.dest_path == str(folder)
             ):
                 found = [str(f.path) for f in list_files(folder)]
-                self._store.update_job(other.id, placed_paths=found)
+                gone: dict[str, object] = {} if found else {"dest_path": None}
+                self._store.update_job(other.id, placed_paths=found, **gone)
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")
