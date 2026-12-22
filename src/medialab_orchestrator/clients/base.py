@@ -78,6 +78,24 @@ class DownstreamClient:
         accept: tuple[int, ...] = (),
         relay: frozenset[ErrorCode] = _NO_RELAY,
     ) -> Any:
+        """The parsed JSON body, or ``None`` when there is none."""
+        response = await self.send(
+            method, path, params=params, json=json, accept=accept, relay=relay
+        )
+        if response is None or not response.content:
+            return None
+        return response.json()
+
+    async def send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        accept: tuple[int, ...] = (),
+        relay: frozenset[ErrorCode] = _NO_RELAY,
+    ) -> httpx.Response | None:
         """``accept`` lists non-2xx statuses that mean "already in the wanted
         state" for an idempotent action; they return ``None`` instead of raising.
         ``relay`` lists downstream error codes surfaced as-is (status and code)
@@ -117,9 +135,7 @@ class DownstreamClient:
                 code=ErrorCode.DOWNSTREAM_UNAVAILABLE,
                 detail=f"{self._name} is unreachable.",
             ) from exc
-        if not response.content:
-            return None
-        return response.json()
+        return response
 
     async def get(
         self,

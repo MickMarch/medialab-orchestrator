@@ -25,6 +25,9 @@ class AppConfig(BaseSettings):
     medialab_jellyfin_api_key: str | None = Field(default=None)
 
     media_mount_path: str = Field(default="/media")
+    # The same folder as the host names it, which is how Jellyfin does too.
+    # Deleting from the library is refused without it.
+    media_host_dir: str | None = Field(default=None)
     db_path: str = Field(default="./data/orchestrator.db")
     # Runtime setting overrides (see core/settings.py); lives on the data volume.
     settings_path: str = Field(default="./data/settings.json")

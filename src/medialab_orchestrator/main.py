@@ -25,6 +25,7 @@ from medialab_orchestrator.routers import (
     credentials,
     discover,
     gateway,
+    library,
     notices,
     people,
     search,
@@ -134,6 +135,7 @@ app.include_router(system.router, prefix=API_PREFIX)
 app.include_router(search.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(discover.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+app.include_router(library.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(shows.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(watchlist.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(gateway.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])

@@ -27,7 +27,7 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
 SCAN_UPDATE_DELETED = "Deleted"
 _TORRENT_MAY_REMAIN = frozenset({JobStatus.DOWNLOAD_SUBMITTED, JobStatus.DOWNLOADING})
-_PLACED = frozenset({JobStatus.SCAN, JobStatus.DONE})
+PLACED_STATUSES = frozenset({JobStatus.SCAN, JobStatus.DONE})
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ def plan_deletion(job: PipelineJob) -> DeletionPlan:
     placed: list[str] = list(job.placed_paths)
     scan_path: str | None = None
     refused: str | None = None
-    if job.status in _PLACED and not placed:
+    if job.status in PLACED_STATUSES and not placed:
         if job.media_type is MediaType.MOVIE and job.dest_path:
             placed = [job.dest_path]
         else:
@@ -86,7 +86,7 @@ def plan_deletion(job: PipelineJob) -> DeletionPlan:
     )
 
 
-def _remove_path(path: Path, root: Path) -> None:
+def remove_path(path: Path, root: Path) -> None:
     if not _within(path, root) or path.resolve() == root.resolve():
         raise AppException(
             status_code=fastapi_status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -99,7 +99,7 @@ def _remove_path(path: Path, root: Path) -> None:
         path.unlink()
 
 
-def _prune_empty_parents(path: Path, root: Path) -> None:
+def prune_empty_parents(path: Path, root: Path) -> None:
     parent = path.parent
     while _within(parent, root) and parent.resolve() != root.resolve():
         if parent.exists() and any(parent.iterdir()):
@@ -145,11 +145,11 @@ class DeletionService:
             # The download folder sits under staging (or, for legacy jobs, under
             # the library root); the guard is whichever root contains it.
             base = staging_root(root) if _within(folder, staging_root(root)) else root
-            await asyncio.to_thread(_remove_path, folder, base)
+            await asyncio.to_thread(remove_path, folder, base)
         for placed in plan.placed_paths:
             path = Path(placed)
-            await asyncio.to_thread(_remove_path, path, root)
-            await asyncio.to_thread(_prune_empty_parents, path, root)
+            await asyncio.to_thread(remove_path, path, root)
+            await asyncio.to_thread(prune_empty_parents, path, root)
         if plan.scan_path:
             await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
         app_logger.info("Deleted job %s: %s", job.id, plan)

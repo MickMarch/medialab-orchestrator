@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /library` lists every title Jellyfin holds. `POST /library/deletion-plan` and `POST /library/delete` remove a movie, show, season or episode whether or not a job placed it, after listing every file (MickMarch/medialab#187).
+
 ## [2.4.0] - 2026-12-22
 
 ### Added

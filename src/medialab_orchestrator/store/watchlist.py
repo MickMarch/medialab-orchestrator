@@ -13,7 +13,7 @@ from __future__ import annotations
 import builtins
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -408,6 +408,14 @@ class WatchlistStore:
             cur.execute(
                 _RECORD_SUBMISSION,
                 (tmdb_id, season, episode, job_id, SubmissionState.SUBMITTED.value, _now()),
+            )
+
+    def ignore_episodes(self, tmdb_id: int, episodes: Iterable[EpisodeKeyTuple]) -> None:
+        """Episodes deleted from the library stay off the wanted list."""
+        with self._cursor() as cur:
+            cur.executemany(
+                _RECORD_SUBMISSION,
+                [(tmdb_id, s, e, None, SubmissionState.IGNORED.value, _now()) for s, e in episodes],
             )
 
     def ignore_submission_for_job(self, job_id: str) -> None:
