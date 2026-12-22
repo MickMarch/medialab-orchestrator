@@ -152,11 +152,21 @@ class TorrentDownloaderClient(DownstreamClient):
         return GenresResponse.model_validate(body)
 
     async def search_torrents(
-        self, query: str, scope: TorrentSearchScope, *, alt_query: str | None = None
+        self,
+        query: str,
+        scope: TorrentSearchScope,
+        *,
+        alt_query: str | None = None,
+        title: str | None = None,
+        year: int | None = None,
     ) -> Any:
-        return await self.get(
-            f"{API_PREFIX}/search/torrents", params=_search_params(query, scope, alt_query)
-        )
+        """``title`` and ``year`` only mark which results are for that title."""
+        params = _search_params(query, scope, alt_query)
+        if title:
+            params["title"] = title
+        if year is not None:
+            params["year"] = year
+        return await self.get(f"{API_PREFIX}/search/torrents", params=params)
 
     async def search_progress(
         self, query: str, scope: TorrentSearchScope, *, alt_query: str | None = None

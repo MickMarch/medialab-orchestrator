@@ -216,3 +216,28 @@ class TestDownloaderRequestCalls:
         await client.pick_torrent("Severance", season=1, resolution="1080p", min_seeders=10)
         params = dict(seen[0].url.params)
         assert (params["media_type"], params["season"]) == ("show", "1")
+
+
+@pytest.mark.asyncio
+async def test_search_torrents_sends_title_and_year_only_when_given():
+    import httpx
+    from medialab_contracts import TorrentSearchScope
+
+    from medialab_orchestrator.clients.torrent_downloader import TorrentDownloaderClient
+
+    seen: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"data": {}})
+
+    client = TorrentDownloaderClient()
+    client._base_url = "http://downloader.test"
+    client._transport = httpx.MockTransport(handler)
+    scope = TorrentSearchScope(media_type=MediaType.SHOW)
+    await client.search_torrents("Lost", scope)
+    await client.search_torrents("Lost", scope, title="Lost", year=2004)
+    assert seen == [
+        {"query": "Lost", "media_type": "show"},
+        {"query": "Lost", "media_type": "show", "title": "Lost", "year": "2004"},
+    ]

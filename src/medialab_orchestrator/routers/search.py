@@ -103,10 +103,14 @@ async def search_torrents(
     season: int | None = None,
     episode: int | None = None,
     alt_query: str | None = None,
+    title: str | None = None,
+    year: int | None = None,
     ctx: AppContext = Depends(get_context),
 ) -> Any:
     scope = _scope_or_422(media_type, season, episode)
-    return await ctx.torrent.search_torrents(query, scope, alt_query=alt_query)
+    return await ctx.torrent.search_torrents(
+        query, scope, alt_query=alt_query, title=title, year=year
+    )
 
 
 @router.get(
