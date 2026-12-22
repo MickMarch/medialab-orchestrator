@@ -264,6 +264,41 @@ async def test_a_title_that_cannot_be_placed_makes_unknown_videos_count(library,
     assert library.left() == ["Movies/Shared/B.mkv"]
 
 
+async def test_one_version_of_a_movie_goes_and_the_other_stays(library, service, store):
+    movie = library.movie("Dune (2021)/Dune (2021) - 2160p.mkv")
+    other = library._file("Movies/Dune (2021)/Dune (2021) - 1080p.mkv")
+    library.files[movie].append(other)
+    library.titles[movie].paths = [f.path for f in library.files[movie]]
+    library.write(
+        "Movies/Dune (2021)/poster.jpg",
+        "Movies/Dune (2021)/Dune (2021) - 1080p.srt",
+        "Movies/Dune (2021)/Dune (2021) - 2160p.srt",
+    )
+    await _delete(service, movie, path=other.path)
+    assert library.left() == [
+        "Movies/Dune (2021)/Dune (2021) - 2160p.mkv",
+        "Movies/Dune (2021)/Dune (2021) - 2160p.srt",
+        "Movies/Dune (2021)/poster.jpg",
+    ]
+    assert [f.path for f in (await service.files(movie)).files] == [library.titles[movie].path]
+
+
+async def test_an_episode_with_a_version_left_is_not_marked_deleted(
+    library, service, watchlist, followed
+):
+    show = library.show("Show", ("S01E01 - 1080p.mkv", 1, 1), ("S01E01 - 720p.mkv", 1, 1))
+    await _delete(service, show, path=library.files[show][1].path)
+    assert library.left() == ["Shows/Show/S01E01 - 1080p.mkv"]
+    assert watchlist.submissions(TMDB_ID) == {}
+
+
+async def test_a_path_that_is_not_one_of_the_title_is_refused(library, service):
+    movie = library.movie("Dune/Dune.mkv")
+    other = library.movie("Other/Other.mkv")
+    selection = LibrarySelection(item_id=movie, path=library.titles[other].path)
+    assert (await service.plan(selection)).refused == NOTHING_SELECTED
+
+
 # --- what is refused ---
 
 

@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -227,6 +227,8 @@ def _listing(targets: list[Path], root: Path) -> tuple[list[str], int]:
 
 
 def _selected(files: list[LibraryFile], selection: LibrarySelection) -> list[LibraryFile]:
+    if selection.path is not None:
+        files = [f for f in files if f.path == selection.path]
     if selection.season is None:
         return files
     in_season = [f for f in files if f.season == selection.season]
@@ -264,6 +266,14 @@ def _episode_numbers(file: LibraryFile) -> range:
 
 def _episode_keys(files: list[LibraryFile]) -> list[tuple[int, int]]:
     return [(f.season, e) for f in files if f.season is not None for e in _episode_numbers(f)]
+
+
+def _episodes_going(
+    files: list[LibraryFile], goes: Callable[[LibraryFile], bool]
+) -> list[tuple[int, int]]:
+    """The episodes of the files that go, except those another version stays for."""
+    staying = set(_episode_keys([f for f in files if not goes(f)]))
+    return [e for e in _episode_keys([f for f in files if goes(f)]) if e not in staying]
 
 
 def _placed_paths(job: PipelineJob) -> list[Path]:
@@ -345,6 +355,7 @@ class LibraryService:
             item_id=selection.item_id,
             season=selection.season,
             episode=selection.episode,
+            path=selection.path,
             title=title.title,
             media_type=title.media_type,
             tmdb_id=title.tmdb_id,
@@ -357,7 +368,7 @@ class LibraryService:
         if not config.media_host_dir:
             return refuse(HOST_FOLDER_UNKNOWN)
         chosen = _selected(files, selection)
-        if not chosen and selection.season is None:
+        if not chosen and selection.season is None and selection.path is None:
             chosen = _leftover_folder(title)
         if not chosen:
             return refuse(NOTHING_SELECTED)
@@ -392,7 +403,9 @@ class LibraryService:
             videos,
             root=root,
             kept=kept,
-            only_known_videos=selection.season is not None or unplaced,
+            only_known_videos=selection.season is not None
+            or selection.path is not None
+            or unplaced,
         )
         target_keys = [_key(target.relative_to(root).parts) for target in targets]
         if any(_covers(target, other) for target in target_keys for other in kept):
@@ -422,7 +435,7 @@ class LibraryService:
             targets=targets,
             videos=set(videos),
             # Jellyfin may list one file once per episode in it.
-            episodes=_episode_keys([f for f in files if key(f.path) in video_keys]),
+            episodes=_episodes_going(files, lambda f: key(f.path) in video_keys),
             jobs=jobs,
             torrents=torrents,
         )
