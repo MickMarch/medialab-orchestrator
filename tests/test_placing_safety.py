@@ -8,11 +8,18 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from medialab_contracts import LibraryTitle, LibraryTitlesResponse, MediaType, ShowNumbering
+from medialab_contracts import (
+    LibraryDeletionPlan,
+    LibraryTitle,
+    LibraryTitlesResponse,
+    MediaType,
+    ShowNumbering,
+)
 
 from medialab_orchestrator.core.config import config
+from medialab_orchestrator.services import library as library_module
 from medialab_orchestrator.services import rename as rename_module
-from medialab_orchestrator.services.deletion import DeletionService
+from medialab_orchestrator.services.deletion import DeletionService, plan_deletion
 from medialab_orchestrator.services.library import removal_targets
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus
@@ -800,3 +807,130 @@ async def test_delete_during_meta(media, store, env):
     assert store.get_job_by_id(a.id).status is JobStatus.DELETED, store.get_job_by_id(
         a.id
     ).last_error
+
+
+async def download(worker, store, root, rel, h, text, mt=MediaType.MOVIE, f="m.mkv"):
+    write(rename_module.staging_root(root) / rel / f, text)
+    j = job(store, rel, h, mt)
+    await worker.process(h)
+    return store.get_job_by_id(j.id)
+
+
+async def released(worker, store, root):
+    a = await download(worker, store, root, "Dune.2021.1080p.A", A, "a")
+    (root / NAME / X).unlink()
+    b = await download(worker, store, root, "Dune.2021.1080p.B", B, "BBB")
+    a = store.get_job_by_id(a.id)
+    assert a.placed_paths == [] and a.files_known and len(b.placed_paths) == 1
+    return a, b
+
+
+async def test_released_job_reclaims_folder_on_third_copy(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    a, b = await released(worker, store, root)
+    await download(worker, store, root, "Dune.2021.720p.C", "c" * 40, "CCCC")
+    await deletion(store, env).execute(a)
+    assert {"BBB", "CCCC"} <= set(texts(root).values()), (
+        store.get_job_by_id(a.id).placed_paths,
+        texts(root),
+    )
+
+
+async def test_library_failed_delete_gives_folder_to_released_job(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    a, b = await released(worker, store, root)
+    folder = root / NAME
+    jobs = [
+        j
+        for j in store.list_jobs()
+        if any(library_module._within_any(p, [folder]) for p in library_module._placed_paths(j))
+    ]
+    view = LibraryDeletionPlan(
+        item_id="1" * 32, title="Dune", media_type=MediaType.MOVIE, tmdb_id=ID
+    )
+    t = LibraryTitle(
+        item_id="1" * 32, media_type=MediaType.MOVIE, title="Dune", tmdb_id=ID, path="x"
+    )
+    svc = library_module.LibraryService(
+        store=store, watchlist=None, torrent_client=None, jellyfin_client=None
+    )
+    svc._update_jobs(
+        library_module._Plan(view=view, title=t, root=root, targets=[folder], jobs=jobs)
+    )  # nothing could be deleted
+    assert store.get_job_by_id(a.id).placed_paths == [], store.get_job_by_id(a.id).placed_paths
+
+
+@pytest.mark.parametrize("mt", [MediaType.MOVIE, MediaType.SHOW])
+async def test_old_empty_list_says_deleted_but_keeps_files(media, store, env, mt):
+    root = media / ("Movies" if mt is MediaType.MOVIE else "Shows")
+    p = write(root / "Dune (2021)/Dune (2021).mkv", "old")
+    a = job(store, "Dune.2021", A, mt)
+    store.update_job(a.id, status=JobStatus.DONE, dest_path=str(p.parent), placed_paths=[])
+    pl = plan_deletion(store.get_job_by_id(a.id))
+    assert pl.refused or pl.placed_paths, pl
+
+
+async def test_null_movie_still_deletes(media, store, env):
+    root = media / "Movies"
+    p = write(root / "Dune (2021)/Dune (2021).mkv", "old")
+    a = job(store, "Dune.2021", A)
+    store.update_job(a.id, status=JobStatus.DONE, dest_path=str(p.parent))
+    await deletion(store, env).execute(a)
+    assert not texts(root)
+
+
+async def test_retry_after_removal_takes_other_download(media, store, env):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    jellyfin.scan.side_effect = RuntimeError("down")
+    a = await download(worker, store, root, "Dune.2021.1080p", A, "a")
+    assert a.status is JobStatus.FAILED
+    jellyfin.scan.side_effect = None
+    (root / NAME / X).unlink()
+    f = write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "BBB half")
+    job(store, "Dune.2021.1080p", B)
+    await worker.process(A)
+    assert f.exists(), texts(root)
+
+
+async def test_delete_during_stop_seeding(media, store, env):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv")
+    a = job(store, "Dune.2021.1080p", A)
+    go, hold = asyncio.Event(), asyncio.Event()
+    n = []
+
+    async def slow(*a, **k):
+        if not n:
+            n.append(1)
+            go.set()
+            await hold.wait()
+
+    torrent.remove_transfer.side_effect = slow
+    p = asyncio.create_task(worker.process(A))
+    await go.wait()
+    await deletion(store, env).execute(a)
+    hold.set()
+    await p
+    j = store.get_job_by_id(a.id)
+    assert j.status is JobStatus.DELETED, j.last_error
+
+
+async def test_show_release(media, store, env):
+    worker = env[0]
+    root = media / "Shows"
+    a = await download(
+        worker, store, root, "Dune.S01.1080p.A", A, "e1", MediaType.SHOW, "Dune.S01E01.mkv"
+    )
+    Path(a.placed_paths[0]).unlink()
+    await download(
+        worker, store, root, "Dune.S01.1080p.B", B, "BBB", MediaType.SHOW, "Dune.S01E01.mkv"
+    )
+    await download(
+        worker, store, root, "Dune.S01.720p.C", "c" * 40, "CC", MediaType.SHOW, "Dune.S01E01.mkv"
+    )
+    await deletion(store, env).execute(a)
+    assert set(texts(root).values()) == {"BBB", "CC"}

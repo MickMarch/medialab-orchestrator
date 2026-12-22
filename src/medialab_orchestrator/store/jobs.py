@@ -19,7 +19,7 @@ from enum import Enum
 from pathlib import Path
 
 from medialab_contracts import MediaType
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class JobStatus(str, Enum):
@@ -76,9 +76,6 @@ class PipelineJob(BaseModel):
     rename_plan: str | None = None
     """Every move of the download, written before the first one, so that a retry
     finishes exactly these."""
-    files_known: bool = Field(default=False, exclude=True)
-    """Whether ``placed_paths`` was ever written. Empty then means that no file is
-    left to this job, not that its files are unknown."""
     deleted_at: str | None = None
     deleted_hash: str | None = None
     """The info-hash a DELETED job used to own, kept for the record. The live
@@ -90,6 +87,13 @@ class PipelineJob(BaseModel):
     """When a human dismissed the job; set with ``DISMISSED``."""
     created_at: str
     updated_at: str
+
+    @property
+    def files_known(self) -> bool:
+        """Whether an empty ``placed_paths`` means that this job has no files.
+        Jobs from before plans were stored may have placed some without a list;
+        ``dest_path`` then says where."""
+        return bool(self.placed_paths or self.rename_plan or not self.dest_path)
 
 
 # The row order is preserved by a monotonic rowid so "newest first" listing is
@@ -429,7 +433,8 @@ class JobStore:
         for job in self.list_jobs():
             kept = [p for p in job.placed_paths if p.casefold() != path.casefold()]
             if job.id != owner_id and len(kept) != len(job.placed_paths):
-                self.update_job(job.id, placed_paths=kept)
+                gone: dict[str, object] = {} if kept else {"dest_path": None}
+                self.update_job(job.id, placed_paths=kept, **gone)
 
     def update_job(self, job_id: str, **fields: object) -> PipelineJob:
         """Patch the named columns on a job (keyed by id), bumping ``updated_at``.
@@ -488,7 +493,6 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         seeding_removed_at=row["seeding_removed_at"],
         placed_paths=json.loads(row["placed_paths"]) if row["placed_paths"] else [],
         rename_plan=row["rename_plan"],
-        files_known=row["placed_paths"] is not None,
         deleted_at=row["deleted_at"],
         deleted_hash=row["deleted_hash"],
         redo_of=row["redo_of"],

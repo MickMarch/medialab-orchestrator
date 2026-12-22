@@ -169,6 +169,9 @@ class PipelineWorker:
             if content_path:
                 fields["source_path"] = source_root_name(content_path)
         await self._torrent.remove_transfer(job.torrent_hash)
+        current = self._store.get_job_by_id(job.id)
+        if current.status is not job.status:
+            return current  # deleted meanwhile
         return self._store.update_job(job.id, **fields)
 
     async def _content_path_of(self, torrent_hash: str) -> str | None:
@@ -367,11 +370,12 @@ class PipelineWorker:
                 other.id != job.id
                 and other.status is JobStatus.DONE
                 and other.media_type is MediaType.MOVIE
-                and not other.placed_paths
+                and not other.files_known
                 and other.dest_path == str(folder)
             ):
                 found = [str(f.path) for f in list_files(folder)]
-                self._store.update_job(other.id, placed_paths=found)
+                gone: dict[str, object] = {} if found else {"dest_path": None}
+                self._store.update_job(other.id, placed_paths=found, **gone)
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")

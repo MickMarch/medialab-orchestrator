@@ -282,7 +282,7 @@ def _episodes_going(
 
 def _placed_paths(job: PipelineJob) -> list[Path]:
     """A movie from before placed files were recorded has only its folder."""
-    if not job.placed_paths and job.media_type is MediaType.MOVIE and job.dest_path:
+    if not job.files_known and job.media_type is MediaType.MOVIE and job.dest_path:
         return [Path(job.dest_path)]
     return [Path(path) for path in job.placed_paths]
 

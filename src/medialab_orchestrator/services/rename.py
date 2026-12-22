@@ -623,9 +623,11 @@ def apply_plan(
     if lost:
         raise RenameIncompleteError("Missing from the download folder: " + ", ".join(lost))
     for (src, dest), copy in zip(plan.moves, copies, strict=True):
-        if dest in placed and dest.exists() and not copy.exists():
-            # Whatever is in the download folder now belongs to another job.
-            done.append(dest)
+        if dest in placed and not copy.exists():
+            # Placed earlier, and maybe removed since. Whatever is in the download
+            # folder now belongs to another job.
+            if dest.exists():
+                done.append(dest)
             continue
         if not src.exists() and not copy.exists():
             continue
