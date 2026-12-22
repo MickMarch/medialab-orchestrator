@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-22
+
 ### Fixed
 
 - Deleting an old job no longer takes a newer copy that has since got the same name, nor a download another job is still using (MickMarch/medialab#218).
