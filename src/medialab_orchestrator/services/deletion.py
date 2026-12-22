@@ -32,6 +32,7 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
 SCAN_UPDATE_DELETED = "Deleted"
 _TORRENT_MAY_REMAIN = frozenset({JobStatus.DOWNLOAD_SUBMITTED, JobStatus.DOWNLOADING})
+SETTLED_STATUSES = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 PLACED_STATUSES = frozenset({JobStatus.SCAN, JobStatus.DONE})
 
 
@@ -65,12 +66,15 @@ def plan_deletion(job: PipelineJob) -> DeletionPlan:
         job.status in _TORRENT_MAY_REMAIN or job.seeding_removed_at is None
     )
     root_name = usable_root_name(job.source_path) or usable_root_name(job.release_name)
-    download_folder = str(staging_root(root) / root_name) if root_name else None
+    # Placing a stored plan ends with the download folder gone; one of that name
+    # now is another job's.
+    cleared = job.status is JobStatus.DONE and job.rename_plan is not None
+    download_folder = str(staging_root(root) / root_name) if root_name and not cleared else None
 
     placed: list[str] = list(job.placed_paths)
     scan_path: str | None = None
     refused: str | None = None
-    if job.status in PLACED_STATUSES and not placed:
+    if job.status in PLACED_STATUSES and not placed and not job.files_known:
         if job.media_type is MediaType.MOVIE and job.dest_path:
             placed = [job.dest_path]
         else:
@@ -138,6 +142,15 @@ class DeletionService:
         async with self._store.files_lock:
             return await self._execute(self._store.get_job_by_id(job.id))
 
+    def _used_by_another(self, job: PipelineJob, root_name: str) -> bool:
+        return any(
+            root_name in (other.source_path, other.release_name)
+            for other in self._store.list_jobs()
+            if other.id != job.id
+            and other.media_type is job.media_type
+            and other.status not in SETTLED_STATUSES
+        )
+
     async def _execute(self, job: PipelineJob) -> PipelineJob:
         plan = plan_deletion(job)
         if plan.refused:
@@ -149,7 +162,7 @@ class DeletionService:
         root = _media_root(job.media_type)
         if plan.torrent and job.torrent_hash:
             await self._torrent.remove_transfer(job.torrent_hash, delete_files=True)
-        if plan.download_folder:
+        if plan.download_folder and not self._used_by_another(job, Path(plan.download_folder).name):
             await asyncio.to_thread(remove_path, Path(plan.download_folder), staging_root(root))
         not_placed: set[str] = set()
         if job.rename_plan:

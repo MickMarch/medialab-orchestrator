@@ -618,3 +618,185 @@ async def test_redo_name_after_nfo(media, store, env):
     write(rename_module.staging_root(root) / "Dune.2021.1080p.B/m.mkv", "b")
     job(store, "Dune.2021.1080p.B", B)
     assert (await worker.process(B)).placed_paths[0].endswith("- 1080p.mkv")
+
+
+def deletion(store, env):
+    return DeletionService(store=store, torrent_client=env[1], jellyfin_client=env[2])
+
+
+X = f"{NAME} - 1080p.mkv"
+
+
+async def crash_before_rename(worker, monkeypatch):
+    real = Path.rename
+
+    def rn(self, d):
+        raise Crash
+
+    monkeypatch.setattr(Path, "rename", rn)
+    with pytest.raises(Crash):
+        await worker.process(A)
+    monkeypatch.setattr(Path, "rename", real)
+
+
+@pytest.mark.parametrize("then", ["retry", "delete"])
+async def test_recorded_then_foreign(media, store, env, monkeypatch, then):
+    worker = env[0]
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "ours")
+    a = job(store, "Dune.2021.1080p", A)
+    await crash_before_rename(worker, monkeypatch)
+    write(root / NAME / X, "FOREIGN")
+    if then == "retry":
+        d = await worker.process(A)
+        assert d.status is JobStatus.FAILED and "ours" in texts(root).values()
+        await deletion(store, env).execute(d)
+    else:
+        await deletion(store, env).execute(a)
+    assert list(texts(root).values()) == ["FOREIGN"]
+    assert not store.files_lock.locked()
+
+
+async def test_lock_free_after_errors(media, store, env, monkeypatch):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    a = job(store, "nothing", A)
+    await worker.process(A)
+    assert not store.files_lock.locked() and not worker._active
+    write(rename_module.staging_root(root) / "nothing/m.mkv")
+    monkeypatch.setattr(
+        rename_module.shutil, "rmtree", lambda *_: (_ for _ in ()).throw(OSError("x"))
+    )
+    with pytest.raises(OSError):
+        await deletion(store, env).execute(a)
+    assert not store.files_lock.locked()
+
+
+async def test_many_mixed_no_deadlock(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    hs = [c * 40 for c in "0123456789"]
+    js = []
+    for i, h in enumerate(hs):
+        write(rename_module.staging_root(root) / f"Dune.2021.1080p.{i}/m.mkv", h[:3] + "z" * i)
+        js.append(job(store, f"Dune.2021.1080p.{i}", h))
+    await asyncio.wait_for(
+        asyncio.gather(
+            *[worker.process(h) for h in hs for _ in "ab"],
+            *[deletion(store, env).execute(j) for j in js[:4]],
+            return_exceptions=True,
+        ),
+        20,
+    )
+    keep = {h[:3] + "z" * i for i, h in enumerate(hs) if i >= 4}
+    assert keep <= set(texts(root).values()), texts(root)
+    assert all(store.get_job_by_id(j.id).status is JobStatus.DELETED for j in js[:4]), [
+        (store.get_job_by_id(j.id).status, store.get_job_by_id(j.id).last_error) for j in js[:4]
+    ]
+
+
+async def test_partly_placed_replan(media, store, env, monkeypatch):
+    worker = env[0]
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    write(s / "m.mkv", "THE MOVIE")
+    write(s / "sample.mkv", "smp")
+    job(store, "Dune.2021.1080p", A)
+    u = lock(monkeypatch, "sample.mkv")
+    await worker.process(A)
+    u()
+    (root / NAME / X).unlink()
+    write(s / "extra.mkv", "e")  # same number of videos again
+    d = await worker.process(A)
+    assert d.status is not JobStatus.DONE, (d.placed_paths, texts(root))
+
+
+async def test_unplaceable_video_reported_done(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    write(s / "dune.wmv", "THE WHOLE MOVIE")
+    write(s / "sample.mkv", "smp")
+    job(store, "Dune.2021.1080p", A)
+    assert (await worker.process(A)).status is JobStatus.FAILED
+    d = await worker.process(A)
+    assert d.status is not JobStatus.DONE, (d.placed_paths, texts(root))
+
+
+async def test_old_job_owns_replacement(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p.A/m.mkv", "a")
+    a = job(store, "Dune.2021.1080p.A", A)
+    await worker.process(A)
+    (root / NAME / X).unlink()  # removed in Jellyfin or Explorer
+    write(rename_module.staging_root(root) / "Dune.2021.1080p.B/m.mkv", "BBB")
+    job(store, "Dune.2021.1080p.B", B)
+    await worker.process(B)
+    await deletion(store, env).execute(a)
+    assert "BBB" in texts(root).values(), texts(root)
+
+
+async def test_delete_done_job_takes_other_staging(media, store, env):
+    worker = env[0]
+    root = media / "Movies"
+    f = rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv"
+    write(f, "a")
+    a = job(store, "Dune.2021.1080p", A)
+    await worker.process(A)
+    write(f, "BBB")
+    job(store, "Dune.2021.1080p", B)
+    await deletion(store, env).execute(a)
+    assert f.exists()
+
+
+async def test_part_splits_folder(media, store, env, monkeypatch):
+    worker = env[0]
+    root = media / "Movies"
+    write(root / "Dune (2021)/Dune (2021).mkv", "old")
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "ours")
+    job(store, "Dune.2021.1080p", A)
+    await crash_before_rename(worker, monkeypatch)
+    write(rename_module.staging_root(root) / "Dune.2021.720p/m.mkv", "b")
+    job(store, "Dune.2021.720p", B)
+    assert Path((await worker.process(B)).dest_path).name == "Dune (2021)"
+
+
+async def test_pack_stuck_after_library_delete(media, store, env, monkeypatch):
+    worker = env[0]
+    root = media / "Shows"
+    s = rename_module.staging_root(root) / "Dune.S01"
+    write(s / "Dune.S01E01.1080p.mkv", "e1")
+    write(s / "Dune.S01E02.1080p.mkv", "e2")
+    write(s / "Dune.S01E03.1080p.mkv", "e3")
+    job(store, "Dune.S01", A, MediaType.SHOW)
+    u = lock(monkeypatch, "Dune.S01E03.1080p.mkv")
+    await worker.process(A)
+    u()
+    next(root.rglob("*E01*.mkv")).unlink()
+    d = await worker.process(A)
+    assert d.status is JobStatus.DONE, d.last_error
+
+
+async def test_delete_during_meta(media, store, env):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv")
+    a = job(store, "Dune.2021.1080p", A)
+    go, hold = asyncio.Event(), asyncio.Event()
+    val = torrent.tmdb_detail.return_value
+
+    async def slow(*a, **k):
+        go.set()
+        await hold.wait()
+        return val
+
+    torrent.tmdb_detail.side_effect = slow
+    p = asyncio.create_task(worker.process(A))
+    await go.wait()
+    await deletion(store, env).execute(a)
+    hold.set()
+    await p
+    assert store.get_job_by_id(a.id).status is JobStatus.DELETED, store.get_job_by_id(
+        a.id
+    ).last_error
