@@ -443,6 +443,28 @@ class TestSearchAltQuery:
         assert torrent_client.search_torrents.await_args.kwargs["alt_query"] == "The Mummy 2026"
 
 
+class TestSearchTitleMatch:
+    def test_title_and_year_forwarded_and_flag_returned(
+        self, app_client, torrent_client: AsyncMock
+    ):
+        body = {"data": {"720p": [{"fileName": "Boiling Point 2023 S01", "titleMatch": True}]}}
+        torrent_client.search_torrents.return_value = body
+        resp = app_client.get(
+            "/api/v1/search/torrents",
+            params={
+                "query": "Boiling Point",
+                "media_type": "show",
+                "title": "Boiling Point",
+                "year": 2023,
+            },
+        )
+        assert resp.status_code == 200
+        assert resp.json() == body
+        kwargs = torrent_client.search_torrents.await_args.kwargs
+        assert kwargs["title"] == "Boiling Point"
+        assert kwargs["year"] == 2023
+
+
 class TestDownloadReleaseName:
     def test_release_name_stored_at_submit(self, app_client, torrent_client: AsyncMock):
         torrent_client.download.return_value = {"status": "success", "torrent_hash": HASH}
