@@ -193,6 +193,19 @@ async def test_a_file_already_gone_is_skipped(library, service):
     assert library.left() == ["Shows/Show/S02E01.mkv"]
 
 
+async def test_a_show_left_with_metadata_only_can_be_cleared(library, service):
+    show = library.show("Show")
+    library.write("Shows/Show/tvshow.nfo", "Shows/Show/Season 01/S01E01.nfo")
+    await _delete(service, show)
+    assert library.left() == []
+
+
+async def test_a_show_without_episodes_keeps_videos_jellyfin_has_not_seen(library, service):
+    show = library.show("Show")
+    library.write("Shows/Show/S01E01.mkv")
+    assert (await service.plan(LibrarySelection(item_id=show))).refused == NOTHING_SELECTED
+
+
 # --- what is refused ---
 
 

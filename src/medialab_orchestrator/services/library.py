@@ -163,6 +163,15 @@ def _selected(files: list[LibraryFile], selection: LibrarySelection) -> list[Lib
     return [f for f in in_season if selection.episode in _episode_numbers(f)]
 
 
+def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
+    """The folder of a title whose videos are gone. Jellyfin lists it for as
+    long as the metadata files are there."""
+    folder = local_path(title.path, title.media_type)
+    if folder is None or not folder.is_dir() or _other_videos(folder, set()):
+        return []
+    return [LibraryFile(path=title.path)]
+
+
 def _episode_numbers(file: LibraryFile) -> range:
     if file.episode is None:
         return range(0)
@@ -224,6 +233,8 @@ class LibraryService:
             return _Plan(view=view.model_copy(update={"refused": reason}), title=title, root=root)
 
         chosen = _selected(files, selection)
+        if not chosen and selection.season is None:
+            chosen = _leftover_folder(title)
         if not chosen:
             return refuse(NOTHING_SELECTED)
         located = [(f, local_path(f.path, title.media_type)) for f in chosen]
