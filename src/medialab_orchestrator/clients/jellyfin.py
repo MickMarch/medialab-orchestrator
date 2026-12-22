@@ -7,14 +7,18 @@ from typing import Any
 from medialab_contracts import (
     API_PREFIX,
     LibraryEpisodesResponse,
+    LibraryFilesResponse,
+    LibraryTitlesResponse,
     LibraryTmdbIdsResponse,
     MediaType,
 )
 
 from medialab_orchestrator.clients.base import DownstreamClient
 from medialab_orchestrator.core.config import config
+from medialab_orchestrator.core.errors import ErrorCode
 
 _SCAN_UPDATE_TYPE_CREATED = "Created"
+_RELAYED = frozenset({ErrorCode.TITLE_NOT_FOUND})
 
 
 class JellyfinClient(DownstreamClient):
@@ -54,3 +58,19 @@ class JellyfinClient(DownstreamClient):
     async def library_episodes(self, tmdb_id: int) -> LibraryEpisodesResponse:
         body = await self.get(f"{API_PREFIX}/library/episodes", params={"tmdb_id": tmdb_id})
         return LibraryEpisodesResponse.model_validate(body)
+
+    async def library_titles(self) -> LibraryTitlesResponse:
+        return LibraryTitlesResponse.model_validate(await self.get(f"{API_PREFIX}/library/titles"))
+
+    async def library_title_files(self, item_id: str) -> LibraryFilesResponse:
+        body = await self.get(f"{API_PREFIX}/library/titles/{item_id}/files", relay=_RELAYED)
+        return LibraryFilesResponse.model_validate(body)
+
+    async def library_poster(self, item_id: str) -> tuple[bytes, str]:
+        """The image and its content type."""
+        response = await self.send(
+            "GET", f"{API_PREFIX}/library/titles/{item_id}/poster", relay=_RELAYED
+        )
+        if response is None:
+            return b"", ""
+        return response.content, response.headers.get("Content-Type", "")
