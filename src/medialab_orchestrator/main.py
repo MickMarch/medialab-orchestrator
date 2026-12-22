@@ -25,6 +25,7 @@ from medialab_orchestrator.routers import (
     credentials,
     discover,
     gateway,
+    notices,
     people,
     search,
     settings,
@@ -77,6 +78,7 @@ app: FastAPI = FastAPI(
         {"name": "Shows", "description": "A show's seasons and episodes with library state."},
         {"name": "Watchlist", "description": "One shared list of titles saved for later."},
         {"name": "Gateway", "description": "Download submission, transfers, jobs, storage."},
+        {"name": "Notices", "description": "Media-ready Discord messages and their delivery."},
         {"name": "Webhooks", "description": "qBittorrent completion entry point."},
     ],
     lifespan=lifespan,
@@ -137,6 +139,7 @@ app.include_router(watchlist.router, prefix=API_PREFIX, dependencies=[Depends(ve
 app.include_router(gateway.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(settings.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(webhooks.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+app.include_router(notices.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(credentials.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 
 

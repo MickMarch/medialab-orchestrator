@@ -1,4 +1,4 @@
-"""Credential health aggregation, transition notices, the ledger, and the report route."""
+"""Credential health aggregation, transition posted, the ledger, and the report route."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def ledger(tmp_path: Path) -> CredentialLedger:
 
 
 @pytest.fixture
-def notices() -> list[tuple[str, str]]:
+def posted() -> list[tuple[str, str]]:
     return []
 
 
@@ -49,10 +49,10 @@ def monitor(
     torrent_client: AsyncMock,
     jellyfin_client: AsyncMock,
     ledger: CredentialLedger,
-    notices: list[tuple[str, str]],
+    posted: list[tuple[str, str]],
 ) -> CredentialMonitor:
     async def notifier(url: str, content: str) -> None:
-        notices.append((url, content))
+        posted.append((url, content))
 
     return CredentialMonitor(
         torrent_client=torrent_client,
@@ -117,7 +117,7 @@ class TestTransitions:
         monitor: CredentialMonitor,
         torrent_client: AsyncMock,
         jellyfin_client: AsyncMock,
-        notices: list[tuple[str, str]],
+        posted: list[tuple[str, str]],
         ledger: CredentialLedger,
         mocker,
     ) -> None:
@@ -126,33 +126,33 @@ class TestTransitions:
         torrent_client.health.return_value = _health(tmdb_api_key="invalid", qb_api_key="ok")
         asyncio.run(monitor.tick())
         asyncio.run(monitor.tick())
-        assert notices == [(WEBHOOK, invalid_notice(CREDENTIAL_TMDB_API_KEY, ""))]
+        assert posted == [(WEBHOOK, invalid_notice(CREDENTIAL_TMDB_API_KEY, ""))]
         assert ledger.last_seen[CREDENTIAL_TMDB_API_KEY] == "invalid"
         torrent_client.health.return_value = _health(tmdb_api_key="ok", qb_api_key="ok")
         asyncio.run(monitor.tick())
-        assert notices[-1] == (WEBHOOK, restored_notice(CREDENTIAL_TMDB_API_KEY))
-        assert len(notices) == 2
+        assert posted[-1] == (WEBHOOK, restored_notice(CREDENTIAL_TMDB_API_KEY))
+        assert len(posted) == 2
 
     def test_unreachable_is_not_a_transition(
         self,
         monitor: CredentialMonitor,
         torrent_client: AsyncMock,
         jellyfin_client: AsyncMock,
-        notices,
+        posted,
         mocker,
     ) -> None:
         mocker.patch.object(module.config, "discord_notify_webhook_url", WEBHOOK)
         torrent_client.health.return_value = None
         jellyfin_client.health.return_value = None
         asyncio.run(monitor.tick())
-        assert notices == []
+        assert posted == []
 
     def test_no_webhook_means_no_post_but_states_remembered(
         self,
         monitor: CredentialMonitor,
         torrent_client: AsyncMock,
         jellyfin_client: AsyncMock,
-        notices,
+        posted,
         ledger,
         mocker,
     ) -> None:
@@ -160,7 +160,7 @@ class TestTransitions:
         torrent_client.health.return_value = _health(tmdb_api_key="invalid")
         jellyfin_client.health.return_value = _health()
         asyncio.run(monitor.tick())
-        assert notices == []
+        assert posted == []
         assert ledger.last_seen[CREDENTIAL_TMDB_API_KEY] == "invalid"
 
     def test_ledger_survives_a_restart(self, tmp_path: Path) -> None:

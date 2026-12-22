@@ -11,7 +11,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import Enum
@@ -237,10 +237,38 @@ class JobStore:
             cur = conn.cursor()
             yield cur
             conn.commit()
+        except BaseException:
+            # The shared connection outlives the failure; without this its next
+            # commit would keep half of the abandoned step.
+            conn.rollback()
+            raise
         finally:
             self._lock.release()
             if self._shared is None:
                 conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Cursor]:
+        """One all-or-nothing step on the job database, for the stores that share it."""
+        with self._cursor() as cur:
+            yield cur
+
+    def finish_job(
+        self, job_id: str, *, in_same_step: Callable[[sqlite3.Cursor, PipelineJob], None]
+    ) -> PipelineJob:
+        """Mark the job DONE together with ``in_same_step``: both are kept or neither."""
+        with self._cursor() as cur:
+            cur.execute(
+                "UPDATE pipeline_job SET status = ?, last_error = NULL, updated_at = ?"
+                " WHERE id = ?",
+                (JobStatus.DONE.value, _now(), job_id),
+            )
+            row = cur.execute("SELECT * FROM pipeline_job WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                raise JobNotFoundError(f"No job with id {job_id}")
+            job = _row_to_job(row)
+            in_same_step(cur, job)
+        return job
 
     def create_job(
         self,

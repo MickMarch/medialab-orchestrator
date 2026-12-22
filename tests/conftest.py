@@ -19,6 +19,7 @@ from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.notices import NoticeStore
 
 TEST_API_KEY = "test-api-key"
 
@@ -33,6 +34,12 @@ def store() -> JobStore:
 def watchlist() -> WatchlistStore:
     """A fresh in-memory watchlist store, isolated per test."""
     return WatchlistStore(db_path=":memory:")
+
+
+@pytest.fixture
+def notices(store: JobStore) -> NoticeStore:
+    """Shares the job store's database, as in production."""
+    return NoticeStore(store)
 
 
 @pytest.fixture
@@ -53,6 +60,7 @@ def jellyfin_client() -> AsyncMock:
 @pytest.fixture
 def context(
     store: JobStore,
+    notices: NoticeStore,
     watchlist: WatchlistStore,
     torrent_client: AsyncMock,
     jellyfin_client: AsyncMock,
@@ -62,6 +70,7 @@ def context(
         watchlist=watchlist,
         torrent_client=torrent_client,
         jellyfin_client=jellyfin_client,
+        notices=notices,
     )
     follow_poller = FollowPoller(
         store=store,
@@ -72,6 +81,7 @@ def context(
     return AppContext(
         store=store,
         watchlist=watchlist,
+        notices=notices,
         torrent=torrent_client,
         jellyfin=jellyfin_client,
         worker=worker,

@@ -41,6 +41,7 @@ from medialab_orchestrator.services.rename import (
     usable_root_name,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store.notices import NoticeStore
 
 _REENTRY_STATUSES = frozenset(
     {
@@ -68,8 +69,10 @@ class PipelineWorker:
         watchlist: WatchlistStore,
         torrent_client: TorrentDownloaderClient,
         jellyfin_client: JellyfinClient,
+        notices: NoticeStore,
     ) -> None:
         self._store = store
+        self._notices = notices
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
@@ -237,7 +240,7 @@ class PipelineWorker:
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")
-        done = self._store.update_job(job.id, status=JobStatus.DONE, last_error=None)
+        done = self._notices.finish_job(job.id, config.media_notice_detail)
         self._forget_saved(done)
         return done
 

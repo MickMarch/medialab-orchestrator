@@ -4,11 +4,12 @@ import time
 
 from fastapi import APIRouter, Depends, Request
 from fastapi import status as fastapi_status
-from medialab_contracts import CredentialState
+from medialab_contracts import CredentialState, NoticeWarning
 from pydantic import BaseModel
 
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.limiter import limiter
+from medialab_orchestrator.services.notices import notice_warnings
 from medialab_orchestrator.store import JobStatus
 
 router = APIRouter(tags=["System"])
@@ -31,6 +32,8 @@ class HealthResponse(BaseModel):
     vpn_interface_bound: bool = False
     credentials: dict[str, CredentialState] = {}
     """Per-credential health across the workers and the bot; only ``invalid`` needs a human."""
+    notice_warnings: list[NoticeWarning] = []
+    """Why media-ready messages need a look; empty when all is well."""
 
 
 @router.get(
@@ -55,4 +58,5 @@ async def health_check(request: Request, ctx: AppContext = Depends(get_context))
         needs_attention=len(ctx.store.list_jobs(status=JobStatus.NEEDS_ATTENTION)),
         vpn_interface_bound=vpn_bound,
         credentials=credentials,
+        notice_warnings=notice_warnings(ctx.notices),
     )

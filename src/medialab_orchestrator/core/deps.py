@@ -21,12 +21,14 @@ from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.health_poll import HealthPoller
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.notices import NoticeStore
 
 
 @dataclass
 class AppContext:
     store: JobStore
     watchlist: WatchlistStore
+    notices: NoticeStore
     torrent: TorrentDownloaderClient
     jellyfin: JellyfinClient
     worker: PipelineWorker
@@ -39,10 +41,15 @@ def build_context() -> AppContext:
     """Construct the production context from config."""
     store = JobStore(db_path=config.db_path)
     watchlist = WatchlistStore(db_path=config.db_path)
+    notices = NoticeStore(store)
     torrent = TorrentDownloaderClient()
     jellyfin = JellyfinClient()
     worker = PipelineWorker(
-        store=store, watchlist=watchlist, torrent_client=torrent, jellyfin_client=jellyfin
+        store=store,
+        watchlist=watchlist,
+        torrent_client=torrent,
+        jellyfin_client=jellyfin,
+        notices=notices,
     )
     # Budgets are read from config on every tick so runtime settings apply live.
     poller = HealthPoller(store=store, torrent_client=torrent, worker=worker)
@@ -57,6 +64,7 @@ def build_context() -> AppContext:
     return AppContext(
         store=store,
         watchlist=watchlist,
+        notices=notices,
         torrent=torrent,
         jellyfin=jellyfin,
         worker=worker,

@@ -36,6 +36,11 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/health` | Public. Reachability of both downstream services, `needs_attention` (jobs waiting on a human), `vpn_interface_bound` (torrent-downloader's VPN assertion; `false` whenever the downloader is unreachable) and `credentials`: per-key health (`ok`, `invalid`, `unreachable`, `unknown`) for the TMDB, qBittorrent and Jellyfin keys as the workers report them, plus the bot's Discord login result. Only `invalid` needs a human. |
+| `GET` | `/notices/pending` | Messages waiting to be sent, already worded; also marks the bot as seen. |
+| `POST` | `/notices/results` | What Discord said about each: `sent`, `failed` or `retry`. |
+| `GET` | `/notices` | Undelivered and recent messages, and any warnings. |
+| `POST` | `/notices/{id}/retry`, `/notices/test` | Send a failed message again; queue a test message. |
+| `PUT`, `DELETE` | `/notices/recipients/{discord_user_id}` | Turn messages on or off for one person. |
 | `POST` | `/credentials/{name}` | The bot reports its Discord login result as a `CredentialState`; worker-owned names are refused with 422. |
 | `GET` | `/search/tmdb?query=` | Proxy to torrent-downloader; each result gains `on_watchlist`, `watchlist_kind` and best-effort `in_library` (TMDB `tv` matches `show`). No job created. |
 | `GET` | `/search/tmdb/{movie|show}/{tmdb_id}` | Proxy. Show detail carries the season list. |
@@ -101,6 +106,8 @@ tick of the loop it tunes.
 | `follow_pack_timeout_seconds` | 5 to 120 | 30 | Search timeout for a season pack pick. |
 | `follow_pack_retry_timeout_seconds` | 5 to 120 | 90 | Timeout when the user retries a missing pack with a longer search. |
 | `follow_pack_retry_minimum_seeders` | 0 to 1000 | 5 | Seeder floor when the user retries a missing pack with fewer seeders. |
+| `media_notice_detail` | `off`, `discreet`, `full` | `discreet` | What the Discord message says when new media is ready. |
+| `notice_overdue_minutes` | 5 to 1440 | 60 | Minutes an undelivered message or a silent bot is allowed before a warning. |
 
 ## Follow poll and the Discord notice
 
@@ -119,11 +126,25 @@ endpoint) and the next tick runs that one attempt. Every other season is asked
 for episode by episode in air order with `follow_minimum_seeders`. Each
 candidate is submitted exactly as `POST /download` would. `NO_CANDIDATE` moves
 on; a downloader error stops that show until the next tick. When
-`DISCORD_NOTIFY_WEBHOOK_URL` is set, every submission posts
-`Following <title>: submitted S02E05 (<release name>)` (or `S02` for a pack)
-to that channel webhook, and a missing pack posts
+`DISCORD_NOTIFY_WEBHOOK_URL` is set, a missing pack posts
 `Following <title>: no season pack found for S02; choose how to continue on the Watchlist`.
 Unset means no notice; see the workspace [secrets map](../docs/secrets.md).
+
+## Media-ready messages
+
+When a job reaches `DONE`, a message for everyone who ran `/notifications on`
+is stored in the same database step. medialab-bot collects waiting messages,
+sends them privately and reports what Discord said. A message is `waiting`
+until Discord accepts it (`sent`) or refuses it for good (`failed`, with the
+reason); a disconnect, rate limit or outage keeps it waiting. Downloads that
+finish before the bot collects share one message. Sent messages are kept 30
+days; the others stay until they are delivered or the person turns messages off.
+`GET /health` lists `notice_warnings` when a message failed, one is overdue, or
+the bot has gone quiet.
+
+`media_notice_detail` sets the wording: `off`, `discreet` (no titles, the
+default) or `full`. The gateway words every message, so a title never leaves it
+at `discreet`.
 
 ## Wiring the qBittorrent completion hook
 

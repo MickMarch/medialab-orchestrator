@@ -1,4 +1,4 @@
-"""Discord notices for follow submissions: one webhook POST, never raising.
+"""Discord wording, and the channel webhook: one POST, never raising.
 
 The only httpx use outside ``clients/``: a webhook is not a medialab service
 with a key and an error envelope, so the downstream client base does not fit.
@@ -7,15 +7,39 @@ with a key and an error envelope, so the downstream client base does not fit.
 from __future__ import annotations
 
 import httpx
+from medialab_contracts import MediaType, NoticeDetail
 
 from medialab_orchestrator.core.logger import app_logger
+from medialab_orchestrator.store.jobs import PipelineJob
 
 _TIMEOUT_SECONDS = 10.0
 _CONTENT_KEY = "content"
+# Discord refuses a longer message.
+MESSAGE_MAX_LENGTH = 2000
+_DISCREET_MESSAGE = "Check web UI for new media"
+TEST_MESSAGE = "Test message: media notices reach you here"
 
 
-def follow_notice(title: str, code: str, release_name: str) -> str:
-    return f"Following {title}: submitted {code} ({release_name})"
+def media_notice(job: PipelineJob) -> str:
+    """One finished download, such as ``Stick Season 2 Episode 3 available``."""
+    parts = [job.resolved_title or job.release_name]
+    if job.media_type is MediaType.SHOW and job.season is not None:
+        parts.append(f"Season {job.season}")
+        if job.episode is not None:
+            parts.append(f"Episode {job.episode}")
+    return f"{' '.join(parts)} available"
+
+
+def media_message(lines: list[str], detail: NoticeDetail) -> str:
+    """One message for all ``lines``. Anything but ``full`` names no title."""
+    if detail is not NoticeDetail.FULL:
+        return _DISCREET_MESSAGE
+    message = "\n".join(lines)
+    shown = len(lines)
+    while len(message) > MESSAGE_MAX_LENGTH and shown:
+        shown -= 1
+        message = "\n".join([*lines[:shown], f"and {len(lines) - shown} more, see the web UI"])
+    return message
 
 
 async def post_discord(webhook_url: str, content: str) -> None:

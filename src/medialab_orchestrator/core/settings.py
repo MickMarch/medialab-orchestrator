@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from medialab_contracts import (
+    NoticeDetail,
     SettingSource,
     SettingSpec,
     SettingType,
@@ -26,9 +27,13 @@ SERVICE_NAME = "medialab-orchestrator"
 _APPLIES_NEXT_TICK = "next health-poll tick"
 _APPLIES_NEXT_FOLLOW_TICK = "next follow tick"
 
+_APPLIES_NEXT_NOTICE = "next message"
+
 _ONE_HOUR_SECONDS = 3600
 _ONE_WEEK_SECONDS = 7 * 24 * _ONE_HOUR_SECONDS
 _ONE_WEEK_HOURS = 7 * 24
+_MIN_OVERDUE_MINUTES = 5
+_MAX_OVERDUE_MINUTES = 24 * 60
 _MAX_SUBMISSIONS_PER_TICK = 20
 _MAX_SEEDERS = 1000
 # Bounded like torrent-downloader's search_timeout_seconds, which these override per search.
@@ -123,6 +128,24 @@ SETTINGS: tuple[SettingSpec, ...] = (
         max=_MAX_SEEDERS,
         description="Seeder floor when the user retries a missing pack with fewer seeders.",
         applies=_APPLIES_NEXT_FOLLOW_TICK,
+    ),
+    SettingSpec(
+        key="media_notice_detail",
+        type=SettingType.CHOICE,
+        choices=[detail.value for detail in NoticeDetail],
+        description=(
+            "Discord message when new media is ready: off, discreet (no titles) "
+            "or full (names the title)."
+        ),
+        applies=_APPLIES_NEXT_NOTICE,
+    ),
+    SettingSpec(
+        key="notice_overdue_minutes",
+        type=SettingType.INT,
+        min=_MIN_OVERDUE_MINUTES,
+        max=_MAX_OVERDUE_MINUTES,
+        description="Minutes an undelivered message or a silent bot is allowed before a warning.",
+        applies="immediately",
     ),
 )
 
