@@ -526,8 +526,8 @@ class TestApplyPlan:
 
     def test_rerun_is_a_noop(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        apply_plan(plan, tag="job")
-        apply_plan(plan, tag="job")
+        done = apply_plan(plan, tag="job")
+        assert apply_plan(plan, tag="job", placed=done) == done
         assert (tmp_path / "Show (2019)" / "Season 01" / "Show S01E01.mkv").read_text() == "ep1"
 
 
@@ -582,10 +582,10 @@ class TestInterruptedMove:
 
     def test_a_finished_plan_leaves_a_new_download_of_the_same_name(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        apply_plan(plan, tag="job")
+        done = apply_plan(plan, tag="job")
         plan.source.mkdir()
         (plan.source / "another.mkv").write_text("other job")
-        assert apply_plan(plan, tag="job") == [plan.moves[0][1]]
+        assert apply_plan(plan, tag="job", placed=done) == done
         assert (plan.source / "another.mkv").exists()
 
     def test_a_plan_survives_being_stored(self, tmp_path: Path):

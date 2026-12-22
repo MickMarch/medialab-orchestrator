@@ -63,13 +63,22 @@ _UHD_LABELS = {"4K": "2160p", "8K": "4320p"}
 """Jellyfin sorts versions by labels that end in ``p`` or ``i`` only."""
 _YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\b")
 _CAM = re.compile(
-    r"(?i)\b(?:(?:hd|hq)?[ ._-]?cam(?:[ ._-]?rip)?|(?:hd)?ts(?:[ ._-]?rip)?|telesync|telecine"
-    r"|(?:hd)?tc|dvd[ ._-]?scr|scr|screener|pre[ ._-]?dvd(?:[ ._-]?rip)?|pdvd(?:[ ._-]?rip)?)\b"
+    r"(?i)\b(?:(?:hd|hq)[ ._-]?cam(?:[ ._-]?rip)?|cam[ ._-]?rip|hd[ ._-]?t[sc](?:[ ._-]?rip)?"
+    r"|telesync|telecine|dvd[ ._-]?scr|screener|pre[ ._-]?dvd(?:[ ._-]?rip)?"
+    r"|pdvd(?:[ ._-]?rip)?)\b"
 )
+_CAM_WORD = re.compile(r"(?i)\bcam\b")
+"""Also a word in titles, so it counts only after a year."""
+_CAM_SHORT = re.compile(r"(?i)\b(?:ts(?:[ ._-]?rip)?|tc|scr)\b")
+"""Short enough to be a release group or a tag as well."""
 _HOME_SOURCE = re.compile(
-    r"(?i)\b(?:blu[ ._-]?ray|(?:bd|br|dvd)[ ._-]?rip|web(?:[ ._-]?(?:dl|rip))?|remux|hdtv)\b"
+    r"(?i)\b(?:blu[ ._-]?ray|(?:bd|br|dvd|web)[ ._-]?rip|web[ ._-]?dl|(?:bd)?remux|hdtv|uhd|dvd[59]"
+    r"|amzn|nf|dsnp|hmax|atvp|hulu)\b"
 )
-_UNFINISHED_TEMPLATE = ".medialab-{tag}-{index}.part"
+_WEB = re.compile(r"(?i)\bweb\b")
+_RELEASE_GROUP = re.compile(r"-\s*\w+(?:\s*\[[^\]]*\])?\s*$")
+_UNFINISHED_PREFIX = ".medialab-"
+_UNFINISHED_TEMPLATE = _UNFINISHED_PREFIX + "{tag}-{index}.part"
 _TMDB_ID_TEMPLATE = " [tmdbid-{tmdb_id}]"
 _DISC_SUFFIX = re.compile(r"(?i)-cd\d\b")
 _DISC = re.compile(r"(?i)[ ._-]*\b(?:cd|dvd|disc|disk)[ ._-]?(?P<number>[1-9])\b")
@@ -155,18 +164,26 @@ def title_dir(title: str, year: int, tmdb_id: int = 0) -> str:
     return name
 
 
-def _is_cam(name: str) -> bool:
-    """Whether a release name says it was copied before the home release. The
-    title comes before the year and may hold the same words; a name that also
-    claims a home source is not taken for a cam, since cams get replaced."""
-    year = _YEAR.search(name)
-    said = name[year.end() :] if year else name
-    return _CAM.search(said) is not None and _HOME_SOURCE.search(said) is None
+def _is_cam(names: Sequence[str]) -> bool:
+    """Whether a release says it was copied before the home release. Unsure means
+    no, since cams get replaced: one name with a home source settles it, the
+    title before the year does not count, nor does a release group."""
+    if any(_HOME_SOURCE.search(name) for name in names):
+        return False
+    after_year = [name[years[-1].end() :] for name in names if (years := [*_YEAR.finditer(name)])]
+    said = after_year or names
+    if any(_CAM.search(text) for text in said) or any(map(_CAM_WORD.search, after_year)):
+        return True
+    return not any(_WEB.search(name) for name in names) and any(
+        _CAM_SHORT.search(_RELEASE_GROUP.sub("", text)) for text in said
+    )
 
 
 def _without_extension(name: str) -> str:
-    """``.ts`` is a video extension and also how a telesync is named."""
+    """``.ts`` is a video extension; ``.TS`` is how a telesync is named."""
     stem, dot, extension = name.rpartition(".")
+    if extension == extension.upper() and extension.lower() == "ts":
+        return name
     return stem if dot and f".{extension.lower()}" in ANY_VIDEO_EXTENSIONS else name
 
 
@@ -174,15 +191,20 @@ def quality_label(media_type: MediaType, *files: str) -> str:
     """The version label from the first name that tells: ``CAM`` for a movie
     recorded in a cinema, else the resolution as Jellyfin sorts it, else empty."""
     names = [_without_extension(name) for name in files if name]
-    if media_type is MediaType.MOVIE and any(map(_is_cam, names)):
+    if media_type is MediaType.MOVIE and _is_cam(names):
         return CAM_LABEL
     found = (PTN.parse(name).get("resolution") for name in names)
     label = next((str(resolution) for resolution in found if resolution), "")
     return _UHD_LABELS.get(label, label)
 
 
+def is_unfinished(path: Path) -> bool:
+    """A file on its way in, possibly the only copy of it."""
+    return path.name.startswith(_UNFINISHED_PREFIX)
+
+
 IsFree = Callable[[Path, str], bool]
-"""Whether no file in this folder has this name, or belongs to one that has."""
+"""Whether no video in this folder has this name, and no track belongs to it."""
 
 
 def _anywhere(_folder: Path, _stem: str) -> bool:
@@ -196,13 +218,14 @@ def _has_name(file_name: str, stem: str) -> bool:
 
 
 def free_beside(reserved: Collection[Path]) -> IsFree:
-    """Free on disk, and not promised to another job in ``reserved``. Any file
-    counts: a subtitle left alone would be taken over by a new video."""
+    """Free on disk, and not promised to another job in ``reserved``. A subtitle
+    or audio file left alone counts too: a new video would take it over."""
+    blocking = ANY_VIDEO_EXTENSIONS | TRACK_EXTENSIONS
 
     def is_free(folder: Path, stem: str) -> bool:
         there = [path.name for path in reserved if path.parent == folder]
         if folder.is_dir():
-            there += [entry.name for entry in folder.iterdir()]
+            there += [e.name for e in folder.iterdir() if e.suffix.lower() in blocking]
         return not any(_has_name(name, stem) for name in there)
 
     return is_free
@@ -555,42 +578,66 @@ def unfinished_copies(plan: RenamePlan, tag: str) -> list[Path]:
     ]
 
 
+def video_count(plan: RenamePlan) -> int:
+    return sum(src.suffix.lower() in VIDEO_EXTENSIONS for src, _ in plan.moves)
+
+
+def is_started(plan: RenamePlan, tag: str, placed: Collection[Path]) -> bool:
+    """Whether applying the plan has moved anything; until then it may be redone."""
+    return any(p.exists() for p in [*placed, *unfinished_copies(plan, tag)])
+
+
 def apply_plan(
-    plan: RenamePlan, *, tag: str, on_placed: Callable[[Path], None] = lambda _path: None
+    plan: RenamePlan,
+    *,
+    tag: str,
+    placed: Collection[Path] = (),
+    record: Callable[[Path], None] = lambda _path: None,
 ) -> list[Path]:
     """Execute the moves and return every destination this plan has placed.
 
     Each file arrives under a name of its own and gets its real one only when
     it is whole and that name is free, so nothing that is already there is ever
-    replaced. The same plan can be applied again after any interruption; it has
-    to be the same, since what is left of a download would plan differently.
-    The source folder goes only once every file is placed and no video is left.
+    replaced. ``record`` is told just before, and ``placed`` is what it was told
+    in earlier tries; no other file is taken for the plan's own. The same plan
+    can be applied again after any interruption; it has to be the same, since
+    what is left of a download would plan differently. The source folder goes
+    only once every file is placed and no video is left.
     """
-    copies = unfinished_copies(plan, tag)
-    waiting = [
-        src.exists() or copy.exists() for (src, _), copy in zip(plan.moves, copies, strict=True)
-    ]
-    placed: list[Path] = []
+    done: list[Path] = []
     locked: list[str] = []
+    moved = False
+    copies = unfinished_copies(plan, tag)
+    lost = [
+        src.name
+        for (src, dest), copy in zip(plan.moves, copies, strict=True)
+        if src.suffix.lower() in VIDEO_EXTENSIONS
+        and not (src.exists() or copy.exists() or (dest in placed and dest.exists()))
+    ]
+    if lost:
+        raise RenameIncompleteError("Missing from the download folder: " + ", ".join(lost))
     for (src, dest), copy in zip(plan.moves, copies, strict=True):
-        if not src.exists() and not copy.exists():
-            if dest.exists():
-                placed.append(dest)
+        if dest in placed and dest.exists() and not copy.exists():
+            # Whatever is in the download folder now belongs to another job.
+            done.append(dest)
             continue
-        if not _arrived(src, copy):
-            locked.append(src.name)
+        if not src.exists() and not copy.exists():
             continue
         if dest.exists():
             raise RenameIncompleteError(
                 f"{dest.name} is already there and is not from this download. "
                 "Rename or remove it, then try again."
             )
+        if not _arrived(src, copy):
+            locked.append(src.name)
+            continue
+        record(dest)
         copy.rename(dest)
-        placed.append(dest)
-        on_placed(dest)
-    if not any(waiting):
+        done.append(dest)
+        moved = True
+    if not moved and not locked:
         # Finished earlier; the download folder may be another job's by now.
-        return placed
+        return done
     if plan.source.is_dir():
         planned = {src for src, _ in plan.moves}
         locked += [
@@ -604,7 +651,7 @@ def apply_plan(
         )
     if plan.source.is_dir():
         shutil.rmtree(plan.source)
-    return placed
+    return done
 
 
 def _arrived(src: Path, copy: Path) -> bool:

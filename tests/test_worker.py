@@ -312,7 +312,7 @@ class TestSourceRoot:
         source = tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE
         moves = ((source / "Show.Name.S01E01.1080p.mkv", placed / "Show Name S01E01.mkv"),)
         plan = RenamePlan(source=source, scan_dir=placed.parent, moves=moves)
-        store.update_job(seeded.id, rename_plan=dump_plan(plan))
+        store.update_job(seeded.id, rename_plan=dump_plan(plan), placed_paths=[str(moves[0][1])])
         _wire_downstream(torrent_client, jellyfin_client)
 
         job = await worker.process(HASH)

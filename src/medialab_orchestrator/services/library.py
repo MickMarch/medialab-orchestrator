@@ -42,7 +42,11 @@ from medialab_orchestrator.services.deletion import (
     prune_empty_parents,
     remove_path,
 )
-from medialab_orchestrator.services.rename import ANY_VIDEO_EXTENSIONS, TRACK_EXTENSIONS
+from medialab_orchestrator.services.rename import (
+    ANY_VIDEO_EXTENSIONS,
+    TRACK_EXTENSIONS,
+    is_unfinished,
+)
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
@@ -130,7 +134,7 @@ def _spelled_differently(folder: Path, name: str) -> Path | None:
 
 
 def is_video(path: Path) -> bool:
-    return path.suffix.lower() in ANY_VIDEO_EXTENSIONS
+    return path.suffix.lower() in ANY_VIDEO_EXTENSIONS or is_unfinished(path)
 
 
 def _covers(folder: PathKey, path: PathKey) -> bool:
@@ -190,7 +194,9 @@ def removal_targets(
             (
                 f
                 for f in _folders_down_to(video, root)
-                if keeps_nothing(f) and not (only_known_videos and _other_videos(f, selected))
+                if keeps_nothing(f)
+                and not any(is_unfinished(p) for p in f.rglob("*"))
+                and not (only_known_videos and _other_videos(f, selected))
             ),
             None,
         )
@@ -455,6 +461,10 @@ class LibraryService:
         return None if left else job.torrent_hash
 
     async def delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
+        async with self._store.files_lock:
+            return await self._delete(request)
+
+    async def _delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
         plan = await self._build(request)
         refusal = plan.view.refused
         if refusal is None and plan.view.fingerprint != request.fingerprint:

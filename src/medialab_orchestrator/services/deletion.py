@@ -135,6 +135,10 @@ class DeletionService:
         self._jellyfin = jellyfin_client
 
     async def execute(self, job: PipelineJob) -> PipelineJob:
+        async with self._store.files_lock:
+            return await self._execute(self._store.get_job_by_id(job.id))
+
+    async def _execute(self, job: PipelineJob) -> PipelineJob:
         plan = plan_deletion(job)
         if plan.refused:
             raise AppException(
@@ -147,12 +151,18 @@ class DeletionService:
             await self._torrent.remove_transfer(job.torrent_hash, delete_files=True)
         if plan.download_folder:
             await asyncio.to_thread(remove_path, Path(plan.download_folder), staging_root(root))
+        not_placed: set[str] = set()
         if job.rename_plan:
-            for copy in unfinished_copies(load_plan(job.rename_plan), job.id):
+            moves = load_plan(job.rename_plan)
+            for (_, dest), copy in zip(moves.moves, unfinished_copies(moves, job.id), strict=True):
                 if copy.exists():
+                    # Recorded, but stopped short of its name; what has it now is not ours.
+                    not_placed.add(str(dest))
                     await asyncio.to_thread(remove_path, copy, root)
                     await asyncio.to_thread(prune_empty_parents, copy, root)
         for placed in plan.placed_paths:
+            if placed in not_placed:
+                continue
             path = Path(placed)
             await asyncio.to_thread(remove_path, path, root)
             await asyncio.to_thread(prune_empty_parents, path, root)

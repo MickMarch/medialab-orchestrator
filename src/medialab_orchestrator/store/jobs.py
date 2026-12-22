@@ -7,6 +7,7 @@ resumes from the last committed state.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import threading
@@ -211,6 +212,9 @@ class JobStore:
     def __init__(self, db_path: str) -> None:
         self._db_path = db_path
         self._lock = threading.Lock()
+        self.files_lock = asyncio.Lock()
+        """Held while a job's files are placed or deleted, so neither works from
+        what the other is changing."""
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         # A shared in-memory DB would vanish between connections, so :memory:

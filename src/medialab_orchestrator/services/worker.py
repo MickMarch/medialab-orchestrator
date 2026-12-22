@@ -39,17 +39,20 @@ from medialab_orchestrator.services.rename import (
     apply_plan,
     dump_plan,
     free_beside,
+    is_started,
     list_files,
     load_plan,
     plan_rename,
     source_root_name,
     staging_root,
     usable_root_name,
+    video_count,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 from medialab_orchestrator.store.notices import NoticeStore
 
 NO_VIDEO = "No video file in {name!r}. It may be fake or packed; it was left where it is, unopened."
+_FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED})
 _SETTLED = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 _REENTRY_STATUSES = frozenset(
     {
@@ -84,7 +87,7 @@ class PipelineWorker:
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
-        self._placing = asyncio.Lock()
+        self._active: set[str] = set()
 
     async def process(self, torrent_hash: str) -> PipelineJob:
         """Advance the job from its current state to DONE, or FAILED on error."""
@@ -95,13 +98,23 @@ class PipelineWorker:
                 code=ErrorCode.INVALID_INPUT,
                 detail=f"Job {job.id} was deleted; nothing to run.",
             )
+        if job.id in self._active:
+            # A second webhook or retry; the first run carries on.
+            return job
+        self._active.add(job.id)
+        try:
+            return await self._advance(job)
+        finally:
+            self._active.discard(job.id)
+
+    async def _advance(self, job: PipelineJob) -> PipelineJob:
         # A freshly-arrived webhook job may still be DOWNLOAD_SUBMITTED /
         # DOWNLOADING; the first pipeline step is STOP_SEEDING.
         if job.status in _REENTRY_STATUSES:
             job = self._reenter(job)
 
         try:
-            while job.status is not JobStatus.DONE:
+            while job.status not in _FINISHED:
                 job = await self._run_step(job)
         except Exception as exc:
             # Forward-retry saga: any step failure (a mapped AppException or an
@@ -185,12 +198,23 @@ class PipelineWorker:
         )
 
     async def _step_rename(self, job: PipelineJob) -> PipelineJob:
-        # One at a time: two jobs planning together would choose the same name.
-        async with self._placing:
-            if job.rename_plan:
-                plan = load_plan(job.rename_plan)
-            else:
+        # One at a time: two jobs planning together would choose the same name,
+        # and a delete must not work from half of this.
+        async with self._store.files_lock:
+            job = self._store.get_job_by_id(job.id)
+            if job.status is not JobStatus.RENAME:
+                return job
+            recorded = [Path(p) for p in job.placed_paths]
+            stored = load_plan(job.rename_plan) if job.rename_plan else None
+            if stored is None and recorded and all(p.exists() for p in recorded):
+                # Placed before plans were stored; only the steps after it failed.
+                return self._store.update_job(job.id, status=JobStatus.SCAN)
+            plan = stored
+            if plan is None or not is_started(plan, job.id, recorded):
                 plan = await self._plan_rename(job)
+                if stored is not None and video_count(plan) < video_count(stored):
+                    # A video went missing since; applying what was stored says which.
+                    plan = stored
                 await asyncio.to_thread(self._name_files_of_older_jobs, job, plan.scan_dir)
                 self._store.update_job(job.id, rename_plan=dump_plan(plan))
             placed = await self._apply(job, plan)
@@ -272,7 +296,13 @@ class PipelineWorker:
                 self._store.update_job(job.id, placed_paths=recorded)
 
         try:
-            placed = await asyncio.to_thread(apply_plan, plan, tag=job.id, on_placed=record)
+            placed = await asyncio.to_thread(
+                apply_plan,
+                plan,
+                tag=job.id,
+                placed={Path(p) for p in job.placed_paths},
+                record=record,
+            )
         except RenameIncompleteError as exc:
             raise AppException(
                 status_code=fastapi_status.HTTP_409_CONFLICT,
@@ -329,6 +359,9 @@ class PipelineWorker:
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")
+        job = self._store.get_job_by_id(job.id)
+        if job.status is not JobStatus.SCAN:
+            return job
         done = self._notices.finish_job(job.id, config.media_notice_detail)
         self._forget_saved(done)
         return done

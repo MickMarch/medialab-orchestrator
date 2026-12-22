@@ -2,6 +2,8 @@
 fails or restarts along the way."""
 
 import asyncio
+import contextlib
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -11,6 +13,7 @@ from medialab_contracts import LibraryTitle, LibraryTitlesResponse, MediaType, S
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services import rename as rename_module
 from medialab_orchestrator.services.deletion import DeletionService
+from medialab_orchestrator.services.library import removal_targets
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus
 
@@ -357,3 +360,261 @@ async def test_new_copy_put_in_disc_rip_folder(media, store, env):
     write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "new")
     job(store, "Dune.2021.1080p", A)
     assert Path((await worker.process(A)).dest_path).name == NAME
+
+
+class Crash(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("after", [False, True])
+@pytest.mark.parametrize("k", range(14))
+async def test_crash_everywhere(media, store, env, monkeypatch, k, after):
+    worker, *_ = env
+    root = media / "Movies"
+    write(root / NAME / f"{NAME} - 1080p.mkv", "OLD COPY")
+    write(root / NAME / f"{NAME} - 1080p.en.srt", "OLD SUB")
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    want = {"NEW MOVIE LONG", "new sub", "smp", "OLD COPY", "OLD SUB"}
+    write(s / "d.mkv", "NEW MOVIE LONG")
+    write(s / "d.en.srt", "new sub")
+    write(s / "sample.mkv", "smp")
+    job(store, "Dune.2021.1080p", A)
+    n = {"i": 0, "on": True}
+
+    def wrap(f):
+        def g(*a, **kw):
+            hit = n["on"] and n["i"] == k
+            n["i"] += 1
+            if hit and not after:
+                raise Crash
+            out = f(*a, **kw)
+            if hit:
+                raise Crash
+            return out
+
+        return g
+
+    monkeypatch.setattr(rename_module.shutil, "move", wrap(rename_module.shutil.move))
+    monkeypatch.setattr(rename_module.shutil, "rmtree", wrap(rename_module.shutil.rmtree))
+    monkeypatch.setattr(Path, "rename", wrap(Path.rename))
+    real = store.update_job
+    monkeypatch.setattr(store, "update_job", wrap(real))
+    with contextlib.suppress(Crash):
+        await worker.process(A)
+    n["on"] = False
+    assert want <= set(texts(root).values()), texts(root)
+    d = await worker.process(A)
+    assert d.status is JobStatus.DONE and len(d.placed_paths) == 3, d
+    assert sorted(texts(root).values()) == sorted(want)
+    assert not any("OLD" in Path(p).read_text() for p in d.placed_paths)
+
+
+async def test_same_job_processed_twice(media, store, env):
+    worker, *_ = env
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "new")
+    j = job(store, "Dune.2021.1080p", A)
+    await asyncio.gather(worker.process(A), worker.process(A))
+    assert store.get_job_by_id(j.id).status is JobStatus.DONE, store.get_job_by_id(j.id).last_error
+
+
+async def test_same_job_twice_first_locked(media, store, env, monkeypatch):
+    worker, *_ = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    write(s / "m.mkv", "THE MOVIE")
+    write(s / "sample.mkv", "smp")
+    j = job(store, "Dune.2021.1080p", A)
+    real = rename_module.shutil.move
+    seen = []
+
+    def mv(a, b):
+        if Path(a).name == "sample.mkv" and not seen:
+            seen.append(1)
+            raise PermissionError
+        return real(a, b)
+
+    monkeypatch.setattr(rename_module.shutil, "move", mv)
+    await asyncio.gather(worker.process(A), worker.process(A))
+    await worker.process(A)
+    p = store.get_job_by_id(j.id)
+    assert "THE MOVIE" in [Path(x).read_text() for x in p.placed_paths], (
+        p.placed_paths,
+        texts(root),
+    )
+
+
+async def test_scan_failed_job_steals_redownload(media, store, env):
+    worker, _, jellyfin = env
+    root = media / "Movies"
+    f = rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv"
+    write(f, "first")
+    job(store, "Dune.2021.1080p", A)
+    jellyfin.scan.side_effect = RuntimeError("down")
+    await worker.process(A)
+    jellyfin.scan.side_effect = None
+    write(f, "SECOND")
+    job(store, "Dune.2021.1080p", B)  # still downloading
+    ra = await worker.process(A)
+    assert f.exists() and ra.status is JobStatus.DONE, (ra.status, ra.last_error, texts(root))
+
+
+async def test_steal_then_delete(media, store, env):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    f = rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv"
+    write(f, "first")
+    job(store, "Dune.2021.1080p", A)
+    jellyfin.scan.side_effect = RuntimeError("down")
+    await worker.process(A)
+    jellyfin.scan.side_effect = None
+    write(f, "SECOND")
+    b = job(store, "Dune.2021.1080p", B)
+    await worker.process(A)
+    assert (await worker.process(B)).status is JobStatus.DONE, store.get_job_by_id(b.id).last_error
+
+
+async def test_job_from_before_upgrade_failed_at_scan(media, store, env):
+    worker, *_ = env
+    root = media / "Movies"
+    p = write(root / "Dune (2021)/Dune (2021).mkv", "x")
+    a = job(store, "Dune.2021.1080p", A)
+    store.update_job(
+        a.id,
+        status=JobStatus.FAILED,
+        dest_path=str(p.parent),
+        placed_paths=[str(p)],
+        last_error="SCAN: down",
+    )
+    d = await worker.process(A)
+    assert d.status is JobStatus.DONE, d.last_error
+
+
+async def test_staging_replaced_after_plan(media, store, env, monkeypatch):
+    worker, *_ = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    f = write(s / "m.mkv", "new")
+    job(store, "Dune.2021.1080p", A)
+    u = lock(monkeypatch, "m.mkv")
+    await worker.process(A)
+    u()
+    f.rename(s / "renamed.mkv")
+    d = await worker.process(A)
+    assert d.status is JobStatus.DONE, (d.last_error, texts(root))
+
+
+async def test_main_removed_from_staging(media, store, env, monkeypatch):
+    worker, *_ = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    f = write(s / "m.mkv", "the movie")
+    write(s / "sample.mkv", "smp")
+    job(store, "Dune.2021.1080p", A)
+    u = lock(monkeypatch, "m.mkv", "sample.mkv")
+    await worker.process(A)
+    u()
+    f.unlink()
+    d = await worker.process(A)
+    assert d.status is not JobStatus.DONE, d.placed_paths
+
+
+async def test_foreign_file_claimed(media, store, env, monkeypatch):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    f = write(s / "m.mkv", "new")
+    job(store, "Dune.2021.1080p", A)
+    u = lock(monkeypatch, "m.mkv")
+    await worker.process(A)
+    u()
+    f.unlink()
+    write(root / NAME / f"{NAME} - 1080p.mkv", "USERS OWN")
+    d = await worker.process(A)
+    assert d.placed_paths == [], d.placed_paths
+
+
+async def test_unfinished_copy_survives_removing_what_blocks_it(media, store, env, monkeypatch):
+    worker, *_ = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    write(s / "m.mkv", "ONLY COPY")
+    job(store, "Dune.2021.1080p", A)
+    target = root / NAME / f"{NAME} - 1080p.mkv"
+    real = rename_module.shutil.move
+
+    def mv(a, b):
+        out = real(a, b)
+        write(target, "blocker")
+        return out
+
+    monkeypatch.setattr(rename_module.shutil, "move", mv)
+    monkeypatch.setattr(Path, "rename", lambda self, d: (_ for _ in ()).throw(PermissionError()))
+    await worker.process(A)
+    monkeypatch.undo()
+    assert "ONLY COPY" in texts(root).values()
+    assert removal_targets([target], root=root, kept=set(), only_known_videos=True) == [target]
+
+
+async def test_delete_while_placing(media, store, env, monkeypatch):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    s = rename_module.staging_root(root) / "Dune.2021.1080p"
+    write(s / "m.mkv", "new")
+    write(s / "sample.mkv", "smp")
+    a = job(store, "Dune.2021.1080p", A)
+    go, hold = threading.Event(), threading.Event()
+    real = Path.rename
+
+    def rn(self, d):
+        out = real(self, d)
+        go.set()
+        hold.wait(5)
+        return out
+
+    monkeypatch.setattr(Path, "rename", rn)
+    task = asyncio.create_task(worker.process(A))
+    await asyncio.to_thread(go.wait, 5)
+    dl = asyncio.create_task(
+        DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin).execute(
+            store.get_job_by_id(a.id)
+        )
+    )
+    await asyncio.sleep(0.3)
+    hold.set()
+    await asyncio.gather(dl, task, return_exceptions=True)
+    j = store.get_job_by_id(a.id)
+    assert j.status is JobStatus.DELETED and not texts(root), (j.status, j.last_error, texts(root))
+
+
+async def test_crash_unrecorded_then_deleted(media, store, env, monkeypatch):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p/m.mkv", "new")
+    a = job(store, "Dune.2021.1080p", A)
+    real = Path.rename
+
+    def rn(self, d):
+        real(self, d)
+        raise Crash
+
+    monkeypatch.setattr(Path, "rename", rn)
+    with pytest.raises(Crash):
+        await worker.process(A)
+    await DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin).execute(
+        store.get_job_by_id(a.id)
+    )
+    assert not texts(root), texts(root)
+
+
+async def test_redo_name_after_nfo(media, store, env):
+    worker, torrent, jellyfin = env
+    root = media / "Movies"
+    write(rename_module.staging_root(root) / "Dune.2021.1080p.A/m.mkv", "a")
+    job(store, "Dune.2021.1080p.A", A)
+    d = await worker.process(A)
+    write(root / NAME / f"{NAME} - 1080p.nfo", "meta")
+    await DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin).execute(d)
+    write(rename_module.staging_root(root) / "Dune.2021.1080p.B/m.mkv", "b")
+    job(store, "Dune.2021.1080p.B", B)
+    assert (await worker.process(B)).placed_paths[0].endswith("- 1080p.mkv")
