@@ -5,9 +5,10 @@ transaction, so a job cannot finish without its message being stored.
 
 A message collects lines until the bot is handed it, so downloads that finish
 close together, or while the bot is away, arrive as one. A message that Discord
-could not take is reopened and keeps collecting. The nonce changes only when
-the wording does: Discord ignores a quick repeat of a nonce, which must drop a
-duplicate but never a message with something new in it.
+could not take is reopened and keeps collecting. Discord ignores a quick repeat
+of a nonce, which must drop a duplicate but never a message with something new
+in it, so the nonce changes with every added line, even when the wording (always
+the same at ``discreet``) does not.
 """
 
 import sqlite3
@@ -160,6 +161,9 @@ class NoticeStore:
                 " VALUES (?, ?, ?, ?)",
                 (notice_id, recipient_id, job.id, text),
             )
+            cur.execute(
+                "UPDATE notice_message SET nonce = ? WHERE id = ?", (_new_nonce(), notice_id)
+            )
 
     def add_test(self) -> int:
         """Queue a test message for everyone; how many people that is."""
@@ -274,7 +278,11 @@ class NoticeStore:
     # Reading
 
     def history(self, detail: NoticeDetail) -> list[NoticeView]:
-        """Everything undelivered plus the latest sent messages, newest first."""
+        """Everything undelivered plus the latest sent messages, newest first.
+
+        Worded for ``detail`` as it is now, so turning it down also hides the
+        titles of messages sent earlier.
+        """
         with self._jobs.transaction() as cur:
             rows = cur.execute(
                 "SELECT * FROM notice_message WHERE state != ? OR id IN"
@@ -286,7 +294,7 @@ class NoticeStore:
                 NoticeView(
                     id=row["id"],
                     recipient_id=row["recipient_id"],
-                    content=row["content"] or self._content(cur, row, detail),
+                    content=self._content(cur, row, detail),
                     state=NoticeState(row["state"]),
                     created_at=row["created_at"],
                     sent_at=row["sent_at"],

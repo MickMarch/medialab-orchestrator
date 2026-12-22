@@ -144,7 +144,8 @@ the bot has gone quiet.
 
 `media_notice_detail` sets the wording: `off`, `discreet` (no titles, the
 default) or `full`. The gateway words every message, so a title never leaves it
-at `discreet`.
+at `discreet`. Turning messages `off` holds what is waiting; turning them on
+again delivers it.
 
 ## Wiring the qBittorrent completion hook
 

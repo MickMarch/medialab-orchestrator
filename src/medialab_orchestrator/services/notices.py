@@ -11,7 +11,9 @@ from medialab_contracts import NoticeDetail, NoticeWarning
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.store.notices import NoticeStore
 
-# Time the suite was switched off is not time the bot failed to deliver in.
+# After a start the bot gets this long to catch up before old times count. Short,
+# so a service that keeps restarting cannot hide a warning.
+STARTUP_GRACE = timedelta(minutes=2)
 _STARTED_AT = datetime.now(UTC)
 
 
@@ -22,8 +24,10 @@ def notice_warnings(
     allowed = timedelta(minutes=config.notice_overdue_minutes)
     detail = config.media_notice_detail
 
+    settled = moment - started_at > STARTUP_GRACE
+
     def too_long_since(since: datetime | None) -> bool:
-        return moment - max(since or started_at, started_at) > allowed
+        return settled and moment - (since or started_at) > allowed
 
     warnings: list[NoticeWarning] = []
     if notices.has_failed():

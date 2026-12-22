@@ -16,7 +16,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.core.config import config
-from medialab_orchestrator.services.notices import notice_warnings
+from medialab_orchestrator.services.notices import STARTUP_GRACE, notice_warnings
 from medialab_orchestrator.services.notify import MESSAGE_MAX_LENGTH, TEST_MESSAGE, media_message
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 from medialab_orchestrator.store.notices import (
@@ -192,6 +192,21 @@ class TestDelivery:
         assert [n.content.count("available") for n in pending] == [2]
         assert pending[0].nonce != first.nonce, "Discord would drop the new line as a repeat"
 
+    def test_discreet_still_announces_what_finished_during_an_outage(self, store, notices):
+        """The wording is the same, so only the nonce tells Discord it is new."""
+        _finish(store, notices, episode=3)
+        first = notices.hand_out(NoticeDetail.DISCREET)[0]
+        _report(notices, first, NoticeOutcome.RETRY)
+        _finish(store, notices, episode=4)
+        again = notices.hand_out(NoticeDetail.DISCREET)[0]
+        assert again.content == first.content
+        assert again.nonce != first.nonce
+
+    def test_history_hides_titles_once_the_detail_is_turned_down(self, store, notices):
+        _finish(store, notices)
+        _report(notices, notices.hand_out(NoticeDetail.FULL)[0], NoticeOutcome.SENT)
+        assert [v.content for v in notices.history(NoticeDetail.DISCREET)] == [DISCREET_TEXT]
+
     def test_try_again_keeps_waiting_with_its_reason(self, store, notices):
         _finish(store, notices)
         first = notices.hand_out(NoticeDetail.FULL)[0]
@@ -290,12 +305,17 @@ class TestWarnings:
         _report(notices, notices.hand_out(NoticeDetail.FULL)[0], NoticeOutcome.FAILED)
         assert self._after(notices, timedelta(0)) == [NoticeWarning.FAILED]
 
-    def test_time_switched_off_does_not_count(self, store, notices):
+    def test_a_restart_gives_a_short_grace_only(self, store, notices):
         notices.add_recipient(MICK)
         _finish(store, notices)
         notices.hand_out(NoticeDetail.FULL)
         just_started = datetime.now(UTC) + self.LATER
         assert notice_warnings(notices, now=just_started, started_at=just_started) == []
+        settled = just_started + STARTUP_GRACE + timedelta(seconds=1)
+        assert notice_warnings(notices, now=settled, started_at=just_started) == [
+            NoticeWarning.OVERDUE,
+            NoticeWarning.BOT_SILENT,
+        ]
 
     def test_messages_off_expects_nothing(self, store, notices, mocker):
         notices.add_recipient(MICK)
