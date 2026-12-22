@@ -68,6 +68,7 @@ SIZE_DIFFERS = (
 )
 HOST_FOLDER_UNKNOWN = "MEDIA_HOST_DIR is not set, so medialab cannot tell which files these are."
 LINK_LEADS_OUTSIDE = "This is a link to somewhere else, so medialab will not delete it."
+CONTAINS_ANOTHER = "Another title in Jellyfin is inside this one, so medialab cannot delete it."
 SHARED_WITH = "Another title in Jellyfin uses the same file: {title}."
 PLAN_CHANGED = "The files changed since you looked. Check the list again."
 
@@ -78,6 +79,7 @@ class _Plan:
     title: LibraryTitle
     root: Path
     targets: list[Path] = field(default_factory=list)
+    videos: set[Path] = field(default_factory=set)
     episodes: list[tuple[int, int]] = field(default_factory=list)
     jobs: list[PipelineJob] = field(default_factory=list)
     torrents: list[str] = field(default_factory=list)
@@ -116,8 +118,22 @@ def local_path(host_path: str, media_type: MediaType) -> Path | None:
     below = host_parts(host_path, media_type)
     if below is None:
         return None
-    path = media_root(media_type).joinpath(*below)
-    return path if path.exists() else None
+    path = media_root(media_type)
+    for part in below:
+        exact = path / part
+        found = exact if exact.exists() else _spelled_differently(path, part)
+        if found is None:
+            return None
+        path = found
+    return path
+
+
+def _spelled_differently(folder: Path, name: str) -> Path | None:
+    """The one entry whose name differs only in case or Unicode form."""
+    if not folder.is_dir():
+        return None
+    matches = [entry for entry in folder.iterdir() if _fold(entry.name) == _fold(name)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _is_video(path: Path) -> bool:
@@ -229,10 +245,13 @@ def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
 
 
 def _is_gone(host_path: str, media_type: MediaType) -> bool:
-    """Known to be missing: it belongs in the media folder, which is there, and is not."""
+    """Known to be missing: it belongs in the media folder, which is there, and
+    is not. An empty media folder more likely means the drive is away."""
+    root = media_root(media_type)
     return (
         host_parts(host_path, media_type) is not None
-        and media_root(media_type).is_dir()
+        and root.is_dir()
+        and any(root.iterdir())
         and local_path(host_path, media_type) is None
     )
 
@@ -360,11 +379,24 @@ class LibraryService:
         if shared is not None:
             return refuse(SHARED_WITH.format(title=shared.title))
         # Not checked against the disk: a neighbour that cannot be found still
-        # keeps its folder.
-        kept = {k for k in [*others, *(key(f.path) for f in files)] if k is not None} - video_keys
-        targets = removal_targets(
-            videos, root=root, kept=kept, only_known_videos=selection.season is not None
+        # keeps its folder. What was chosen and is already gone does not.
+        kept = {k for k in [*others, *(key(f.path) for f in files)] if k is not None}
+        kept -= {key(f.path) for f in chosen}
+        # A title this cannot place could be anywhere, so unknown videos count then.
+        unplaced = any(
+            t.media_type is title.media_type and host_parts(path, t.media_type) is None
+            for t in titles
+            for path in _title_paths(t)
         )
+        targets = removal_targets(
+            videos,
+            root=root,
+            kept=kept,
+            only_known_videos=selection.season is not None or unplaced,
+        )
+        target_keys = [_key(target.relative_to(root).parts) for target in targets]
+        if any(_covers(target, other) for target in target_keys for other in kept):
+            return refuse(CONTAINS_ANOTHER)
         if any(_leads_outside(target, root) for target in targets):
             return refuse(LINK_LEADS_OUTSIDE)
         names, size = _listing(targets, root)
@@ -388,6 +420,7 @@ class LibraryService:
             title=title,
             root=root,
             targets=targets,
+            videos=set(videos),
             # Jellyfin may list one file once per episode in it.
             episodes=_episode_keys([f for f in files if key(f.path) in video_keys]),
             jobs=jobs,
@@ -429,10 +462,14 @@ class LibraryService:
             await asyncio.to_thread(self._remove, plan)
         finally:
             # Also after a failure, so that what did go is recorded.
-            await asyncio.to_thread(self._update_jobs, plan.jobs)
+            if plan.root.is_dir():
+                await asyncio.to_thread(self._update_jobs, plan.jobs)
             await self._tell_jellyfin(plan.title)
         if followed is not None and request.stop_following:
             self._watchlist.unfollow(followed)
+            # Following it again later starts over.
+            for season, episode in plan.episodes:
+                self._watchlist.clear_submission(followed, season, episode)
         app_logger.info("Deleted %d library files", len(plan.view.files))
         return LibraryDeleteResult(
             title=plan.view.title,
@@ -442,14 +479,18 @@ class LibraryService:
 
     @staticmethod
     def _remove(plan: _Plan) -> None:
-        """Every target is tried. Videos go last: while one is there Jellyfin
-        lists the title, so a failed delete can be tried again."""
+        """Every target is tried. The title's own videos go last: while one
+        is there Jellyfin lists it, so a failed delete can be tried again."""
         failed: list[str] = []
-        for target in sorted(plan.targets, key=_is_video):
+
+        def order(path: Path) -> tuple[bool, bool]:
+            return path in plan.videos, _is_video(path)
+
+        for target in sorted(plan.targets, key=order):
             try:
                 if target.is_dir():
                     files = [path for path in target.rglob("*") if path.is_file()]
-                    for file in sorted(files, key=_is_video):
+                    for file in sorted(files, key=order):
                         file.unlink()
                 remove_path(target, plan.root)
                 prune_empty_parents(target, plan.root)

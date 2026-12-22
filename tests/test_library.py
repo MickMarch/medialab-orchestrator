@@ -24,6 +24,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import library as library_module
 from medialab_orchestrator.services.library import (
+    CONTAINS_ANOTHER,
     HOST_FOLDER_UNKNOWN,
     LINK_LEADS_OUTSIDE,
     NOT_IN_MEDIA_FOLDER,
@@ -247,7 +248,32 @@ async def test_an_old_format_jellyfin_has_not_seen_keeps_the_season_folder(libra
     assert "Shows/Show/Season 01/S01E09.wmv" in library.left()
 
 
+async def test_an_episode_then_the_show_leaves_nothing(library, service):
+    show = library.show("Show", ("S01/E01.mkv", 1, 1), ("S01/E02.mkv", 1, 2))
+    library.write("Shows/Show/tvshow.nfo", "Shows/Show/S01/season.nfo")
+    await _delete(service, show, season=1, episode=1)
+    await _delete(service, show)
+    assert library.left() == []
+
+
+async def test_a_title_that_cannot_be_placed_makes_unknown_videos_count(library, service):
+    movie = library.movie("Shared/A.mkv")
+    other = library.movie("Shared/B.mkv")
+    library.titles[other].path = "\\\\PC\\share\\Movies\\Shared\\B.mkv"
+    await _delete(service, movie)
+    assert library.left() == ["Movies/Shared/B.mkv"]
+
+
 # --- what is refused ---
+
+
+async def test_a_disc_folder_with_another_title_inside_is_refused(library, service):
+    disc = library.movie("Disc/BDMV/index.bdmv")
+    library.movie("Disc/Other.mkv")
+    folder = HOST + "Movies\\Disc"
+    library.titles[disc].path = folder
+    library.files[disc] = [LibraryFile(path=folder)]
+    assert (await service.plan(LibrarySelection(item_id=disc))).refused == CONTAINS_ANOTHER
 
 
 @pytest.mark.parametrize(
@@ -398,24 +424,48 @@ async def test_a_delete_that_fails_halfway_can_be_finished(
 
 async def test_the_video_goes_last(library, service, mocker):
     movie = library.movie("Dune/a.mkv")
-    library.write("Movies/Dune/z.srt")
+    library.write("Movies/Dune/z.srt", "Movies/Dune/extras/x.mkv")
     gone = []
     unlink = Path.unlink
     mocker.patch.object(
         Path, "unlink", autospec=True, side_effect=lambda p, *a: (gone.append(p.name), unlink(p))
     )
     await _delete(service, movie)
-    assert gone == ["z.srt", "a.mkv"]
+    assert gone == ["z.srt", "x.mkv", "a.mkv"]
 
 
 async def test_what_was_deleted_is_not_listed_while_jellyfin_catches_up(library, service):
     show = library.show("Show", ("S01E01.mkv", 1, 1), ("S01E02.mkv", 1, 2))
     movie = library.movie("Dune/Dune.mkv")
+    other = library.movie("Other/Other.mkv")
     await _delete(service, show, season=1, episode=1)
     await _delete(service, movie)
     left = await service.files(show)
     assert [f.episode for f in left.files] == [2] and left.title.episode_count == 1
-    assert [t.item_id for t in (await service.titles()).titles] == [show]
+    assert [t.item_id for t in (await service.titles()).titles] == [show, other]
+
+
+async def test_a_drive_that_is_away_hides_and_deletes_nothing(library, service, store, mocker):
+    show = library.show("Show", ("S01E01.mkv", 1, 1))
+    movie = library.movie("Dune/Dune.mkv")
+    job = _placed(store, library, "Shows/Show/S01E01.mkv")
+    shows = library.root / "Shows"
+    mocker.patch.object(
+        library_module, "remove_path", side_effect=lambda *_: shows.rename(library.root / "away")
+    )
+    mocker.patch.object(library_module, "prune_empty_parents")
+    await _delete(service, show)
+    assert store.get_job_by_id(job.id).status is JobStatus.DONE
+    (library.root / "Movies").rename(library.root / "gone")
+    (library.root / "Movies").mkdir()
+    assert {t.item_id for t in (await service.titles()).titles} == {show, movie}
+
+
+async def test_a_name_spelled_in_another_case_is_found(library, service):
+    show = library.show("Show", ("S01E01.mkv", 1, 1))
+    library.files[show][0].path = HOST + "SHOWS\\show\\s01e01.MKV"
+    files = (await service.plan(LibrarySelection(item_id=show))).files
+    assert [name.casefold() for name in files] == ["show/s01e01.mkv"]
 
 
 async def test_a_title_outside_the_media_folder_is_still_listed(library, service):
@@ -477,6 +527,7 @@ async def test_deleting_a_show_can_stop_auto_download(library, service, watchlis
     show = library.show("Show", ("S01E01.mkv", 1, 1))
     await _delete(service, show, stop=True)
     assert watchlist.get(MediaType.SHOW, TMDB_ID).kind is WatchlistKind.SAVED
+    assert watchlist.submissions(TMDB_ID) == {}
 
 
 async def test_a_show_that_is_not_followed_leaves_no_trace(library, service, watchlist):
