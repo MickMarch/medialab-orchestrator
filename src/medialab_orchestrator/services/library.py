@@ -157,17 +157,22 @@ def _is_companion(entry: Path) -> bool:
     return entry.suffix.lower() in _COMPANION_EXTENSIONS
 
 
-def _companions(video: Path) -> list[Path]:
+def _companions(video: Path, selected: set[Path]) -> list[Path]:
     """The files next to a video that carry its name: subtitles, images, metadata.
-    One whose name also starts with another video's longer name is that one's."""
+    One whose name also starts with another video's longer name is that one's,
+    and all stay for a video of the same name that is not selected."""
     entries = list(video.parent.iterdir())
-    stems = {entry.stem for entry in entries if _is_video(entry)} | {video.stem}
+    own = _fold(video.stem)
+    neighbours = [e for e in entries if _is_video(e) and e not in selected]
+    if any(_fold(e.stem) == own for e in neighbours):
+        return []
+    stems = {_fold(e.stem) for e in entries if _is_video(e)} | {own}
 
     def owner(name: str) -> str | None:
         owners = [s for s in stems if name.startswith(tuple(s + c for c in _COMPANION_SEPARATORS))]
         return max(owners, key=len, default=None)
 
-    return [e for e in entries if _is_companion(e) and owner(e.name) == video.stem]
+    return [e for e in entries if _is_companion(e) and owner(_fold(e.name)) == own]
 
 
 def removal_targets(
@@ -199,8 +204,8 @@ def removal_targets(
         if folder is not None:
             targets.append(folder)
         else:
-            targets += [video, *(c for c in _companions(video) if keeps_nothing(c))]
-    return targets
+            targets += [video, *(c for c in _companions(video, selected) if keeps_nothing(c))]
+    return list(dict.fromkeys(targets))
 
 
 def _leads_outside(target: Path, root: Path) -> bool:
@@ -372,6 +377,8 @@ class LibraryService:
             chosen = _leftover_folder(title)
         if not chosen:
             return refuse(NOTHING_SELECTED)
+        # Jellyfin may still list what an earlier delete took.
+        files = [f for f in files if f in chosen or not _is_gone(f.path, title.media_type)]
         located = [(f, local_path(f.path, title.media_type)) for f in chosen]
         present = [(f, path) for f, path in located if path is not None]
         if not present:
@@ -476,7 +483,7 @@ class LibraryService:
         finally:
             # Also after a failure, so that what did go is recorded.
             if plan.root.is_dir():
-                await asyncio.to_thread(self._update_jobs, plan.jobs)
+                await asyncio.to_thread(self._update_jobs, plan)
             await self._tell_jellyfin(plan.title)
         if followed is not None and request.stop_following:
             self._watchlist.unfollow(followed)
@@ -517,8 +524,9 @@ class LibraryService:
                 detail=f"Could not delete {', '.join(failed)}; it may be playing. Try again later.",
             )
 
-    def _update_jobs(self, jobs: list[PipelineJob]) -> None:
-        for job in jobs:
+    def _update_jobs(self, plan: _Plan) -> None:
+        version_left = plan.view.path is not None and not plan.episodes
+        for job in plan.jobs:
             left = [path for path in _placed_paths(job) if path.exists()]
             if left:
                 self._store.update_job(job.id, placed_paths=[str(path) for path in left])
@@ -529,7 +537,8 @@ class LibraryService:
                 last_error=None,
                 deleted_at=datetime.now(UTC).isoformat(timespec="seconds"),
             )
-            self._watchlist.ignore_submission_for_job(job.id)
+            if not version_left:
+                self._watchlist.ignore_submission_for_job(job.id)
 
     async def _tell_jellyfin(self, title: LibraryTitle) -> None:
         """The files are gone either way; Jellyfin's own scan catches up if this fails."""

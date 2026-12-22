@@ -292,6 +292,43 @@ async def test_an_episode_with_a_version_left_is_not_marked_deleted(
     assert watchlist.submissions(TMDB_ID) == {}
 
 
+async def test_the_last_version_of_an_episode_marks_it_deleted(
+    library, service, store, watchlist, followed
+):
+    show = library.show("Show", ("S01E01 - 1080p.mkv", 1, 1), ("S01E01 - 720p.mkv", 1, 1))
+    library.write("Shows/Show/tvshow.nfo")
+    job = _placed(store, library, "Shows/Show/S01E01 - 1080p.mkv")
+    watchlist.record_submission(TMDB_ID, 1, 1, job_id=job.id)
+    first, second = (file.path for file in library.files[show])
+    await _delete(service, show, path=first)
+    assert watchlist.submissions(TMDB_ID)[(1, 1)][0] is not SubmissionState.IGNORED
+    await _delete(service, show, path=second)
+    assert watchlist.submissions(TMDB_ID)[(1, 1)][0] is SubmissionState.IGNORED
+    assert library.left() == []
+
+
+async def test_versions_of_one_name_share_their_companions(library, service):
+    movie = library.movie("Dune/Dune.mkv")
+    other = library._file("Movies/Dune/Dune.mp4")
+    library.files[movie].append(other)
+    library.titles[movie].paths = [f.path for f in library.files[movie]]
+    library.write("Movies/Dune/Dune.en.srt", "Movies/Dune/Dune.nfo")
+    await _delete(service, movie, path=other.path)
+    assert library.left() == [
+        "Movies/Dune/Dune.en.srt",
+        "Movies/Dune/Dune.mkv",
+        "Movies/Dune/Dune.nfo",
+    ]
+
+
+async def test_a_companion_spelled_in_another_case_stays_with_its_video(library, service):
+    movie = library.movie("Dune.mkv")
+    library.movie("Dune-1080p.mkv")
+    library.write("Movies/Dune-1080P.en.srt", "Movies/dune.en.srt")
+    await _delete(service, movie)
+    assert library.left() == ["Movies/Dune-1080P.en.srt", "Movies/Dune-1080p.mkv"]
+
+
 async def test_a_path_that_is_not_one_of_the_title_is_refused(library, service):
     movie = library.movie("Dune/Dune.mkv")
     other = library.movie("Other/Other.mkv")
