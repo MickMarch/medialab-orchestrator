@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A private Discord message when new media is ready, stored in the same step that finishes the job and tracked per person until Discord accepts it: `/notices` routes, `media_notice_detail` and `notice_overdue_minutes` settings, and `notice_warnings` in `GET /health` (MickMarch/medialab#206).
+
+### Changed
+
+- `DISCORD_NOTIFY_WEBHOOK_URL` no longer posts every follow submission; the media-ready message replaces it (MickMarch/medialab#206).
+
+### Fixed
+
+- A failed step on an in-memory job store is rolled back instead of being kept by the next commit.
+
 ## [2.3.0] - 2026-12-22
 
 ### Added

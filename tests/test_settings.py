@@ -40,6 +40,8 @@ class TestEngine:
             "follow_pack_timeout_seconds",
             "follow_pack_retry_timeout_seconds",
             "follow_pack_retry_minimum_seeders",
+            "media_notice_detail",
+            "notice_overdue_minutes",
         ]
         follow_interval = rt.view("follow_poll_interval_seconds")
         assert (follow_interval.value, follow_interval.min, follow_interval.max) == (

@@ -10,6 +10,7 @@ from medialab_contracts import (
     FollowStart,
     FollowStartMode,
     MediaType,
+    NoticeDetail,
     WatchlistAddRequest,
     WatchlistKind,
 )
@@ -18,6 +19,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import worker as worker_module
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
+from medialab_orchestrator.store.notices import NoticeStore
 
 HASH = "a" * 40
 TV_RELEASE = "Show.Name.S01.1080p.GROUP"
@@ -29,12 +31,14 @@ def worker(
     watchlist: WatchlistStore,
     torrent_client: AsyncMock,
     jellyfin_client: AsyncMock,
+    notices: NoticeStore,
 ) -> PipelineWorker:
     return PipelineWorker(
         store=store,
         watchlist=watchlist,
         torrent_client=torrent_client,
         jellyfin_client=jellyfin_client,
+        notices=notices,
     )
 
 
@@ -456,3 +460,18 @@ class TestNumberingAtRename:
             job.last_error or ""
         )
         assert (folder / "Show.Name.S03E01.1080p.mkv").exists()
+
+
+async def test_a_finished_job_leaves_a_message(
+    worker: PipelineWorker, store: JobStore, notices: NoticeStore, mocker
+) -> None:
+    mocker.patch.object(worker_module.config, "media_notice_detail", NoticeDetail.FULL)
+    notices.add_recipient("1")
+    job = store.create_job(
+        torrent_hash=HASH, release_name=TV_RELEASE, media_type=MediaType.SHOW, tmdb_id=1, season=1
+    )
+    store.update_job(job.id, status=JobStatus.SCAN, resolved_title="Show Name")
+    await worker._run_step(store.get_job_by_id(job.id))
+    assert [n.content for n in notices.hand_out(NoticeDetail.FULL)] == [
+        "Show Name Season 1 available"
+    ]

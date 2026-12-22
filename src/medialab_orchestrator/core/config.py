@@ -4,6 +4,7 @@ Every field is optional at import time (CI has no .env and no secrets) but the
 service does not function without real downstream URLs/keys at runtime.
 """
 
+from medialab_contracts import NoticeDetail
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -49,7 +50,12 @@ class AppConfig(BaseSettings):
     follow_pack_retry_timeout_seconds: int = Field(default=90)
     follow_pack_retry_minimum_seeders: int = Field(default=5)
 
-    # Discord channel webhook for follow notices; unset means no notice.
+    # Private Discord messages when new media is ready, sent by medialab-bot.
+    media_notice_detail: NoticeDetail = Field(default=NoticeDetail.DISCREET)
+    notice_overdue_minutes: int = Field(default=60)
+
+    # Discord channel webhook for credential warnings and missing season packs;
+    # unset means neither is posted.
     discord_notify_webhook_url: str | None = Field(default=None)
 
 

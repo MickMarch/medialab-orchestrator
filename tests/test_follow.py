@@ -359,24 +359,14 @@ class TestTick:
         await poller.tick()
         assert [j.tmdb_id for j in store.list_jobs()] == [SHOW_ID]
 
-    async def test_no_notice_without_a_webhook(
-        self, poller: FollowPoller, torrent_client, notice: AsyncMock
-    ):
-        torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
-        await poller.tick()
-        notice.assert_not_awaited()
-
-    async def test_notice_per_submission_when_the_webhook_is_set(
+    async def test_a_submission_posts_nothing(
         self, poller: FollowPoller, torrent_client, notice: AsyncMock, mocker
     ):
+        """The message comes when the episode can be watched, not when it starts."""
         mocker.patch.object(follow_module.config, "discord_notify_webhook_url", WEBHOOK_URL)
         torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, _pick(2, 1)]
         await poller.tick()
-        assert notice.await_args_list[0].args == (
-            WEBHOOK_URL,
-            f"Following {TITLE}: submitted S01E01 (Show.S01E01.720p)",
-        )
-        assert notice.await_args_list[1].args[1].startswith(f"Following {TITLE}: submitted S02E01")
+        notice.assert_not_awaited()
 
 
 class TestRunLoop:
@@ -418,12 +408,6 @@ class TestNotify:
     async def test_never_raises(self, http: MagicMock):
         http.post.side_effect = httpx.ConnectError("refused")
         await notify.post_discord(WEBHOOK_URL, "hello")
-
-    def test_follow_notice_wording(self):
-        assert (
-            notify.follow_notice(TITLE, "S02E05", "Show.S02E05")
-            == "Following Breaking Bad: submitted S02E05 (Show.S02E05)"
-        )
 
 
 def _pack(season: int) -> dict:

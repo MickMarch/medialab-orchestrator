@@ -37,7 +37,6 @@ from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.download import submit_pick
 from medialab_orchestrator.services.notify import (
-    follow_notice,
     pack_not_found_notice,
     post_discord,
 )
@@ -390,7 +389,7 @@ class FollowPoller:
         # browse view and the next tick see the episode as queued.
         job = await self._submit(browse, result, season=episode.season, episode=episode.episode)
         self._watchlist.record_submission(browse.tmdb_id, episode.season, episode.episode, job.id)
-        await self._announce(browse, code, job)
+        self._log_submission(browse, code, job)
         submitted.append(code)
 
     async def _try_pack(
@@ -433,7 +432,7 @@ class FollowPoller:
         self._watchlist.set_season_mode(
             browse.tmdb_id, season, SeasonFollowMode.PACK, tried=True, job_id=job.id
         )
-        await self._announce(browse, code, job)
+        self._log_submission(browse, code, job)
         submitted.append(code)
 
     async def _submit(
@@ -454,10 +453,5 @@ class FollowPoller:
             torrent=self._torrent,
         )
 
-    async def _announce(self, browse: ShowBrowseResponse, code: str, job: PipelineJob) -> None:
+    def _log_submission(self, browse: ShowBrowseResponse, code: str, job: PipelineJob) -> None:
         app_logger.info("Follow poll: %s %s submitted as job %s", browse.title, code, job.id)
-        if config.discord_notify_webhook_url:
-            await post_discord(
-                config.discord_notify_webhook_url,
-                follow_notice(browse.title, code, job.release_name),
-            )

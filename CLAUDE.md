@@ -155,6 +155,7 @@ src/medialab_orchestrator/
 │                settings (declared runtime tunables, JSON override store, applied onto config)
 ├── clients/     base (httpx + X-API-Key), torrent_downloader, jellyfin
 ├── store/       jobs (JobStatus, PipelineJob, JobStore over sqlite3),
+│                notices (messages and their delivery, written through JobStore's transaction),
 │                watchlist (WatchlistStore, same DB file: watchlist_item, renamed from
 │                wishlist_item at startup, plus follow_submission keyed by show, season, episode,
 │                and follow_season: the per-season pack mode of a follow; drops the retired
@@ -171,7 +172,8 @@ src/medialab_orchestrator/
 │                follow (wanted_episodes + FollowPoller: pick and auto-submit per follow),
 │                numbering (a show's ShowNumbering from the downloader, the follow's
 │                group, release codes),
-│                notify (Discord webhook notice; the one httpx use outside clients/)
+│                notify (Discord wording and the webhook; the one httpx use outside clients/),
+│                notices (warnings for failed or overdue messages and a silent bot)
 ├── routers/     system (/health), search (proxies), discover (annotated proxies), people (title and person pages, people search), shows, watchlist
 │                (saved titles, follow / unfollow / pause / resume / check, the episode view
 │                with submitted + wanted, Retry),
