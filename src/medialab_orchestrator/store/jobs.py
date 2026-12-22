@@ -72,6 +72,9 @@ class PipelineJob(BaseModel):
     remediations: int = 0
     seeding_removed_at: str | None = None
     placed_paths: list[str] = []
+    rename_plan: str | None = None
+    """Every move of the download, written before the first one, so that a retry
+    finishes exactly these."""
     deleted_at: str | None = None
     deleted_hash: str | None = None
     """The info-hash a DELETED job used to own, kept for the record. The live
@@ -107,6 +110,7 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     remediations   INTEGER NOT NULL DEFAULT 0,
     seeding_removed_at TEXT,
     placed_paths   TEXT,
+    rename_plan    TEXT,
     deleted_at     TEXT,
     deleted_hash   TEXT,
     redo_of        TEXT,
@@ -134,6 +138,7 @@ _UPDATABLE_COLUMNS = frozenset(
         "remediations",
         "seeding_removed_at",
         "placed_paths",
+        "rename_plan",
         "deleted_at",
         "dismissed_at",
     }
@@ -145,6 +150,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "remediations": "INTEGER NOT NULL DEFAULT 0",
     "seeding_removed_at": "TEXT",
     "placed_paths": "TEXT",
+    "rename_plan": "TEXT",
     "deleted_at": "TEXT",
     "season": "INTEGER",
     "episode": "INTEGER",
@@ -466,6 +472,7 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         remediations=row["remediations"],
         seeding_removed_at=row["seeding_removed_at"],
         placed_paths=json.loads(row["placed_paths"]) if row["placed_paths"] else [],
+        rename_plan=row["rename_plan"],
         deleted_at=row["deleted_at"],
         deleted_hash=row["deleted_hash"],
         redo_of=row["redo_of"],

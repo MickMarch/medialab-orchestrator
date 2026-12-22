@@ -10,12 +10,24 @@ from medialab_contracts import LibraryTitle, MediaType
 from medialab_orchestrator.services.library import is_video, local_path
 from medialab_orchestrator.services.rename import title_dir
 
+_LABEL_STARTS = ("-", "[")
+_DISC_FOLDERS = frozenset({"video_ts", "bdmv"})
 
-def _starts_every_video(folder: Path) -> bool:
+
+def _holds_versions(folder: Path) -> bool:
     """Whether Jellyfin would show a video named after this folder as another
-    version of what is in it: every video there has to start with its name."""
+    version of what is in it: every video there is the folder's name, alone or
+    followed by a label."""
     prefix = folder.name.casefold()
-    return all(e.name.casefold().startswith(prefix) for e in folder.iterdir() if is_video(e))
+    entries = list(folder.iterdir())
+    if any(entry.name.casefold() in _DISC_FOLDERS for entry in entries):
+        return False
+    names = [entry.stem.casefold() for entry in entries if is_video(entry)]
+    return all(
+        name == prefix
+        or (name.startswith(prefix) and name[len(prefix) :].lstrip().startswith(_LABEL_STARTS))
+        for name in names
+    )
 
 
 def _folder_of(title: LibraryTitle, root: Path) -> Path | None:
@@ -52,7 +64,7 @@ def existing_folder(
             for folder in candidates
             if folder.is_dir()
             and folder not in others
-            and (media_type is MediaType.SHOW or _starts_every_video(folder))
+            and (media_type is MediaType.SHOW or _holds_versions(folder))
         ),
         None,
     )

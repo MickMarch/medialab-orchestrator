@@ -42,18 +42,12 @@ from medialab_orchestrator.services.deletion import (
     prune_empty_parents,
     remove_path,
 )
-from medialab_orchestrator.services.rename import TRACK_EXTENSIONS, VIDEO_EXTENSIONS
+from medialab_orchestrator.services.rename import ANY_VIDEO_EXTENSIONS, TRACK_EXTENSIONS
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
 _COMPANION_SEPARATORS = (".", "-")
 _PREVIEW_IMAGES_SUFFIX = ".trickplay"
-# Wider than what the pipeline places: a video this does not know is one that
-# would not protect its folder.
-_VIDEO_EXTENSIONS = VIDEO_EXTENSIONS | {
-    *(".wmv", ".mpg", ".mpeg", ".m2ts", ".mts", ".vob", ".iso", ".img", ".flv", ".f4v"),
-    *(".divx", ".ogv", ".ogm", ".3gp", ".asf", ".rm", ".rmvb", ".strm", ".wtv", ".m2v"),
-}
 _COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
     {
         *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
@@ -136,7 +130,7 @@ def _spelled_differently(folder: Path, name: str) -> Path | None:
 
 
 def is_video(path: Path) -> bool:
-    return path.suffix.lower() in _VIDEO_EXTENSIONS
+    return path.suffix.lower() in ANY_VIDEO_EXTENSIONS
 
 
 def _covers(folder: PathKey, path: PathKey) -> bool:

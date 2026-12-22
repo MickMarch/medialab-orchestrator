@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import re
 import shutil
 from collections.abc import Callable, Collection, Sequence
@@ -43,6 +44,11 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 
 VIDEO_EXTENSIONS = frozenset({".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov"})
+ANY_VIDEO_EXTENSIONS = VIDEO_EXTENSIONS | {
+    *(".wmv", ".mpg", ".mpeg", ".m2ts", ".mts", ".vob", ".iso", ".img", ".flv", ".f4v"),
+    *(".divx", ".ogv", ".ogm", ".3gp", ".asf", ".rm", ".rmvb", ".strm", ".wtv", ".m2v"),
+}
+"""Wider than what is placed: a video this does not know would not be protected."""
 SUBTITLE_EXTENSIONS = frozenset(
     {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi"},
 )
@@ -53,9 +59,19 @@ TRACK_EXTENSIONS = SUBTITLE_EXTENSIONS | AUDIO_EXTENSIONS
 """Files Jellyfin plays along with the video whose name they start with."""
 
 CAM_LABEL = "CAM"
-_CAM_QUALITIES = frozenset({"Cam", "Telesync", "Telecine", "Screener"})
-"""PTN's names for a movie copied before its home release."""
+_UHD_LABELS = {"4K": "2160p", "8K": "4320p"}
+"""Jellyfin sorts versions by labels that end in ``p`` or ``i`` only."""
+_YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\b")
+_CAM = re.compile(
+    r"(?i)\b(?:(?:hd|hq)?[ ._-]?cam(?:[ ._-]?rip)?|(?:hd)?ts(?:[ ._-]?rip)?|telesync|telecine"
+    r"|(?:hd)?tc|dvd[ ._-]?scr|scr|screener|pre[ ._-]?dvd(?:[ ._-]?rip)?|pdvd(?:[ ._-]?rip)?)\b"
+)
+_HOME_SOURCE = re.compile(
+    r"(?i)\b(?:blu[ ._-]?ray|(?:bd|br|dvd)[ ._-]?rip|web(?:[ ._-]?(?:dl|rip))?|remux|hdtv)\b"
+)
+_UNFINISHED_TEMPLATE = ".medialab-{tag}-{index}.part"
 _TMDB_ID_TEMPLATE = " [tmdbid-{tmdb_id}]"
+_DISC_SUFFIX = re.compile(r"(?i)-cd\d\b")
 _DISC = re.compile(r"(?i)[ ._-]*\b(?:cd|dvd|disc|disk)[ ._-]?(?P<number>[1-9])\b")
 EXTRAS_DIR = "extras"
 """Jellyfin lists videos in this subfolder as extras: not as versions of a
@@ -111,18 +127,6 @@ def staging_root(media_root: Path) -> Path:
     return media_root.parent / STAGING_SUBDIR / media_root.name
 
 
-def locate_source(media_root: Path, root_name: str) -> Path:
-    """The download folder for ``root_name``: under staging, or, for downloads
-    that predate the staging directory, under the library root itself."""
-    staged = staging_root(media_root) / root_name
-    if staged.exists():
-        return staged
-    legacy = media_root / root_name
-    if legacy.exists():
-        return legacy
-    return staged
-
-
 def usable_root_name(value: str | None) -> str | None:
     """A job's recorded on-disk root name, or None when it is not a bare name.
 
@@ -151,38 +155,55 @@ def title_dir(title: str, year: int, tmdb_id: int = 0) -> str:
     return name
 
 
-def quality_label(media_type: MediaType, *names: str) -> str:
+def _is_cam(name: str) -> bool:
+    """Whether a release name says it was copied before the home release. The
+    title comes before the year and may hold the same words; a name that also
+    claims a home source is not taken for a cam, since cams get replaced."""
+    year = _YEAR.search(name)
+    said = name[year.end() :] if year else name
+    return _CAM.search(said) is not None and _HOME_SOURCE.search(said) is None
+
+
+def _without_extension(name: str) -> str:
+    """``.ts`` is a video extension and also how a telesync is named."""
+    stem, dot, extension = name.rpartition(".")
+    return stem if dot and f".{extension.lower()}" in ANY_VIDEO_EXTENSIONS else name
+
+
+def quality_label(media_type: MediaType, *files: str) -> str:
     """The version label from the first name that tells: ``CAM`` for a movie
     recorded in a cinema, else the resolution as Jellyfin sorts it, else empty."""
-    parsed = [PTN.parse(name) for name in names if name]
-    if media_type is MediaType.MOVIE and any(p.get("quality") in _CAM_QUALITIES for p in parsed):
+    names = [_without_extension(name) for name in files if name]
+    if media_type is MediaType.MOVIE and any(map(_is_cam, names)):
         return CAM_LABEL
-    return next((str(p["resolution"]) for p in parsed if p.get("resolution")), "")
+    found = (PTN.parse(name).get("resolution") for name in names)
+    label = next((str(resolution) for resolution in found if resolution), "")
+    return _UHD_LABELS.get(label, label)
 
 
-IsFree = Callable[[Path, int], bool]
-"""Whether a file of this size may be placed at this path."""
+IsFree = Callable[[Path, str], bool]
+"""Whether no file in this folder has this name, or belongs to one that has."""
 
 
-def _anywhere(_dest: Path, _size: int) -> bool:
+def _anywhere(_folder: Path, _stem: str) -> bool:
     return True
 
 
-def free_beside(own: Collection[Path]) -> IsFree:
-    """Free on disk: no other video has the name, whatever its extension. The
-    job's ``own`` files from an earlier try do not count, nor does the same file."""
+def _has_name(file_name: str, stem: str) -> bool:
+    name, own = file_name.casefold(), stem.casefold()
+    rest = name.removeprefix(own)
+    return name.startswith(own) and (rest[:1] in ("", ".") or bool(_DISC_SUFFIX.match(rest)))
 
-    def is_free(dest: Path, size: int) -> bool:
-        if not dest.parent.is_dir():
-            return True
-        same_name = [
-            entry
-            for entry in dest.parent.iterdir()
-            if entry.suffix.lower() in VIDEO_EXTENSIONS
-            and entry.stem.casefold() == dest.stem.casefold()
-            and entry not in own
-        ]
-        return all(entry == dest and entry.stat().st_size == size for entry in same_name)
+
+def free_beside(reserved: Collection[Path]) -> IsFree:
+    """Free on disk, and not promised to another job in ``reserved``. Any file
+    counts: a subtitle left alone would be taken over by a new video."""
+
+    def is_free(folder: Path, stem: str) -> bool:
+        there = [path.name for path in reserved if path.parent == folder]
+        if folder.is_dir():
+            there += [entry.name for entry in folder.iterdir()]
+        return not any(_has_name(name, stem) for name in there)
 
     return is_free
 
@@ -192,28 +213,25 @@ class _Names:
 
     def __init__(self, is_free: IsFree) -> None:
         self._is_free = is_free
-        self._given: set[Path] = set()
+        self._given: set[tuple[Path, str]] = set()
 
-    def versioned(self, folder: Path, base: str, label: str, video: MediaFile) -> str:
-        stem = f"{base} - {label}" if label else base
-        return self._first_free(
-            folder, video, stem, lambda n: f"{stem} ({n})" if label else f"{base} - Copy {n}"
+    def versioned(self, folder: Path, base: str, label: str) -> str:
+        if not label:
+            return self._first_free(folder, base, lambda n: f"{base} - Copy {n}")
+        return self.plain(folder, f"{base} - {label}")
+
+    def plain(self, folder: Path, stem: str) -> str:
+        return self._first_free(folder, stem, lambda n: f"{stem} ({n})")
+
+    def _first_free(self, folder: Path, stem: str, numbered: Callable[[int], str]) -> str:
+        names = itertools.chain([stem], map(numbered, itertools.count(2)))
+        name = next(
+            n
+            for n in names
+            if (folder, n.casefold()) not in self._given and self._is_free(folder, n)
         )
-
-    def plain(self, folder: Path, video: MediaFile) -> str:
-        stem = video.path.stem
-        return self._first_free(folder, video, stem, lambda n: f"{stem} ({n})")
-
-    def _first_free(
-        self, folder: Path, video: MediaFile, stem: str, numbered: Callable[[int], str]
-    ) -> str:
-        for candidate in itertools.chain([stem], map(numbered, itertools.count(2))):
-            if folder / candidate in self._given:
-                continue
-            if self._is_free(folder / f"{candidate}{video.path.suffix.lower()}", video.size):
-                break
-        self._given.add(folder / candidate)
-        return candidate
+        self._given.add((folder, name.casefold()))
+        return name
 
 
 def parse_episode(file_name: str, numbering: ShowNumbering | None = None) -> tuple[int, list[int]]:
@@ -398,13 +416,13 @@ def _plan_show(
         code = codes.get(video.path)
         if code is None:
             extras.append(video.path)
-            name = names.plain(series_dir / EXTRAS_DIR, video)
+            name = names.plain(series_dir / EXTRAS_DIR, video.path.stem)
             moves.append((video.path, series_dir / EXTRAS_DIR / f"{name}{video.path.suffix}"))
             continue
         season, episodes = code
         season_dir = series_dir / _SEASON_DIR_TEMPLATE.format(season=season)
         label = quality_label(MediaType.SHOW, video.path.stem, release_name)
-        stem = names.versioned(season_dir, episode_stem(title, season, episodes), label, video)
+        stem = names.versioned(season_dir, episode_stem(title, season, episodes), label)
         moves.append((video.path, season_dir / f"{stem}{video.path.suffix.lower()}"))
         for companion, extra in _companions(video, files):
             moves.append((companion.path, season_dir / f"{stem}{extra}{companion.path.suffix}"))
@@ -430,7 +448,11 @@ def _disc_set(main: MediaFile, videos: Sequence[MediaFile]) -> list[tuple[MediaF
     own = split(main)
     if own is None:
         return [(main, "")]
-    discs = {part[1]: v for v in videos if (part := split(v)) is not None and part[0] == own[0]}
+    discs: dict[str, MediaFile] = {}
+    for video in videos:  # largest first, so a sample of a disc does not replace it
+        part = split(video)
+        if part is not None and part[0] == own[0]:
+            discs.setdefault(part[1], video)
     if len(discs) == 1:
         return [(main, "")]
     return [(discs[number], f"-cd{number}") for number in sorted(discs)]
@@ -445,7 +467,7 @@ def _plan_movie(
     main = videos[0]
     discs = _disc_set(main, videos)
     label = quality_label(MediaType.MOVIE, main.path.stem, release_name)
-    stem = names.versioned(movie_dir, movie_dir.name, label, main)
+    stem = names.versioned(movie_dir, movie_dir.name, label)
     moves: list[tuple[Path, Path]] = []
     for video, disc in discs:
         moves.append((video.path, movie_dir / f"{stem}{disc}{video.path.suffix.lower()}"))
@@ -456,7 +478,7 @@ def _plan_movie(
     placed = {video.path for video, _ in discs}
     for video in videos:
         if video.path not in placed:
-            name = names.plain(movie_dir / EXTRAS_DIR, video)
+            name = names.plain(movie_dir / EXTRAS_DIR, video.path.stem)
             moves.append((video.path, movie_dir / EXTRAS_DIR / f"{name}{video.path.suffix}"))
     return movie_dir, moves
 
@@ -503,49 +525,105 @@ def plan_rename(
     return RenamePlan(source=source, scan_dir=scan_dir, moves=tuple(moves), extras=tuple(extras))
 
 
-def apply_plan(plan: RenamePlan) -> list[Path]:
-    """Execute the moves and return every destination that now exists.
+def dump_plan(plan: RenamePlan) -> str:
+    return json.dumps(
+        {
+            "source": str(plan.source),
+            "scan_dir": str(plan.scan_dir),
+            "moves": [[str(src), str(dest)] for src, dest in plan.moves],
+            "extras": [str(path) for path in plan.extras],
+        }
+    )
 
-    Idempotent: existing destinations and missing sources are skipped, so a
-    retry after a partial run finishes the remainder. The source folder is
-    removed only once it holds no video file. The returned list is what a later
-    delete removes, exactly.
+
+def load_plan(text: str) -> RenamePlan:
+    raw = json.loads(text)
+    return RenamePlan(
+        source=Path(raw["source"]),
+        scan_dir=Path(raw["scan_dir"]),
+        moves=tuple((Path(src), Path(dest)) for src, dest in raw["moves"]),
+        extras=tuple(Path(path) for path in raw["extras"]),
+    )
+
+
+def unfinished_copies(plan: RenamePlan, tag: str) -> list[Path]:
+    """Where each move keeps its file until it is whole, in the order of the moves.
+    Jellyfin skips the name, and no other job uses it."""
+    return [
+        dest.parent / _UNFINISHED_TEMPLATE.format(tag=tag, index=index)
+        for index, (_, dest) in enumerate(plan.moves)
+    ]
+
+
+def apply_plan(
+    plan: RenamePlan, *, tag: str, on_placed: Callable[[Path], None] = lambda _path: None
+) -> list[Path]:
+    """Execute the moves and return every destination this plan has placed.
+
+    Each file arrives under a name of its own and gets its real one only when
+    it is whole and that name is free, so nothing that is already there is ever
+    replaced. The same plan can be applied again after any interruption; it has
+    to be the same, since what is left of a download would plan differently.
+    The source folder goes only once every file is placed and no video is left.
     """
-    for src, dest in plan.moves:
-        if not src.exists():
+    copies = unfinished_copies(plan, tag)
+    waiting = [
+        src.exists() or copy.exists() for (src, _), copy in zip(plan.moves, copies, strict=True)
+    ]
+    placed: list[Path] = []
+    locked: list[str] = []
+    for (src, dest), copy in zip(plan.moves, copies, strict=True):
+        if not src.exists() and not copy.exists():
+            if dest.exists():
+                placed.append(dest)
+            continue
+        if not _arrived(src, copy):
+            locked.append(src.name)
             continue
         if dest.exists():
-            # An interrupted move: the copy landed but the locked source stayed.
-            # Same size means the copy is complete, so only the source goes;
-            # otherwise the destination is a partial copy and is redone.
-            if dest.stat().st_size == src.stat().st_size:
-                _unlink_quietly(src)
-                continue
-            dest.unlink()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.move(str(src), str(dest))
-        except PermissionError:
-            # Windows: the copy may have landed while the source is locked (a
-            # scanner or Jellyfin reading it). Leave both; the check below fails
-            # the job so a retry finishes it once the lock clears.
-            continue
-    leftover = (
-        [f.path.name for f in list_files(plan.source) if _is_video(f)]
-        if plan.source.is_dir()
-        else []
-    )
-    if leftover:
+            raise RenameIncompleteError(
+                f"{dest.name} is already there and is not from this download. "
+                "Rename or remove it, then try again."
+            )
+        copy.rename(dest)
+        placed.append(dest)
+        on_placed(dest)
+    if not any(waiting):
+        # Finished earlier; the download folder may be another job's by now.
+        return placed
+    if plan.source.is_dir():
+        planned = {src for src, _ in plan.moves}
+        locked += [
+            f.path.name
+            for f in list_files(plan.source)
+            if f.path not in planned and f.path.suffix.lower() in ANY_VIDEO_EXTENSIONS
+        ]
+    if locked:
         raise RenameIncompleteError(
-            "Video still present in the download folder after the move (locked?): "
-            + ", ".join(leftover)
+            "Files still in the download folder after the move (locked?): " + ", ".join(locked)
         )
     if plan.source.is_dir():
         shutil.rmtree(plan.source)
-    return [dest for _, dest in plan.moves if dest.exists()]
+    return placed
+
+
+def _arrived(src: Path, copy: Path) -> bool:
+    """Bring ``src`` to ``copy`` and say whether it is whole and ``src`` is gone."""
+    if not src.exists():
+        return True
+    if copy.exists() and copy.stat().st_size != src.stat().st_size:
+        copy.unlink()
+    if copy.exists():
+        _unlink_quietly(src)
+    else:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        # Windows: the copy may land while the source is locked (a scanner or
+        # Jellyfin reading it). A retry finishes it once the lock clears.
+        with contextlib.suppress(PermissionError):
+            shutil.move(str(src), str(copy))
+    return not src.exists()
 
 
 def _unlink_quietly(path: Path) -> None:
-    # A still-locked source is reported by the leftover check in apply_plan.
     with contextlib.suppress(PermissionError):
         path.unlink()

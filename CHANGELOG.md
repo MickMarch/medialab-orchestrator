@@ -17,8 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A second copy of a movie or episode no longer overwrites the first (MickMarch/medialab#216).
-- A download whose files are missing is no longer reported as done because an earlier copy is there (MickMarch/medialab#216).
+- Placing a download never overwrites a file: not a second copy, not after a retry or a restart, and not when two downloads finish together. Every move is written down first and a retry finishes exactly those (MickMarch/medialab#216).
+- Deleting a job never takes a file another copy owns (MickMarch/medialab#216).
+- A download without a video, such as a fake `.exe`, fails and is left alone. It was reported as done (MickMarch/medialab#216).
+- A download is only looked for in the staging folder, never in the library (MickMarch/medialab#216).
 
 ## [2.5.0] - 2026-12-22
 

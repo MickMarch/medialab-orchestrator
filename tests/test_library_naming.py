@@ -17,6 +17,7 @@ from medialab_orchestrator.services.rename import (
     free_beside,
     plan_rename,
     quality_label,
+    staging_root,
     title_dir,
 )
 from medialab_orchestrator.services.worker import PipelineWorker
@@ -41,7 +42,7 @@ def _write(path: Path, text: str = "x") -> Path:
     return path
 
 
-def _plan(root: Path, *names: str, own=(), folder=None, release="Dune.2021.1080p.WEB", **kwargs):
+def _plan(root: Path, *names: str, folder=None, release="Dune.2021.1080p.WEB", **kwargs):
     source = root / release
     return plan_rename(
         media_type=MediaType.MOVIE,
@@ -53,7 +54,7 @@ def _plan(root: Path, *names: str, own=(), folder=None, release="Dune.2021.1080p
         tmdb_id=DUNE,
         folder=folder,
         files=[MediaFile(path=source / name, size=100 - i) for i, name in enumerate(names)],
-        is_free=free_beside(own),
+        is_free=free_beside(()),
         **kwargs,
     )
 
@@ -71,6 +72,12 @@ def _placed(plan) -> list[str]:
         (("Dune.2021.1080p.CAM.x264",), "CAM"),
         (("Dune.2021.1080p", "Dune.2021.1080p.HDTS.x264"), "CAM"),
         (("Dune.2021.1080p.HDCAM",), "CAM"),
+        (("Dune.2021.4K",), "2160p"),
+        (("Dune.2021.1080p.ts",), "1080p"),
+        (("Cam.2018.2160p.BluRay",), "2160p"),
+        (("Dune.2021.HQCAM.1080p",), "CAM"),
+        (("Dune.2021.PreDVD.720p",), "CAM"),
+        (("Dune.2021.1080p.TS.x264",), "CAM"),
         (("Dune",), ""),
     ],
 )
@@ -112,16 +119,6 @@ def test_a_copy_of_the_same_quality_is_numbered(root):
 def test_a_copy_of_unknown_quality_is_numbered(root):
     _write(root / NAME / f"{NAME}.mkv")
     assert _placed(_plan(root, "dune.mkv", release="Dune")) == [f"{NAME} - Copy 2.mkv"]
-
-
-def test_a_retry_takes_its_own_half_copied_file_back(root):
-    own = _write(root / NAME / f"{NAME} - 1080p.mkv")
-    assert _placed(_plan(root, "dune.mkv", own={own})) == [own.name]
-
-
-def test_the_same_file_again_is_not_a_second_copy(root):
-    same = _write(root / NAME / f"{NAME} - 1080p.mkv", "x" * 100)
-    assert _placed(_plan(root, "dune.mkv")) == [same.name]
 
 
 def test_a_movie_on_two_discs_stays_one_movie(root):
@@ -235,7 +232,7 @@ def _job(store, release: str, torrent_hash: str):
 
 
 async def _download(worker, store, root, release, text, torrent_hash):
-    _write(root / release / "dune.mkv", text)
+    _write(staging_root(root) / release / "dune.mkv", text)
     _job(store, release, torrent_hash)
     return await worker.process(torrent_hash)
 
