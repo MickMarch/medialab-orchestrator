@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,8 +24,10 @@ from medialab_contracts import (
     LibraryDeleteResult,
     LibraryDeletionPlan,
     LibraryFile,
+    LibraryFilesResponse,
     LibrarySelection,
     LibraryTitle,
+    LibraryTitlesResponse,
     MediaType,
     WatchlistKind,
 )
@@ -44,12 +48,27 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, Watchl
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
 _COMPANION_SEPARATORS = (".", "-")
 _PREVIEW_IMAGES_SUFFIX = ".trickplay"
+# Wider than what the pipeline places: a video this does not know is one that
+# would not protect its folder.
+_VIDEO_EXTENSIONS = VIDEO_EXTENSIONS | {
+    *(".wmv", ".mpg", ".mpeg", ".m2ts", ".mts", ".vob", ".iso", ".img", ".flv", ".f4v"),
+    *(".divx", ".ogv", ".ogm", ".3gp", ".asf", ".rm", ".rmvb", ".strm", ".wtv", ".m2v"),
+}
+_COMPANION_EXTENSIONS = frozenset(
+    {
+        *(".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi"),
+        *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
+    }
+)
 
 NOTHING_SELECTED = "Jellyfin has no files for this."
 NOT_IN_MEDIA_FOLDER = "These files are not in medialab's media folder, so it cannot delete them."
 SIZE_DIFFERS = (
     "The files do not match what Jellyfin shows. Scan the library in Jellyfin, then try again."
 )
+HOST_FOLDER_UNKNOWN = "MEDIA_HOST_DIR is not set, so medialab cannot tell which files these are."
+LINK_LEADS_OUTSIDE = "This is a link to somewhere else, so medialab will not delete it."
+SHARED_WITH = "Another title in Jellyfin uses the same file: {title}."
 PLAN_CHANGED = "The files changed since you looked. Check the list again."
 
 
@@ -61,35 +80,52 @@ class _Plan:
     targets: list[Path] = field(default_factory=list)
     episodes: list[tuple[int, int]] = field(default_factory=list)
     jobs: list[PipelineJob] = field(default_factory=list)
+    torrents: list[str] = field(default_factory=list)
 
 
 def media_root(media_type: MediaType) -> Path:
     return Path(config.media_mount_path) / MEDIA_TYPE_SUBDIRS[media_type]
 
 
-def local_path(host_path: str, media_type: MediaType) -> Path | None:
-    """The same file or folder through the media mount, or None when it is not
-    there. The part of the host path up to the media type's folder is the host's
-    own business; the rest is identical on both sides."""
-    # A trailing separator would otherwise name the media type's folder itself.
-    parts = [part for part in _PATH_SEPARATORS.split(host_path) if part]
-    if ".." in parts:
+# A path below a media type's folder with case and Unicode form ignored: the
+# host does not tell them apart, and Jellyfin may spell a name either way.
+PathKey = tuple[str, ...]
+
+
+def _fold(part: str) -> str:
+    return unicodedata.normalize("NFC", part).casefold()
+
+
+def _key(parts: Iterable[str]) -> PathKey:
+    return tuple(_fold(part) for part in parts)
+
+
+def host_parts(host_path: str, media_type: MediaType) -> tuple[str, ...] | None:
+    """A host path below the media type's folder, or None when it is not there."""
+    base = [p for p in _PATH_SEPARATORS.split(config.media_host_dir or "") if p]
+    parts = [p for p in _PATH_SEPARATORS.split(host_path) if p]
+    base.append(MEDIA_TYPE_SUBDIRS[media_type])
+    below = parts[len(base) :]
+    if not below or ".." in parts or _key(parts[: len(base)]) != _key(base):
         return None
-    subdir = MEDIA_TYPE_SUBDIRS[media_type]
-    for index, part in enumerate(parts[:-1]):
-        if part == subdir:
-            candidate = media_root(media_type).joinpath(*parts[index + 1 :])
-            if candidate.exists():
-                return candidate
-    return None
+    return tuple(below)
+
+
+def local_path(host_path: str, media_type: MediaType) -> Path | None:
+    """The same file or folder through the media mount, if it is there."""
+    below = host_parts(host_path, media_type)
+    if below is None:
+        return None
+    path = media_root(media_type).joinpath(*below)
+    return path if path.exists() else None
 
 
 def _is_video(path: Path) -> bool:
-    return path.suffix.lower() in VIDEO_EXTENSIONS
+    return path.suffix.lower() in _VIDEO_EXTENSIONS
 
 
-def _covers(folder: Path, path: Path) -> bool:
-    return path == folder or folder in path.parents
+def _covers(folder: PathKey, path: PathKey) -> bool:
+    return path[: len(folder)] == folder
 
 
 def _folders_down_to(file: Path, root: Path) -> list[Path]:
@@ -97,6 +133,12 @@ def _folders_down_to(file: Path, root: Path) -> list[Path]:
     that is itself a folder (a disc rip) counts as one."""
     folders = [parent for parent in file.parents if root in parent.parents]
     return [*reversed(folders), *([file] if file.is_dir() else [])]
+
+
+def _is_companion(entry: Path) -> bool:
+    if entry.is_dir():
+        return entry.suffix == _PREVIEW_IMAGES_SUFFIX
+    return entry.suffix.lower() in _COMPANION_EXTENSIONS
 
 
 def _companions(video: Path) -> list[Path]:
@@ -109,31 +151,45 @@ def _companions(video: Path) -> list[Path]:
         owners = [s for s in stems if name.startswith(tuple(s + c for c in _COMPANION_SEPARATORS))]
         return max(owners, key=len, default=None)
 
-    return [e for e in entries if not _is_video(e) and owner(e.name) == video.stem]
+    return [e for e in entries if _is_companion(e) and owner(e.name) == video.stem]
 
 
 def removal_targets(
-    videos: list[Path], *, root: Path, kept: list[Path], only_known_videos: bool
+    videos: list[Path], *, root: Path, kept: set[PathKey], only_known_videos: bool
 ) -> list[Path]:
     """What to remove for these videos: the outermost folder that holds nothing
     else, or the video and its companions. ``only_known_videos`` also keeps a
     folder that has a video on disk which is not in the selection."""
+
+    def key(path: Path) -> PathKey:
+        return _key(path.relative_to(root).parts)
+
+    def keeps_nothing(path: Path) -> bool:
+        return not any(_covers(key(path), other) for other in kept)
+
     targets: list[Path] = []
     selected = set(videos)
     for video in videos:
-        if any(_covers(target, video) for target in targets):
+        if any(_covers(key(target), key(video)) for target in targets):
             continue
         folder = next(
             (
                 f
                 for f in _folders_down_to(video, root)
-                if not any(_covers(f, path) for path in kept)
-                and not (only_known_videos and _other_videos(f, selected))
+                if keeps_nothing(f) and not (only_known_videos and _other_videos(f, selected))
             ),
             None,
         )
-        targets += [folder] if folder is not None else [video, *_companions(video)]
+        if folder is not None:
+            targets.append(folder)
+        else:
+            targets += [video, *(c for c in _companions(video) if keeps_nothing(c))]
     return targets
+
+
+def _leads_outside(target: Path, root: Path) -> bool:
+    real_root = root.resolve()
+    return target.resolve() != real_root / target.relative_to(root)
 
 
 def _other_videos(folder: Path, selected: set[Path]) -> bool:
@@ -172,10 +228,23 @@ def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
     return [LibraryFile(path=title.path)]
 
 
+def _is_gone(host_path: str, media_type: MediaType) -> bool:
+    """Known to be missing: it belongs in the media folder, which is there, and is not."""
+    return (
+        host_parts(host_path, media_type) is not None
+        and media_root(media_type).is_dir()
+        and local_path(host_path, media_type) is None
+    )
+
+
 def _episode_numbers(file: LibraryFile) -> range:
     if file.episode is None:
         return range(0)
     return range(file.episode, max(file.episode, file.episode_end or 0) + 1)
+
+
+def _episode_keys(files: list[LibraryFile]) -> list[tuple[int, int]]:
+    return [(f.season, e) for f in files if f.season is not None for e in _episode_numbers(f)]
 
 
 def _placed_paths(job: PipelineJob) -> list[Path]:
@@ -185,8 +254,12 @@ def _placed_paths(job: PipelineJob) -> list[Path]:
     return [Path(path) for path in job.placed_paths]
 
 
-def _remaining(job: PipelineJob, targets: list[Path]) -> list[Path]:
-    return [p for p in _placed_paths(job) if not any(_covers(t, p) for t in targets)]
+def _within_any(path: Path, targets: list[Path]) -> bool:
+    return any(path == target or target in path.parents for target in targets)
+
+
+def _title_paths(title: LibraryTitle) -> list[str]:
+    return title.paths or [title.path]
 
 
 class LibraryService:
@@ -205,6 +278,36 @@ class LibraryService:
 
     async def plan(self, selection: LibrarySelection) -> LibraryDeletionPlan:
         return (await self._build(selection)).view
+
+    async def files(self, item_id: str) -> LibraryFilesResponse:
+        """What is left of a title, without waiting for Jellyfin to notice a deletion."""
+        found = await self._jellyfin.library_title_files(item_id)
+        return await asyncio.to_thread(self._still_there, found)
+
+    @staticmethod
+    def _still_there(found: LibraryFilesResponse) -> LibraryFilesResponse:
+        media_type = found.title.media_type
+        files = [f for f in found.files if not _is_gone(f.path, media_type)]
+        update: dict[str, object] = {
+            "size_bytes": sum({f.path: f.size_bytes for f in files}.values())
+        }
+        if media_type is MediaType.SHOW:
+            update["episode_count"] = len(files)
+        return LibraryFilesResponse(title=found.title.model_copy(update=update), files=files)
+
+    async def titles(self) -> LibraryTitlesResponse:
+        found = await self._jellyfin.library_titles()
+        return await asyncio.to_thread(self._titles_still_there, found)
+
+    @staticmethod
+    def _titles_still_there(found: LibraryTitlesResponse) -> LibraryTitlesResponse:
+        return LibraryTitlesResponse(
+            titles=[
+                t
+                for t in found.titles
+                if not all(_is_gone(path, t.media_type) for path in _title_paths(t))
+            ]
+        )
 
     async def _build(self, selection: LibrarySelection) -> _Plan:
         found = await self._jellyfin.library_title_files(selection.item_id)
@@ -232,6 +335,8 @@ class LibraryService:
         def refuse(reason: str) -> _Plan:
             return _Plan(view=view.model_copy(update={"refused": reason}), title=title, root=root)
 
+        if not config.media_host_dir:
+            return refuse(HOST_FOLDER_UNKNOWN)
         chosen = _selected(files, selection)
         if not chosen and selection.season is None:
             chosen = _leftover_folder(title)
@@ -244,38 +349,49 @@ class LibraryService:
         if any(p.is_file() and f.size_bytes not in (0, p.stat().st_size) for f, p in present):
             return refuse(SIZE_DIFFERS)
 
+        def key(host_path: str) -> PathKey | None:
+            below = host_parts(host_path, title.media_type)
+            return _key(below) if below is not None else None
+
         videos = list(dict.fromkeys(path for _, path in present))
-        others = [t.path for t in titles if t.item_id != title.item_id]
-        others += [f.path for f in files if f not in chosen]
-        kept = [p for path in others if (p := local_path(path, title.media_type))]
-        kept = [path for path in kept if path not in videos]
+        video_keys = {key(f.path) for f, _ in present}
+        others = {key(p): t for t in titles if t.item_id != title.item_id for p in _title_paths(t)}
+        shared = next((t for k, t in others.items() if k is not None and k in video_keys), None)
+        if shared is not None:
+            return refuse(SHARED_WITH.format(title=shared.title))
+        # Not checked against the disk: a neighbour that cannot be found still
+        # keeps its folder.
+        kept = {k for k in [*others, *(key(f.path) for f in files)] if k is not None} - video_keys
         targets = removal_targets(
             videos, root=root, kept=kept, only_known_videos=selection.season is not None
         )
+        if any(_leads_outside(target, root) for target in targets):
+            return refuse(LINK_LEADS_OUTSIDE)
         names, size = _listing(targets, root)
         jobs = [
             job
             for job in self._store.list_jobs()
             if job.status in PLACED_STATUSES
-            and len(_remaining(job, targets)) < len(_placed_paths(job))
+            and any(_within_any(path, targets) for path in _placed_paths(job))
         ]
-        fingerprint = hashlib.sha256("\n".join([*names, str(size)]).encode()).hexdigest()
+        torrents = sorted(h for job in jobs if (h := self._torrent_going(job, targets)))
+        fingerprint = hashlib.sha256("\n".join([*names, str(size), *torrents]).encode()).hexdigest()
         return _Plan(
             view=view.model_copy(
                 update={
                     "files": names,
                     "size_bytes": size,
-                    "torrent": any(self._torrent_goes(job, targets) for job in jobs),
+                    "torrent": bool(torrents),
                     "fingerprint": fingerprint,
                 }
             ),
             title=title,
             root=root,
             targets=targets,
-            episodes=[
-                (f.season, e) for f in chosen if f.season is not None for e in _episode_numbers(f)
-            ],
+            # Jellyfin may list one file once per episode in it.
+            episodes=_episode_keys([f for f in files if key(f.path) in video_keys]),
             jobs=jobs,
+            torrents=torrents,
         )
 
     def _following(self, title: LibraryTitle) -> bool:
@@ -285,13 +401,12 @@ class LibraryService:
         return item is not None and item.kind is WatchlistKind.FOLLOWING
 
     @staticmethod
-    def _torrent_goes(job: PipelineJob, targets: list[Path]) -> bool:
+    def _torrent_going(job: PipelineJob, targets: list[Path]) -> str | None:
         """Only once nothing of the job is left: a pack stays for its other episodes."""
-        return (
-            job.torrent_hash is not None
-            and job.seeding_removed_at is None
-            and not _remaining(job, targets)
-        )
+        if job.torrent_hash is None or job.seeding_removed_at is not None:
+            return None
+        left = [p for p in _placed_paths(job) if p.exists() and not _within_any(p, targets)]
+        return None if left else job.torrent_hash
 
     async def delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
         plan = await self._build(request)
@@ -304,14 +419,20 @@ class LibraryService:
                 code=ErrorCode.INVALID_INPUT,
                 detail=refusal,
             )
-        # First, so the next check cannot fetch an episode while it is going.
-        self._keep_from_returning(plan, stop_following=request.stop_following)
-        for job in plan.jobs:
-            if job.torrent_hash and self._torrent_goes(job, plan.targets):
-                await self._torrent.remove_transfer(job.torrent_hash, delete_files=True)
-        await asyncio.to_thread(self._remove, plan)
-        self._update_jobs(plan)
-        await self._tell_jellyfin(plan.title)
+        followed = plan.title.tmdb_id if plan.view.following else None
+        if followed is not None:
+            # First, so the next check cannot fetch an episode while it is going.
+            self._watchlist.ignore_episodes(followed, plan.episodes)
+        for torrent_hash in plan.torrents:
+            await self._torrent.remove_transfer(torrent_hash, delete_files=True)
+        try:
+            await asyncio.to_thread(self._remove, plan)
+        finally:
+            # Also after a failure, so that what did go is recorded.
+            await asyncio.to_thread(self._update_jobs, plan.jobs)
+            await self._tell_jellyfin(plan.title)
+        if followed is not None and request.stop_following:
+            self._watchlist.unfollow(followed)
         app_logger.info("Deleted %d library files", len(plan.view.files))
         return LibraryDeleteResult(
             title=plan.view.title,
@@ -319,33 +440,34 @@ class LibraryService:
             bytes_freed=plan.view.size_bytes,
         )
 
-    def _keep_from_returning(self, plan: _Plan, *, stop_following: bool) -> None:
-        tmdb_id = plan.title.tmdb_id
-        if not plan.view.following or tmdb_id is None:
-            return
-        if stop_following:
-            self._watchlist.unfollow(tmdb_id)
-        else:
-            self._watchlist.ignore_episodes(tmdb_id, plan.episodes)
-
     @staticmethod
     def _remove(plan: _Plan) -> None:
-        for target in plan.targets:
+        """Every target is tried. Videos go last: while one is there Jellyfin
+        lists the title, so a failed delete can be tried again."""
+        failed: list[str] = []
+        for target in sorted(plan.targets, key=_is_video):
             try:
+                if target.is_dir():
+                    files = [path for path in target.rglob("*") if path.is_file()]
+                    for file in sorted(files, key=_is_video):
+                        file.unlink()
                 remove_path(target, plan.root)
                 prune_empty_parents(target, plan.root)
             except OSError as exc:
-                raise AppException(
-                    status_code=fastapi_status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    code=ErrorCode.PERMISSION_DENIED,
-                    detail=f"Could not delete {target.name}; it may be playing. Try again later.",
-                ) from exc
+                app_logger.warning("Could not delete a library file: %s", exc.strerror)
+                failed.append(target.name)
+        if failed:
+            raise AppException(
+                status_code=fastapi_status.HTTP_500_INTERNAL_SERVER_ERROR,
+                code=ErrorCode.PERMISSION_DENIED,
+                detail=f"Could not delete {', '.join(failed)}; it may be playing. Try again later.",
+            )
 
-    def _update_jobs(self, plan: _Plan) -> None:
-        for job in plan.jobs:
-            remaining = _remaining(job, plan.targets)
-            if remaining:
-                self._store.update_job(job.id, placed_paths=[str(path) for path in remaining])
+    def _update_jobs(self, jobs: list[PipelineJob]) -> None:
+        for job in jobs:
+            left = [path for path in _placed_paths(job) if path.exists()]
+            if left:
+                self._store.update_job(job.id, placed_paths=[str(path) for path in left])
                 continue
             self._store.update_job(
                 job.id,

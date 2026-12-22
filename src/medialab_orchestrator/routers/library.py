@@ -52,9 +52,9 @@ def _service(ctx: AppContext = Depends(get_context)) -> LibraryService:
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def list_library(
-    request: Request, ctx: AppContext = Depends(get_context)
+    request: Request, service: LibraryService = Depends(_service)
 ) -> LibraryTitlesResponse:
-    return await ctx.jellyfin.library_titles()
+    return await service.titles()
 
 
 @router.get(
@@ -66,9 +66,9 @@ async def list_library(
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def title_files(
-    request: Request, item_id: ItemId, ctx: AppContext = Depends(get_context)
+    request: Request, item_id: ItemId, service: LibraryService = Depends(_service)
 ) -> LibraryFilesResponse:
-    return await ctx.jellyfin.library_title_files(item_id)
+    return await service.files(item_id)
 
 
 @router.get(

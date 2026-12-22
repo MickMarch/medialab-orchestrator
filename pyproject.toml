@@ -68,4 +68,4 @@ markers = [
 ]
 
 [tool.uv.sources]
-medialab-contracts = { git = "https://github.com/MickMarch/medialab-contracts", rev = "d3293b8d5fa7f028efe92e41efdf2a14e563c740" }
+medialab-contracts = { git = "https://github.com/MickMarch/medialab-contracts", rev = "58d4d135cbb20d200dce6239191b662ac4bd0f6c" }
