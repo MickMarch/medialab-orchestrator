@@ -353,6 +353,8 @@ def test_routes(app_client, unauthed_client, library, jellyfin_client):
     jellyfin_client.library_poster.return_value = (b"img", "image/webp")
     assert app_client.get(f"/api/v1/library/{movie}/poster").content == b"img"
     assert app_client.get("/api/v1/library/System/poster").status_code == 422
+    files = app_client.get(f"/api/v1/library/{movie}/files").json()["files"]
+    assert files[0]["path"].endswith("Dune.mkv")
     plan = app_client.post("/api/v1/library/deletion-plan", json={"item_id": movie}).json()
     body = {"item_id": movie, "fingerprint": plan["fingerprint"]}
     assert app_client.post("/api/v1/library/delete", json=body).json()["files_removed"] == 1

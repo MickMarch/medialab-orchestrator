@@ -9,6 +9,7 @@ from medialab_contracts import (
     LibraryDeleteRequest,
     LibraryDeleteResult,
     LibraryDeletionPlan,
+    LibraryFilesResponse,
     LibrarySelection,
     LibraryTitlesResponse,
 )
@@ -54,6 +55,20 @@ async def list_library(
     request: Request, ctx: AppContext = Depends(get_context)
 ) -> LibraryTitlesResponse:
     return await ctx.jellyfin.library_titles()
+
+
+@router.get(
+    "/{item_id}/files",
+    response_model=LibraryFilesResponse,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="The video files behind a title, with season and episode for a show.",
+    responses=_TITLE_ERRORS,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def title_files(
+    request: Request, item_id: ItemId, ctx: AppContext = Depends(get_context)
+) -> LibraryFilesResponse:
+    return await ctx.jellyfin.library_title_files(item_id)
 
 
 @router.get(
