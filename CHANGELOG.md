@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-22
+
 ### Added
 
 - `GET /search/torrents` forwards `title` and `year` to torrent-downloader, whose results then carry `titleMatch` (MickMarch/medialab#197).
