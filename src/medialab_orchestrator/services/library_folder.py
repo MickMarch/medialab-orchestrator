@@ -8,10 +8,9 @@ from pathlib import Path
 from medialab_contracts import LibraryTitle, MediaType
 
 from medialab_orchestrator.services.library import is_video, local_path
-from medialab_orchestrator.services.rename import is_unfinished, title_dir
+from medialab_orchestrator.services.rename import DISC_FOLDERS, is_unfinished, title_dir
 
 _LABEL_STARTS = ("-", "[")
-_DISC_FOLDERS = frozenset({"video_ts", "bdmv"})
 
 
 def _holds_versions(folder: Path) -> bool:
@@ -20,7 +19,7 @@ def _holds_versions(folder: Path) -> bool:
     followed by a label."""
     prefix = folder.name.casefold()
     entries = list(folder.iterdir())
-    if any(entry.name.casefold() in _DISC_FOLDERS for entry in entries):
+    if any(entry.name.casefold() in DISC_FOLDERS for entry in entries):
         return False
     names = [
         entry.stem.casefold() for entry in entries if is_video(entry) and not is_unfinished(entry)
