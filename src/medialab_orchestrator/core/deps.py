@@ -19,9 +19,11 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services.credentials import CredentialLedger, CredentialMonitor
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.health_poll import HealthPoller
+from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
 from medialab_orchestrator.store.notices import NoticeStore
+from medialab_orchestrator.store.tidy import TidyStore
 
 
 @dataclass
@@ -33,6 +35,7 @@ class AppContext:
     jellyfin: JellyfinClient
     worker: PipelineWorker
     follow_poller: FollowPoller
+    tidy: TidyService
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
 
@@ -69,6 +72,9 @@ def build_context() -> AppContext:
         jellyfin=jellyfin,
         worker=worker,
         follow_poller=follow_poller,
+        tidy=TidyService(
+            jobs=store, store=TidyStore(store), torrent_client=torrent, jellyfin_client=jellyfin
+        ),
         poller=poller,
         credentials=credentials,
     )
