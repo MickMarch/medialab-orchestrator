@@ -44,8 +44,10 @@ STOP_SEEDING         webhook or poll -> record the on-disk root (content_path ba
                      webhook did not carry it, then torrent-downloader DELETE /transfers/{hash}
 RESOLVE_META         GET /search/tmdb/{type}/{tmdb_id} -> canonical title + year
 RENAME               from <media>/_incoming/<subdir>/<root name> (legacy: the library root)
-                     per video file: show -> <root>/Title (Year)/Season NN/Title SNNEMM.ext
-                     movie -> <root>/Title (Year)/Title (Year).ext (+ extras/); subs follow;
+                     per video file: show -> <root>/Title (Year) [tmdbid-N]/Season NN/Title SNNEMM - 1080p.ext
+                     movie -> <root>/<folder>/<folder> - 1080p.ext (+ extras/), CAM for a cinema copy;
+                     an existing title keeps its folder (library_folder.py); a taken name is
+                     numbered, never overwritten; subs and audio follow;
                      a show video with no SxxEyy in its name takes it from the nearest parent
                      folder under the download root, then the release name (one video per
                      code, logged); still none -> <root>/Title (Year)/extras/ (logged, in

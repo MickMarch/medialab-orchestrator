@@ -24,6 +24,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import step_error_message
+from medialab_orchestrator.services.library_folder import existing_folder
 from medialab_orchestrator.services.metadata import (
     ORPHAN_TMDB_ID,
     parse_release_title_year,
@@ -34,6 +35,7 @@ from medialab_orchestrator.services.rename import (
     EXTRAS_DIR,
     RenameIncompleteError,
     apply_plan,
+    free_beside,
     list_files,
     locate_source,
     plan_rename,
@@ -195,21 +197,26 @@ class PipelineWorker:
                     code=ErrorCode.DOWNSTREAM_UNAVAILABLE,
                     detail="Show numbering unavailable; rename deferred.",
                 )
+        title, year = job.resolved_title or "", job.resolved_year or 0
+        folder = await self._existing_folder(job, media_root, title, year)
+        own = {Path(p) for p in job.placed_paths}
         plan = plan_rename(
             media_type=job.media_type,
             media_root=media_root,
             release_name=root_name,
-            title=job.resolved_title or "",
-            year=job.resolved_year or 0,
+            title=title,
+            year=year,
             files=files,
             source=source,
             numbering=numbering,
+            tmdb_id=job.tmdb_id if job.tmdb_id != ORPHAN_TMDB_ID else 0,
+            folder=folder,
+            is_free=free_beside(own),
         )
-        # A retry after a completed move finds the source gone and the
-        # destination present: that is done, not an error. Gone with no
-        # destination either is a real problem, never a silent success.
-        dest_exists = await asyncio.to_thread(plan.scan_dir.exists)
-        if not files and not source.exists() and not dest_exists:
+        # A retry after a completed move finds the source gone and its own files
+        # in place: that is done, not an error. Without them it is a real
+        # problem, also when the folder is there for an earlier copy.
+        if not files and not source.exists() and not any(p.exists() for p in own):
             raise AppException(
                 status_code=fastapi_status.HTTP_404_NOT_FOUND,
                 code=ErrorCode.SOURCE_NOT_FOUND,
@@ -223,8 +230,13 @@ class PipelineWorker:
                 plan.scan_dir / EXTRAS_DIR,
                 ", ".join(p.name for p in plan.extras),
             )
+        await asyncio.to_thread(self._name_files_of_older_jobs, job, plan.scan_dir)
+        # Written down first: a retry has to tell its own half-copied file from
+        # another copy of the title.
+        own |= {dest for _, dest in plan.moves}
+        self._store.update_job(job.id, placed_paths=[str(p) for p in sorted(own)])
         try:
-            placed = await asyncio.to_thread(apply_plan, plan)
+            await asyncio.to_thread(apply_plan, plan)
         except RenameIncompleteError as exc:
             raise AppException(
                 status_code=fastapi_status.HTTP_409_CONFLICT,
@@ -235,8 +247,40 @@ class PipelineWorker:
             job.id,
             status=JobStatus.SCAN,
             dest_path=str(plan.scan_dir),
-            placed_paths=[str(p) for p in placed],
+            placed_paths=[str(p) for p in sorted(own) if p.exists()],
         )
+
+    async def _existing_folder(
+        self, job: PipelineJob, root: Path, title: str, year: int
+    ) -> Path | None:
+        try:
+            titles = (await self._jellyfin.library_titles()).titles
+        except AppException as exc:
+            app_logger.warning("Job %s: library not listed: %s", job.id, exc.detail)
+            titles = []
+        return await asyncio.to_thread(
+            existing_folder,
+            titles,
+            media_type=job.media_type,
+            root=root,
+            tmdb_id=job.tmdb_id if job.tmdb_id != ORPHAN_TMDB_ID else 0,
+            title=title,
+            year=year,
+        )
+
+    def _name_files_of_older_jobs(self, job: PipelineJob, folder: Path) -> None:
+        """A movie job from before placed files were recorded owns its whole
+        folder; with a second copy in there, deleting it would take both."""
+        for other in self._store.list_jobs():
+            if (
+                other.id != job.id
+                and other.status is JobStatus.DONE
+                and other.media_type is MediaType.MOVIE
+                and not other.placed_paths
+                and other.dest_path == str(folder)
+            ):
+                found = [str(f.path) for f in list_files(folder)]
+                self._store.update_job(other.id, placed_paths=found)
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")

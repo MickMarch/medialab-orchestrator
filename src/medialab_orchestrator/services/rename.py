@@ -1,7 +1,8 @@
 """Place a finished download into Jellyfin's documented layout.
 
-Movies:  ``Movies/Title (Year)/Title (Year).ext``, other videos in ``extras/``.
-Shows:   ``Shows/Title (Year)/Season NN/Title SNNEMM.ext``, specials in
+Movies:  ``Movies/Title (Year) [tmdbid-N]/Title (Year) [tmdbid-N] - 1080p.ext``,
+         other videos in ``extras/``.
+Shows:   ``Shows/Title (Year) [tmdbid-N]/Season NN/Title SNNEMM - 1080p.ext``, specials in
          ``Season 00``, multi-episode files as ``SNNEMM-EMM``. A video whose
          own name carries no episode takes it from the nearest parent folder
          under the download root that does, then from the release name;
@@ -10,9 +11,13 @@ Shows:   ``Shows/Title (Year)/Season NN/Title SNNEMM.ext``, specials in
          and is reported on the plan. A pack where no video parses at all
          fails the job.
 
-Title and year come from TMDB (resolved upstream), never from release names.
-PTN parses each file name for season and episode only. Subtitle files follow
-the video whose stem they extend, keeping their language suffix. Everything
+The quality label is what lets Jellyfin show several copies as versions of one
+title; a movie recorded in a cinema is labelled CAM whatever its resolution. A
+copy never takes the name of another: it goes beside it under a numbered label.
+
+Title, year and id come from TMDB (resolved upstream), never from release names.
+PTN parses names for season, episode and quality only. Subtitle and audio files
+follow the video whose stem they extend, keeping their language suffix. Everything
 else is left in the download folder, which is deleted only once it holds no
 video at all.
 
@@ -23,9 +28,10 @@ placement rules are unit-testable with no disk; ``apply_plan`` does the I/O.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,7 +43,20 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 
 VIDEO_EXTENSIONS = frozenset({".mkv", ".mp4", ".avi", ".m4v", ".ts", ".webm", ".mov"})
-SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".sub", ".idx", ".vtt"})
+SUBTITLE_EXTENSIONS = frozenset(
+    {".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi"},
+)
+AUDIO_EXTENSIONS = frozenset(
+    {".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".mp3", ".m4a", ".ogg", ".opus"}
+)
+TRACK_EXTENSIONS = SUBTITLE_EXTENSIONS | AUDIO_EXTENSIONS
+"""Files Jellyfin plays along with the video whose name they start with."""
+
+CAM_LABEL = "CAM"
+_CAM_QUALITIES = frozenset({"Cam", "Telesync", "Telecine", "Screener"})
+"""PTN's names for a movie copied before its home release."""
+_TMDB_ID_TEMPLATE = " [tmdbid-{tmdb_id}]"
+_DISC = re.compile(r"(?i)[ ._-]*\b(?:cd|dvd|disc|disk)[ ._-]?(?P<number>[1-9])\b")
 EXTRAS_DIR = "extras"
 """Jellyfin lists videos in this subfolder as extras: not as versions of a
 movie, not as episodes of a series."""
@@ -123,9 +142,78 @@ def sanitize_title(title: str) -> str:
     return cleaned.rstrip(".").strip()
 
 
-def title_dir(title: str, year: int) -> str:
-    clean = sanitize_title(title)
-    return f"{clean} ({year})" if year > 0 else clean
+def title_dir(title: str, year: int, tmdb_id: int = 0) -> str:
+    name = sanitize_title(title)
+    if year > 0:
+        name += f" ({year})"
+    if tmdb_id > 0:
+        name += _TMDB_ID_TEMPLATE.format(tmdb_id=tmdb_id)
+    return name
+
+
+def quality_label(media_type: MediaType, *names: str) -> str:
+    """The version label from the first name that tells: ``CAM`` for a movie
+    recorded in a cinema, else the resolution as Jellyfin sorts it, else empty."""
+    parsed = [PTN.parse(name) for name in names if name]
+    if media_type is MediaType.MOVIE and any(p.get("quality") in _CAM_QUALITIES for p in parsed):
+        return CAM_LABEL
+    return next((str(p["resolution"]) for p in parsed if p.get("resolution")), "")
+
+
+IsFree = Callable[[Path, int], bool]
+"""Whether a file of this size may be placed at this path."""
+
+
+def _anywhere(_dest: Path, _size: int) -> bool:
+    return True
+
+
+def free_beside(own: Collection[Path]) -> IsFree:
+    """Free on disk: no other video has the name, whatever its extension. The
+    job's ``own`` files from an earlier try do not count, nor does the same file."""
+
+    def is_free(dest: Path, size: int) -> bool:
+        if not dest.parent.is_dir():
+            return True
+        same_name = [
+            entry
+            for entry in dest.parent.iterdir()
+            if entry.suffix.lower() in VIDEO_EXTENSIONS
+            and entry.stem.casefold() == dest.stem.casefold()
+            and entry not in own
+        ]
+        return all(entry == dest and entry.stat().st_size == size for entry in same_name)
+
+    return is_free
+
+
+class _Names:
+    """Hands out one name per video, numbering a label that is taken."""
+
+    def __init__(self, is_free: IsFree) -> None:
+        self._is_free = is_free
+        self._given: set[Path] = set()
+
+    def versioned(self, folder: Path, base: str, label: str, video: MediaFile) -> str:
+        stem = f"{base} - {label}" if label else base
+        return self._first_free(
+            folder, video, stem, lambda n: f"{stem} ({n})" if label else f"{base} - Copy {n}"
+        )
+
+    def plain(self, folder: Path, video: MediaFile) -> str:
+        stem = video.path.stem
+        return self._first_free(folder, video, stem, lambda n: f"{stem} ({n})")
+
+    def _first_free(
+        self, folder: Path, video: MediaFile, stem: str, numbered: Callable[[int], str]
+    ) -> str:
+        for candidate in itertools.chain([stem], map(numbered, itertools.count(2))):
+            if folder / candidate in self._given:
+                continue
+            if self._is_free(folder / f"{candidate}{video.path.suffix.lower()}", video.size):
+                break
+        self._given.add(folder / candidate)
+        return candidate
 
 
 def parse_episode(file_name: str, numbering: ShowNumbering | None = None) -> tuple[int, list[int]]:
@@ -238,12 +326,12 @@ def _is_video(file: MediaFile) -> bool:
 
 
 def _companions(video: MediaFile, files: Sequence[MediaFile]) -> list[tuple[MediaFile, str]]:
-    """Subtitle files whose stem extends the video's stem, with the extra suffix
+    """Subtitle and audio files whose stem extends the video's stem, with the extra suffix
     (``.en``, ``.forced``) they carry after it."""
     stem = video.path.stem
     found = []
     for f in files:
-        if f.path.suffix.lower() not in SUBTITLE_EXTENSIONS or f.path.parent != video.path.parent:
+        if f.path.suffix.lower() not in TRACK_EXTENSIONS or f.path.parent != video.path.parent:
             continue
         if f.path.stem == stem or f.path.stem.startswith(stem + "."):
             found.append((f, f.path.stem[len(stem) :]))
@@ -291,9 +379,9 @@ def _resolve_episodes(
 
 def _plan_show(
     *,
-    media_root: Path,
+    series_dir: Path,
+    names: _Names,
     title: str,
-    year: int,
     files: Sequence[MediaFile],
     source: Path,
     release_name: str,
@@ -302,7 +390,6 @@ def _plan_show(
     """Episodes into season folders; videos with no episode number into
     ``extras/``. Raises only when nothing parses: that is a badly named pack,
     not a pack with extras."""
-    series_dir = media_root / title_dir(title, year)
     moves: list[tuple[Path, Path]] = []
     extras: list[Path] = []
     videos = list(filter(_is_video, files))
@@ -311,11 +398,13 @@ def _plan_show(
         code = codes.get(video.path)
         if code is None:
             extras.append(video.path)
-            moves.append((video.path, series_dir / EXTRAS_DIR / video.path.name))
+            name = names.plain(series_dir / EXTRAS_DIR, video)
+            moves.append((video.path, series_dir / EXTRAS_DIR / f"{name}{video.path.suffix}"))
             continue
         season, episodes = code
         season_dir = series_dir / _SEASON_DIR_TEMPLATE.format(season=season)
-        stem = episode_stem(title, season, episodes)
+        label = quality_label(MediaType.SHOW, video.path.stem, release_name)
+        stem = names.versioned(season_dir, episode_stem(title, season, episodes), label, video)
         moves.append((video.path, season_dir / f"{stem}{video.path.suffix.lower()}"))
         for companion, extra in _companions(video, files):
             moves.append((companion.path, season_dir / f"{stem}{extra}{companion.path.suffix}"))
@@ -328,20 +417,47 @@ def _plan_show(
     return series_dir, moves, extras
 
 
+def _disc_set(main: MediaFile, videos: Sequence[MediaFile]) -> list[tuple[MediaFile, str]]:
+    """The files of a movie split over discs, in order, with Jellyfin's suffix.
+    Just the main video when it is whole."""
+
+    def split(video: MediaFile) -> tuple[str, str] | None:
+        found = _DISC.search(video.path.stem)
+        if found is None:
+            return None
+        return _DISC.sub("", video.path.stem, count=1).casefold(), found["number"]
+
+    own = split(main)
+    if own is None:
+        return [(main, "")]
+    discs = {part[1]: v for v in videos if (part := split(v)) is not None and part[0] == own[0]}
+    if len(discs) == 1:
+        return [(main, "")]
+    return [(discs[number], f"-cd{number}") for number in sorted(discs)]
+
+
 def _plan_movie(
-    *, media_root: Path, title: str, year: int, files: Sequence[MediaFile]
+    *, movie_dir: Path, names: _Names, release_name: str, files: Sequence[MediaFile]
 ) -> tuple[Path, list[tuple[Path, Path]]]:
-    movie_dir = media_root / title_dir(title, year)
     videos = sorted(filter(_is_video, files), key=lambda f: f.size, reverse=True)
     if not videos:
         return movie_dir, []
-    main, *extras = videos
-    stem = title_dir(title, year)
-    moves: list[tuple[Path, Path]] = [(main.path, movie_dir / f"{stem}{main.path.suffix.lower()}")]
-    for companion, extra in _companions(main, files):
-        moves.append((companion.path, movie_dir / f"{stem}{extra}{companion.path.suffix}"))
-    for video in extras:
-        moves.append((video.path, movie_dir / EXTRAS_DIR / video.path.name))
+    main = videos[0]
+    discs = _disc_set(main, videos)
+    label = quality_label(MediaType.MOVIE, main.path.stem, release_name)
+    stem = names.versioned(movie_dir, movie_dir.name, label, main)
+    moves: list[tuple[Path, Path]] = []
+    for video, disc in discs:
+        moves.append((video.path, movie_dir / f"{stem}{disc}{video.path.suffix.lower()}"))
+        for companion, extra in _companions(video, files):
+            moves.append(
+                (companion.path, movie_dir / f"{stem}{disc}{extra}{companion.path.suffix}")
+            )
+    placed = {video.path for video, _ in discs}
+    for video in videos:
+        if video.path not in placed:
+            name = names.plain(movie_dir / EXTRAS_DIR, video)
+            moves.append((video.path, movie_dir / EXTRAS_DIR / f"{name}{video.path.suffix}"))
     return movie_dir, moves
 
 
@@ -355,22 +471,30 @@ def plan_rename(
     files: Sequence[MediaFile],
     source: Path | None = None,
     numbering: ShowNumbering | None = None,
+    tmdb_id: int = 0,
+    folder: Path | None = None,
+    is_free: IsFree = _anywhere,
 ) -> RenamePlan:
     """Compute every file move for a download without touching the filesystem.
 
     ``source`` defaults to the download folder under staging; the worker passes
     the located folder (staging, or the library root for legacy downloads).
     ``numbering`` maps a show's release codes and absolute numbers to canonical.
+    ``folder`` is the one the title already has; ``is_free`` knows the disk.
     """
     source = source if source is not None else staging_root(media_root) / release_name
     extras: list[Path] = []
+    title_folder = folder or media_root / title_dir(title, year, tmdb_id)
+    names = _Names(is_free)
     if media_type is MediaType.MOVIE:
-        scan_dir, moves = _plan_movie(media_root=media_root, title=title, year=year, files=files)
+        scan_dir, moves = _plan_movie(
+            movie_dir=title_folder, names=names, release_name=release_name, files=files
+        )
     else:
         scan_dir, moves, extras = _plan_show(
-            media_root=media_root,
+            series_dir=title_folder,
+            names=names,
             title=title,
-            year=year,
             files=files,
             source=source,
             release_name=release_name,

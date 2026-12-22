@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- New files carry a quality label (`Title (Year) [tmdbid-N] - 1080p.mkv`, `Title S01E01 - 1080p.mkv`), so Jellyfin shows several copies as versions of one title. A movie recorded in a cinema is labelled `CAM` (MickMarch/medialab#216).
+- Movies on several discs, separate audio tracks and `.ssa`, `.sup` and `.smi` subtitles are placed with their movie or episode (MickMarch/medialab#216).
+
+### Changed
+
+- New title folders carry the TMDB id, as Jellyfin's documentation recommends. A title that is already there keeps its folder (MickMarch/medialab#216).
+
+### Fixed
+
+- A second copy of a movie or episode no longer overwrites the first (MickMarch/medialab#216).
+- A download whose files are missing is no longer reported as done because an earlier copy is there (MickMarch/medialab#216).
+
 ## [2.5.0] - 2026-12-22
 
 ### Added

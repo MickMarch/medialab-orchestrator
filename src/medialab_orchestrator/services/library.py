@@ -42,7 +42,7 @@ from medialab_orchestrator.services.deletion import (
     prune_empty_parents,
     remove_path,
 )
-from medialab_orchestrator.services.rename import VIDEO_EXTENSIONS
+from medialab_orchestrator.services.rename import TRACK_EXTENSIONS, VIDEO_EXTENSIONS
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
@@ -54,9 +54,8 @@ _VIDEO_EXTENSIONS = VIDEO_EXTENSIONS | {
     *(".wmv", ".mpg", ".mpeg", ".m2ts", ".mts", ".vob", ".iso", ".img", ".flv", ".f4v"),
     *(".divx", ".ogv", ".ogm", ".3gp", ".asf", ".rm", ".rmvb", ".strm", ".wtv", ".m2v"),
 }
-_COMPANION_EXTENSIONS = frozenset(
+_COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
     {
-        *(".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi"),
         *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
     }
 )
@@ -136,7 +135,7 @@ def _spelled_differently(folder: Path, name: str) -> Path | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _is_video(path: Path) -> bool:
+def is_video(path: Path) -> bool:
     return path.suffix.lower() in _VIDEO_EXTENSIONS
 
 
@@ -163,10 +162,10 @@ def _companions(video: Path, selected: set[Path]) -> list[Path]:
     and all stay for a video of the same name that is not selected."""
     entries = list(video.parent.iterdir())
     own = _fold(video.stem)
-    neighbours = [e for e in entries if _is_video(e) and e not in selected]
+    neighbours = [e for e in entries if is_video(e) and e not in selected]
     if any(_fold(e.stem) == own for e in neighbours):
         return []
-    stems = {_fold(e.stem) for e in entries if _is_video(e)} | {own}
+    stems = {_fold(e.stem) for e in entries if is_video(e)} | {own}
 
     def owner(name: str) -> str | None:
         owners = [s for s in stems if name.startswith(tuple(s + c for c in _COMPANION_SEPARATORS))]
@@ -214,7 +213,7 @@ def _leads_outside(target: Path, root: Path) -> bool:
 
 
 def _other_videos(folder: Path, selected: set[Path]) -> bool:
-    return any(_is_video(path) and path not in selected for path in folder.rglob("*"))
+    return any(is_video(path) and path not in selected for path in folder.rglob("*"))
 
 
 def _listing(targets: list[Path], root: Path) -> tuple[list[str], int]:
@@ -504,7 +503,7 @@ class LibraryService:
         failed: list[str] = []
 
         def order(path: Path) -> tuple[bool, bool]:
-            return path in plan.videos, _is_video(path)
+            return path in plan.videos, is_video(path)
 
         for target in sorted(plan.targets, key=order):
             try:

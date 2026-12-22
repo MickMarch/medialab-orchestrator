@@ -23,6 +23,8 @@ from medialab_orchestrator.store.notices import NoticeStore
 
 HASH = "a" * 40
 TV_RELEASE = "Show.Name.S01.1080p.GROUP"
+SERIES = "Show Name (2019) [tmdbid-42]"
+EPISODE = "Show Name S01E01 - 1080p.mkv"
 
 
 @pytest.fixture
@@ -91,10 +93,8 @@ class TestHappyPath:
         assert job.status is JobStatus.DONE
         assert job.resolved_title == "Show Name"
         assert job.resolved_year == 2019
-        assert job.dest_path == str(tmp_path / "Shows" / "Show Name (2019)")
-        assert job.placed_paths == [
-            str(tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv")
-        ]
+        assert job.dest_path == str(tmp_path / "Shows" / SERIES)
+        assert job.placed_paths == [str(tmp_path / "Shows" / SERIES / "Season 01" / EPISODE)]
         torrent_client.remove_transfer.assert_awaited_once_with(HASH)
         assert job.seeding_removed_at is not None
         # The library root is registered once at setup, not per-download, so the
@@ -102,7 +102,7 @@ class TestHappyPath:
         jellyfin_client.register_path.assert_not_awaited()
         jellyfin_client.scan.assert_awaited_once()
         # The episode is placed and named; the emptied download folder is gone.
-        episode = tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
+        episode = tmp_path / "Shows" / SERIES / "Season 01" / EPISODE
         assert episode.read_text() == "ep"
         assert not (tmp_path / "Shows" / TV_RELEASE).exists()
 
@@ -127,11 +127,11 @@ class TestHappyPath:
         with caplog.at_level("WARNING"):
             job = await worker.process(HASH)
 
-        series = tmp_path / "Shows" / "Show Name (2019)"
+        series = tmp_path / "Shows" / SERIES
         assert job.status is JobStatus.DONE
         assert sorted(job.placed_paths) == sorted(
             [
-                str(series / "Season 01" / "Show Name S01E01.mkv"),
+                str(series / "Season 01" / EPISODE),
                 str(series / "extras" / "Show.Name.The.Movie.2023.mkv"),
             ]
         )
@@ -256,9 +256,7 @@ class TestSourceRoot:
 
         assert job.status is JobStatus.DONE
         assert job.source_path == on_disk
-        assert (
-            tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
-        ).exists()
+        assert (tmp_path / "Shows" / SERIES / "Season 01" / EPISODE).exists()
         assert job.last_error is None
 
     async def test_missing_source_folder_fails_loudly(
@@ -286,6 +284,8 @@ class TestSourceRoot:
         placed.mkdir(parents=True)
         (placed / "Show Name S01E01.mkv").write_text("ep")
         _seed_tv_job(store)
+        [seeded] = store.list_jobs()
+        store.update_job(seeded.id, placed_paths=[str(placed / "Show Name S01E01.mkv")])
         _wire_downstream(torrent_client, jellyfin_client)
 
         job = await worker.process(HASH)
@@ -346,7 +346,7 @@ class TestStagingSource:
         job = await worker.process(HASH)
 
         assert job.status is JobStatus.DONE
-        episode = tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
+        episode = tmp_path / "Shows" / SERIES / "Season 01" / EPISODE
         assert episode.read_text() == "ep"
         assert not staged.exists()
 

@@ -101,8 +101,8 @@ class TestPlanShow:
         assert plan.source == source
         assert plan.scan_dir == SHOWS / "Show Name (2019)"
         assert _moves(plan) == {
-            source / "Show.Name.S01E01.1080p.mkv": season / "Show Name S01E01.mkv",
-            source / "Show.Name.S01E02.1080p.mkv": season / "Show Name S01E02.mkv",
+            source / "Show.Name.S01E01.1080p.mkv": season / "Show Name S01E01 - 1080p.mkv",
+            source / "Show.Name.S01E02.1080p.mkv": season / "Show Name S01E02 - 1080p.mkv",
         }
 
     def test_multi_season_nested_pack_places_by_each_files_season(self):
@@ -158,8 +158,8 @@ class TestPlanShow:
         )
         moves = _moves(plan)
         season = SHOWS / "Show (2019)" / "Season 01"
-        assert moves[source / "Show.S01E01.1080p.en.srt"] == season / "Show S01E01.en.srt"
-        assert moves[source / "Show.S01E01.1080p.srt"] == season / "Show S01E01.srt"
+        assert moves[source / "Show.S01E01.1080p.en.srt"] == season / "Show S01E01 - 1080p.en.srt"
+        assert moves[source / "Show.S01E01.1080p.srt"] == season / "Show S01E01 - 1080p.srt"
 
     def test_non_media_files_are_not_moved(self):
         source = SHOWS / "Show.S01"
@@ -237,7 +237,9 @@ class TestPlanShow:
             year=2019,
             files=[MediaFile(path=single, size=GB)],
         )
-        assert _moves(plan) == {single: SHOWS / "Show (2019)" / "Season 01" / "Show S01E05.mkv"}
+        assert _moves(plan) == {
+            single: SHOWS / "Show (2019)" / "Season 01" / "Show S01E05 - 1080p.mkv"
+        }
 
     def test_title_is_sanitised_in_paths(self):
         source = SHOWS / "Show.S01"
@@ -274,7 +276,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Rick and Morty (2013)"
         assert _moves(plan) == {
-            source / "info/info.mkv": series / "Season 09" / "Rick and Morty S09E05.mkv",
+            source / "info/info.mkv": series / "Season 09" / "Rick and Morty S09E05 - 1080p.mkv",
         }
         assert plan.extras == ()
 
@@ -292,8 +294,8 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E01-GRP/info.mkv": series / "Season 01" / "Show S01E01.mkv",
-            source / "Show.S01E02-GRP/info.mkv": series / "Season 01" / "Show S01E02.mkv",
+            source / "Show.S01E01-GRP/info.mkv": series / "Season 01" / "Show S01E01 - 1080p.mkv",
+            source / "Show.S01E02-GRP/info.mkv": series / "Season 01" / "Show S01E02 - 1080p.mkv",
         }
 
     def test_release_name_is_the_last_resort(self):
@@ -310,7 +312,7 @@ class TestFolderFallback:
             files=[MediaFile(path=single, size=GB)],
         )
         series = SHOWS / "Rick and Morty (2013)"
-        assert _moves(plan) == {single: series / "Season 09" / "Rick and Morty S09E05.mkv"}
+        assert _moves(plan) == {single: series / "Season 09" / "Rick and Morty S09E05 - 1080p.mkv"}
 
     def test_folder_above_the_download_root_is_never_consulted(self):
         # The library path itself ("Shows", "media") is not a release name.
@@ -342,7 +344,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E02.mkv": series / "Season 01" / "Show S01E02.mkv",
+            source / "Show.S01E02.mkv": series / "Season 01" / "Show S01E02 - 1080p.mkv",
             source / "a.mkv": series / EXTRAS_DIR / "a.mkv",
             source / "b.mkv": series / EXTRAS_DIR / "b.mkv",
         }
@@ -363,7 +365,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E01.1080p-GRP.mkv": series / "Season 01" / "Show S01E01.mkv",
+            source / "Show.S01E01.1080p-GRP.mkv": series / "Season 01" / "Show S01E01 - 1080p.mkv",
             source / "Sample/sample.mkv": series / EXTRAS_DIR / "sample.mkv",
         }
 
@@ -421,8 +423,8 @@ class TestPlanMovie:
         movie_dir = MOVIES / "Movie (2021)"
         assert plan.scan_dir == movie_dir
         assert _moves(plan) == {
-            source / "Movie.2021.1080p-GRP.mkv": movie_dir / "Movie (2021).mkv",
-            source / "Movie.2021.1080p-GRP.en.srt": movie_dir / "Movie (2021).en.srt",
+            source / "Movie.2021.1080p-GRP.mkv": movie_dir / "Movie (2021) - 1080p.mkv",
+            source / "Movie.2021.1080p-GRP.en.srt": movie_dir / "Movie (2021) - 1080p.en.srt",
             source / "Sample" / "sample.mkv": movie_dir / "extras" / "sample.mkv",
         }
 
@@ -436,7 +438,7 @@ class TestPlanMovie:
             year=2021,
             files=[MediaFile(path=single, size=GB)],
         )
-        assert _moves(plan) == {single: MOVIES / "Movie (2021)" / "Movie (2021).mkv"}
+        assert _moves(plan) == {single: MOVIES / "Movie (2021)" / "Movie (2021) - 1080p.mkv"}
 
     def test_no_video_files_plans_nothing_but_still_names_the_scan_dir(self):
         source = MOVIES / "Movie.2021"
