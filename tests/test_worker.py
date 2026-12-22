@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from medialab_contracts import (
+    STAGING_SUBDIR,
     FollowRequest,
     FollowStart,
     FollowStartMode,
@@ -17,12 +18,15 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import worker as worker_module
+from medialab_orchestrator.services.rename import RenamePlan, dump_plan
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
 from medialab_orchestrator.store.notices import NoticeStore
 
 HASH = "a" * 40
 TV_RELEASE = "Show.Name.S01.1080p.GROUP"
+SERIES = "Show Name (2019) [tmdbid-42]"
+EPISODE = "Show Name S01E01 - 1080p.mkv"
 
 
 @pytest.fixture
@@ -81,8 +85,10 @@ class TestHappyPath:
         mocker,
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        (tmp_path / "Shows" / TV_RELEASE).mkdir(parents=True)
-        (tmp_path / "Shows" / TV_RELEASE / "Show.Name.S01E01.1080p.mkv").write_text("ep")
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).mkdir(parents=True)
+        (
+            tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE / "Show.Name.S01E01.1080p.mkv"
+        ).write_text("ep")
         _seed_tv_job(store)
         _wire_downstream(torrent_client, jellyfin_client)
 
@@ -91,10 +97,8 @@ class TestHappyPath:
         assert job.status is JobStatus.DONE
         assert job.resolved_title == "Show Name"
         assert job.resolved_year == 2019
-        assert job.dest_path == str(tmp_path / "Shows" / "Show Name (2019)")
-        assert job.placed_paths == [
-            str(tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv")
-        ]
+        assert job.dest_path == str(tmp_path / "Shows" / SERIES)
+        assert job.placed_paths == [str(tmp_path / "Shows" / SERIES / "Season 01" / EPISODE)]
         torrent_client.remove_transfer.assert_awaited_once_with(HASH)
         assert job.seeding_removed_at is not None
         # The library root is registered once at setup, not per-download, so the
@@ -102,9 +106,9 @@ class TestHappyPath:
         jellyfin_client.register_path.assert_not_awaited()
         jellyfin_client.scan.assert_awaited_once()
         # The episode is placed and named; the emptied download folder is gone.
-        episode = tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
+        episode = tmp_path / "Shows" / SERIES / "Season 01" / EPISODE
         assert episode.read_text() == "ep"
-        assert not (tmp_path / "Shows" / TV_RELEASE).exists()
+        assert not (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).exists()
 
     async def test_pack_with_a_bonus_movie_places_episodes_and_the_extra(
         self,
@@ -117,7 +121,7 @@ class TestHappyPath:
         caplog,
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        pack = tmp_path / "Shows" / TV_RELEASE
+        pack = tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE
         (pack / "Final").mkdir(parents=True)
         (pack / "Show.Name.S01E01.1080p.mkv").write_text("ep")
         (pack / "Final" / "Show.Name.The.Movie.2023.mkv").write_text("movie")
@@ -127,11 +131,11 @@ class TestHappyPath:
         with caplog.at_level("WARNING"):
             job = await worker.process(HASH)
 
-        series = tmp_path / "Shows" / "Show Name (2019)"
+        series = tmp_path / "Shows" / SERIES
         assert job.status is JobStatus.DONE
         assert sorted(job.placed_paths) == sorted(
             [
-                str(series / "Season 01" / "Show Name S01E01.mkv"),
+                str(series / "Season 01" / EPISODE),
                 str(series / "extras" / "Show.Name.The.Movie.2023.mkv"),
             ]
         )
@@ -151,7 +155,7 @@ class TestFailure:
         mocker,
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        bad = tmp_path / "Shows" / "Show.Name.NoSeason.1080p"
+        bad = tmp_path / STAGING_SUBDIR / "Shows" / "Show.Name.NoSeason.1080p"
         bad.mkdir(parents=True)
         (bad / "Show.Name.Bonus.mkv").write_text("x")
         _seed_tv_job(store, release="Show.Name.NoSeason.1080p")
@@ -194,7 +198,7 @@ class TestRetry:
         mocker,
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        bad = tmp_path / "Shows" / "Show.Name.NoSeason.1080p"
+        bad = tmp_path / STAGING_SUBDIR / "Shows" / "Show.Name.NoSeason.1080p"
         bad.mkdir(parents=True)
         (bad / "Show.Name.Bonus.mkv").write_text("x")
         _seed_tv_job(store, release="Show.Name.NoSeason.1080p")
@@ -204,8 +208,8 @@ class TestRetry:
         assert failed.status is JobStatus.FAILED
 
         # Operator fixes the folder and file names; retry re-enters from STOP_SEEDING.
-        (tmp_path / "Shows" / TV_RELEASE).mkdir(parents=True)
-        (tmp_path / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("x")
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).mkdir(parents=True)
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("x")
         store.update_job(store.get_job_by_hash(HASH).id, release_name=TV_RELEASE)
         recovered = await worker.process(HASH)
         assert recovered.status is JobStatus.DONE
@@ -225,8 +229,10 @@ class TestResolveMetaWithoutCache:
         # The downloader's hash cache is lost on every image rebuild; the job
         # already carries media_type and tmdb_id, so a 404 there is not fatal.
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        (tmp_path / "Shows" / TV_RELEASE).mkdir(parents=True)
-        (tmp_path / "Shows" / TV_RELEASE / "Show.Name.S01E01.1080p.mkv").write_text("ep")
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).mkdir(parents=True)
+        (
+            tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE / "Show.Name.S01E01.1080p.mkv"
+        ).write_text("ep")
         _seed_tv_job(store)
         _wire_downstream(torrent_client, jellyfin_client)
         torrent_client.transfer_info.return_value = None
@@ -244,8 +250,8 @@ class TestSourceRoot:
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
         on_disk = "Show.Name.S01.1080p.[GROUP]"  # display name differs from the folder
-        (tmp_path / "Shows" / on_disk).mkdir(parents=True)
-        (tmp_path / "Shows" / on_disk / "Show.Name.S01E01.mkv").write_text("ep")
+        (tmp_path / STAGING_SUBDIR / "Shows" / on_disk).mkdir(parents=True)
+        (tmp_path / STAGING_SUBDIR / "Shows" / on_disk / "Show.Name.S01E01.mkv").write_text("ep")
         _seed_tv_job(store, release="Show Name S01 1080p [GROUP]")
         _wire_downstream(torrent_client, jellyfin_client)
         torrent_client.transfers.return_value = {
@@ -256,10 +262,26 @@ class TestSourceRoot:
 
         assert job.status is JobStatus.DONE
         assert job.source_path == on_disk
-        assert (
-            tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
-        ).exists()
+        assert (tmp_path / "Shows" / SERIES / "Season 01" / EPISODE).exists()
         assert job.last_error is None
+
+    async def test_a_download_without_a_video_is_kept_and_reported(
+        self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
+    ):
+        mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
+        name = "Show Name S01E08 1080p WEB H264-GRP.exe"
+        fake = tmp_path / STAGING_SUBDIR / "Shows" / name
+        fake.parent.mkdir(parents=True)
+        fake.write_text("not a video")
+        _seed_tv_job(store, release=name)
+        _wire_downstream(torrent_client, jellyfin_client)
+
+        job = await worker.process(HASH)
+
+        assert job.status is JobStatus.FAILED
+        assert "No video file" in (job.last_error or "") and name in (job.last_error or "")
+        assert fake.exists()
+        jellyfin_client.scan.assert_not_awaited()
 
     async def test_missing_source_folder_fails_loudly(
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
@@ -286,6 +308,11 @@ class TestSourceRoot:
         placed.mkdir(parents=True)
         (placed / "Show Name S01E01.mkv").write_text("ep")
         _seed_tv_job(store)
+        [seeded] = store.list_jobs()
+        source = tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE
+        moves = ((source / "Show.Name.S01E01.1080p.mkv", placed / "Show Name S01E01.mkv"),)
+        plan = RenamePlan(source=source, scan_dir=placed.parent, moves=moves)
+        store.update_job(seeded.id, rename_plan=dump_plan(plan), placed_paths=[str(moves[0][1])])
         _wire_downstream(torrent_client, jellyfin_client)
 
         job = await worker.process(HASH)
@@ -297,8 +324,8 @@ class TestSourceRoot:
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        (tmp_path / "Shows" / TV_RELEASE).mkdir(parents=True)
-        (tmp_path / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("ep")
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).mkdir(parents=True)
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("ep")
         _seed_tv_job(store)
         store.update_job(store.get_job_by_hash(HASH).id, status=JobStatus.FAILED, last_error="old")
         _wire_downstream(torrent_client, jellyfin_client)
@@ -314,8 +341,8 @@ class TestLockedSource:
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        (tmp_path / "Shows" / TV_RELEASE).mkdir(parents=True)
-        (tmp_path / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("ep")
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE).mkdir(parents=True)
+        (tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE / "Show.Name.S01E01.mkv").write_text("ep")
         _seed_tv_job(store)
         _wire_downstream(torrent_client, jellyfin_client)
         mocker.patch.object(
@@ -346,7 +373,7 @@ class TestStagingSource:
         job = await worker.process(HASH)
 
         assert job.status is JobStatus.DONE
-        episode = tmp_path / "Shows" / "Show Name (2019)" / "Season 01" / "Show Name S01E01.mkv"
+        episode = tmp_path / "Shows" / SERIES / "Season 01" / EPISODE
         assert episode.read_text() == "ep"
         assert not staged.exists()
 
@@ -354,7 +381,7 @@ class TestStagingSource:
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        legacy = tmp_path / "Shows" / TV_RELEASE
+        legacy = tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE
         legacy.mkdir(parents=True)
         (legacy / "Show.Name.S01E01.mkv").write_text("ep")
         _seed_tv_job(store)
@@ -446,7 +473,7 @@ class TestNumberingAtRename:
         mocker,
     ):
         mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
-        folder = tmp_path / "Shows" / TV_RELEASE
+        folder = tmp_path / STAGING_SUBDIR / "Shows" / TV_RELEASE
         folder.mkdir(parents=True)
         (folder / "Show.Name.S03E01.1080p.mkv").write_text("ep")
         _seed_tv_job(store)

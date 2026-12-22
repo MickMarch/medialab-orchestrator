@@ -15,12 +15,15 @@ from medialab_orchestrator.services.rename import (
     RenameIncompleteError,
     RenamePlan,
     apply_plan,
+    dump_plan,
     episode_stem,
     list_files,
+    load_plan,
     parse_episode,
     plan_rename,
     sanitize_title,
     title_dir,
+    unfinished_copies,
 )
 
 SHOWS = Path("/media/Shows")
@@ -101,8 +104,8 @@ class TestPlanShow:
         assert plan.source == source
         assert plan.scan_dir == SHOWS / "Show Name (2019)"
         assert _moves(plan) == {
-            source / "Show.Name.S01E01.1080p.mkv": season / "Show Name S01E01.mkv",
-            source / "Show.Name.S01E02.1080p.mkv": season / "Show Name S01E02.mkv",
+            source / "Show.Name.S01E01.1080p.mkv": season / "Show Name S01E01 - 1080p.mkv",
+            source / "Show.Name.S01E02.1080p.mkv": season / "Show Name S01E02 - 1080p.mkv",
         }
 
     def test_multi_season_nested_pack_places_by_each_files_season(self):
@@ -158,8 +161,8 @@ class TestPlanShow:
         )
         moves = _moves(plan)
         season = SHOWS / "Show (2019)" / "Season 01"
-        assert moves[source / "Show.S01E01.1080p.en.srt"] == season / "Show S01E01.en.srt"
-        assert moves[source / "Show.S01E01.1080p.srt"] == season / "Show S01E01.srt"
+        assert moves[source / "Show.S01E01.1080p.en.srt"] == season / "Show S01E01 - 1080p.en.srt"
+        assert moves[source / "Show.S01E01.1080p.srt"] == season / "Show S01E01 - 1080p.srt"
 
     def test_non_media_files_are_not_moved(self):
         source = SHOWS / "Show.S01"
@@ -237,7 +240,9 @@ class TestPlanShow:
             year=2019,
             files=[MediaFile(path=single, size=GB)],
         )
-        assert _moves(plan) == {single: SHOWS / "Show (2019)" / "Season 01" / "Show S01E05.mkv"}
+        assert _moves(plan) == {
+            single: SHOWS / "Show (2019)" / "Season 01" / "Show S01E05 - 1080p.mkv"
+        }
 
     def test_title_is_sanitised_in_paths(self):
         source = SHOWS / "Show.S01"
@@ -274,7 +279,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Rick and Morty (2013)"
         assert _moves(plan) == {
-            source / "info/info.mkv": series / "Season 09" / "Rick and Morty S09E05.mkv",
+            source / "info/info.mkv": series / "Season 09" / "Rick and Morty S09E05 - 1080p.mkv",
         }
         assert plan.extras == ()
 
@@ -292,8 +297,8 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E01-GRP/info.mkv": series / "Season 01" / "Show S01E01.mkv",
-            source / "Show.S01E02-GRP/info.mkv": series / "Season 01" / "Show S01E02.mkv",
+            source / "Show.S01E01-GRP/info.mkv": series / "Season 01" / "Show S01E01 - 1080p.mkv",
+            source / "Show.S01E02-GRP/info.mkv": series / "Season 01" / "Show S01E02 - 1080p.mkv",
         }
 
     def test_release_name_is_the_last_resort(self):
@@ -310,7 +315,7 @@ class TestFolderFallback:
             files=[MediaFile(path=single, size=GB)],
         )
         series = SHOWS / "Rick and Morty (2013)"
-        assert _moves(plan) == {single: series / "Season 09" / "Rick and Morty S09E05.mkv"}
+        assert _moves(plan) == {single: series / "Season 09" / "Rick and Morty S09E05 - 1080p.mkv"}
 
     def test_folder_above_the_download_root_is_never_consulted(self):
         # The library path itself ("Shows", "media") is not a release name.
@@ -342,7 +347,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E02.mkv": series / "Season 01" / "Show S01E02.mkv",
+            source / "Show.S01E02.mkv": series / "Season 01" / "Show S01E02 - 1080p.mkv",
             source / "a.mkv": series / EXTRAS_DIR / "a.mkv",
             source / "b.mkv": series / EXTRAS_DIR / "b.mkv",
         }
@@ -363,7 +368,7 @@ class TestFolderFallback:
         )
         series = SHOWS / "Show (2019)"
         assert _moves(plan) == {
-            source / "Show.S01E01.1080p-GRP.mkv": series / "Season 01" / "Show S01E01.mkv",
+            source / "Show.S01E01.1080p-GRP.mkv": series / "Season 01" / "Show S01E01 - 1080p.mkv",
             source / "Sample/sample.mkv": series / EXTRAS_DIR / "sample.mkv",
         }
 
@@ -421,8 +426,8 @@ class TestPlanMovie:
         movie_dir = MOVIES / "Movie (2021)"
         assert plan.scan_dir == movie_dir
         assert _moves(plan) == {
-            source / "Movie.2021.1080p-GRP.mkv": movie_dir / "Movie (2021).mkv",
-            source / "Movie.2021.1080p-GRP.en.srt": movie_dir / "Movie (2021).en.srt",
+            source / "Movie.2021.1080p-GRP.mkv": movie_dir / "Movie (2021) - 1080p.mkv",
+            source / "Movie.2021.1080p-GRP.en.srt": movie_dir / "Movie (2021) - 1080p.en.srt",
             source / "Sample" / "sample.mkv": movie_dir / "extras" / "sample.mkv",
         }
 
@@ -436,7 +441,7 @@ class TestPlanMovie:
             year=2021,
             files=[MediaFile(path=single, size=GB)],
         )
-        assert _moves(plan) == {single: MOVIES / "Movie (2021)" / "Movie (2021).mkv"}
+        assert _moves(plan) == {single: MOVIES / "Movie (2021)" / "Movie (2021) - 1080p.mkv"}
 
     def test_no_video_files_plans_nothing_but_still_names_the_scan_dir(self):
         source = MOVIES / "Movie.2021"
@@ -487,40 +492,42 @@ class TestApplyPlan:
 
     def test_moves_files_and_deletes_the_emptied_source(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        apply_plan(plan)
+        apply_plan(plan, tag="job")
         season = tmp_path / "Show (2019)" / "Season 01"
         assert (season / "Show S01E01.mkv").read_text() == "ep1"
         assert (season / "Show S01E01.en.srt").read_text() == "sub"
         assert not plan.source.exists()
 
-    def test_partial_destination_is_replaced_from_source(self, tmp_path: Path):
+    def test_a_file_that_is_already_there_is_never_replaced(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        season = tmp_path / "Show (2019)" / "Season 01"
-        season.mkdir(parents=True)
-        (season / "Show S01E01.mkv").write_text("partial-copy-of-different-size")
-        apply_plan(plan)
-        # A destination of a different size is an interrupted copy: redone.
-        assert (season / "Show S01E01.mkv").read_text() == "ep1"
-        assert not plan.source.exists()
+        there = tmp_path / "Show (2019)" / "Season 01" / "Show S01E01.mkv"
+        there.parent.mkdir(parents=True)
+        there.write_text("someone else's")
+        with pytest.raises(RenameIncompleteError, match="already there"):
+            apply_plan(plan, tag="job")
+        assert there.read_text() == "someone else's"
+        there.unlink()
+        apply_plan(plan, tag="job")
+        assert there.read_text() == "ep1"
 
     def test_missing_source_file_is_skipped(self, tmp_path: Path):
         plan = self._plan(tmp_path)
         (plan.source / "Show.S01E01.en.srt").unlink()
-        apply_plan(plan)
+        apply_plan(plan, tag="job")
         assert (tmp_path / "Show (2019)" / "Season 01" / "Show S01E01.mkv").exists()
 
     def test_unplanned_video_left_in_source_fails_loudly(self, tmp_path: Path):
         plan = self._plan(tmp_path)
         (plan.source / "unplanned.mkv").write_text("left")
         with pytest.raises(RenameIncompleteError) as exc:
-            apply_plan(plan)
+            apply_plan(plan, tag="job")
         assert "unplanned.mkv" in str(exc.value)
         assert (plan.source / "unplanned.mkv").exists()
 
     def test_rerun_is_a_noop(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        apply_plan(plan)
-        apply_plan(plan)
+        done = apply_plan(plan, tag="job")
+        assert apply_plan(plan, tag="job", placed=done) == done
         assert (tmp_path / "Show (2019)" / "Season 01" / "Show S01E01.mkv").read_text() == "ep1"
 
 
@@ -556,23 +563,34 @@ class TestInterruptedMove:
             files=list_files(source),
         )
 
-    def test_same_size_leftover_source_is_removed(self, tmp_path: Path):
+    @pytest.mark.parametrize("copied", ["full copy", "part"])
+    def test_a_copy_left_from_before_is_finished(self, tmp_path: Path, copied: str):
         plan = self._plan(tmp_path)
-        dest = tmp_path / "Movie (2021)" / "Movie (2021).mkv"
-        dest.parent.mkdir(parents=True)
-        dest.write_text("full copy")
-        apply_plan(plan)
+        [copy] = unfinished_copies(plan, "job")
+        copy.parent.mkdir(parents=True)
+        copy.write_text(copied)
+        [dest] = apply_plan(plan, tag="job")
         assert dest.read_text() == "full copy"
-        assert not plan.source.exists()
+        assert not plan.source.exists() and not copy.exists()
 
-    def test_different_size_destination_is_replaced_from_source(self, tmp_path: Path):
+    def test_a_whole_copy_without_its_real_name_gets_it(self, tmp_path: Path):
         plan = self._plan(tmp_path)
-        dest = tmp_path / "Movie (2021)" / "Movie (2021).mkv"
-        dest.parent.mkdir(parents=True)
-        dest.write_text("partial")
-        apply_plan(plan)
-        assert dest.read_text() == "full copy"
-        assert not plan.source.exists()
+        [copy] = unfinished_copies(plan, "job")
+        copy.parent.mkdir(parents=True)
+        plan.moves[0][0].rename(copy)
+        assert apply_plan(plan, tag="job") == [plan.moves[0][1]]
+
+    def test_a_finished_plan_leaves_a_new_download_of_the_same_name(self, tmp_path: Path):
+        plan = self._plan(tmp_path)
+        done = apply_plan(plan, tag="job")
+        plan.source.mkdir()
+        (plan.source / "another.mkv").write_text("other job")
+        assert apply_plan(plan, tag="job", placed=done) == done
+        assert (plan.source / "another.mkv").exists()
+
+    def test_a_plan_survives_being_stored(self, tmp_path: Path):
+        plan = self._plan(tmp_path)
+        assert load_plan(dump_plan(plan)) == plan
 
     def test_video_left_behind_raises_rename_incomplete(self, tmp_path: Path, monkeypatch):
         plan = self._plan(tmp_path)
@@ -584,9 +602,9 @@ class TestInterruptedMove:
 
         monkeypatch.setattr(rename_module.shutil, "move", locked_move)
         with pytest.raises(RenameIncompleteError) as exc:
-            apply_plan(plan)
+            apply_plan(plan, tag="job")
         assert "Movie.2021-GRP.mkv" in str(exc.value)
-        assert (tmp_path / "Movie (2021)" / "Movie (2021).mkv").exists()
+        assert not (tmp_path / "Movie (2021)" / "Movie (2021).mkv").exists()
         assert (plan.source / "Movie.2021-GRP.mkv").exists()
 
 
@@ -605,16 +623,3 @@ class TestUsableRootName:
         from medialab_orchestrator.services.rename import usable_root_name
 
         assert usable_root_name(value) == expected
-
-
-class TestLocateSource:
-    def test_prefers_staging_then_legacy_then_defaults_to_staging(self, tmp_path: Path):
-        from medialab_orchestrator.services.rename import locate_source, staging_root
-
-        root = tmp_path / "Movies"
-        assert staging_root(root) == tmp_path / "_incoming" / "Movies"
-        assert locate_source(root, "X") == tmp_path / "_incoming" / "Movies" / "X"
-        (root / "X").mkdir(parents=True)
-        assert locate_source(root, "X") == root / "X"
-        (tmp_path / "_incoming" / "Movies" / "X").mkdir(parents=True)
-        assert locate_source(root, "X") == tmp_path / "_incoming" / "Movies" / "X"

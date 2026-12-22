@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 from fastapi import status as fastapi_status
@@ -24,6 +25,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import step_error_message
+from medialab_orchestrator.services.library_folder import existing_folder
 from medialab_orchestrator.services.metadata import (
     ORPHAN_TMDB_ID,
     parse_release_title_year,
@@ -33,16 +35,25 @@ from medialab_orchestrator.services.numbering import fetch_numbering, numbering_
 from medialab_orchestrator.services.rename import (
     EXTRAS_DIR,
     RenameIncompleteError,
+    RenamePlan,
     apply_plan,
+    dump_plan,
+    free_beside,
+    is_started,
     list_files,
-    locate_source,
+    load_plan,
     plan_rename,
     source_root_name,
+    staging_root,
     usable_root_name,
+    video_count,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 from medialab_orchestrator.store.notices import NoticeStore
 
+NO_VIDEO = "No video file in {name!r}. It may be fake or packed; it was left where it is, unopened."
+_FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED})
+_SETTLED = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 _REENTRY_STATUSES = frozenset(
     {
         JobStatus.DOWNLOAD_SUBMITTED,
@@ -76,6 +87,7 @@ class PipelineWorker:
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
+        self._active: set[str] = set()
 
     async def process(self, torrent_hash: str) -> PipelineJob:
         """Advance the job from its current state to DONE, or FAILED on error."""
@@ -86,13 +98,23 @@ class PipelineWorker:
                 code=ErrorCode.INVALID_INPUT,
                 detail=f"Job {job.id} was deleted; nothing to run.",
             )
+        if job.id in self._active:
+            # A second webhook or retry; the first run carries on.
+            return job
+        self._active.add(job.id)
+        try:
+            return await self._advance(job)
+        finally:
+            self._active.discard(job.id)
+
+    async def _advance(self, job: PipelineJob) -> PipelineJob:
         # A freshly-arrived webhook job may still be DOWNLOAD_SUBMITTED /
         # DOWNLOADING; the first pipeline step is STOP_SEEDING.
         if job.status in _REENTRY_STATUSES:
             job = self._reenter(job)
 
         try:
-            while job.status is not JobStatus.DONE:
+            while job.status not in _FINISHED:
                 job = await self._run_step(job)
         except Exception as exc:
             # Forward-retry saga: any step failure (a mapped AppException or an
@@ -176,12 +198,46 @@ class PipelineWorker:
         )
 
     async def _step_rename(self, job: PipelineJob) -> PipelineJob:
+        # One at a time: two jobs planning together would choose the same name,
+        # and a delete must not work from half of this.
+        async with self._store.files_lock:
+            job = self._store.get_job_by_id(job.id)
+            if job.status is not JobStatus.RENAME:
+                return job
+            recorded = [Path(p) for p in job.placed_paths]
+            stored = load_plan(job.rename_plan) if job.rename_plan else None
+            if stored is None and recorded and all(p.exists() for p in recorded):
+                # Placed before plans were stored; only the steps after it failed.
+                return self._store.update_job(job.id, status=JobStatus.SCAN)
+            plan = stored
+            if plan is None or not is_started(plan, job.id, recorded):
+                plan = await self._plan_rename(job)
+                if stored is not None and video_count(plan) < video_count(stored):
+                    # A video went missing since; applying what was stored says which.
+                    plan = stored
+                await asyncio.to_thread(self._name_files_of_older_jobs, job, plan.scan_dir)
+                self._store.update_job(job.id, rename_plan=dump_plan(plan))
+            placed = await self._apply(job, plan)
+        return self._store.update_job(
+            job.id,
+            status=JobStatus.SCAN,
+            dest_path=str(plan.scan_dir),
+            placed_paths=[str(p) for p in placed],
+        )
+
+    async def _plan_rename(self, job: PipelineJob) -> RenamePlan:
         media_root = Path(config.media_mount_path) / MEDIA_TYPE_SUBDIRS[job.media_type]
         # The on-disk root recorded from qBittorrent's content path; the display
         # name is only a fallback for jobs that predate it.
         root_name = usable_root_name(job.source_path) or job.release_name
-        source = await asyncio.to_thread(locate_source, media_root, root_name)
+        source = staging_root(media_root) / root_name
         files = await asyncio.to_thread(list_files, source)
+        if not files:
+            raise AppException(
+                status_code=fastapi_status.HTTP_404_NOT_FOUND,
+                code=ErrorCode.SOURCE_NOT_FOUND,
+                detail=f"Download folder not found: {source}",
+            )
         numbering = None
         if job.media_type is MediaType.SHOW and job.tmdb_id != ORPHAN_TMDB_ID:
             item = self._watchlist.get(MediaType.SHOW, job.tmdb_id)
@@ -195,25 +251,31 @@ class PipelineWorker:
                     code=ErrorCode.DOWNSTREAM_UNAVAILABLE,
                     detail="Show numbering unavailable; rename deferred.",
                 )
-        plan = plan_rename(
-            media_type=job.media_type,
-            media_root=media_root,
-            release_name=root_name,
-            title=job.resolved_title or "",
-            year=job.resolved_year or 0,
-            files=files,
-            source=source,
-            numbering=numbering,
+        title, year = job.resolved_title or "", job.resolved_year or 0
+        folder = await self._existing_folder(job, media_root, title, year)
+        reserved = self._names_of_unfinished_jobs(job)
+        plan = await asyncio.to_thread(
+            partial(
+                plan_rename,
+                media_type=job.media_type,
+                media_root=media_root,
+                release_name=root_name,
+                title=title,
+                year=year,
+                files=files,
+                source=source,
+                numbering=numbering,
+                tmdb_id=job.tmdb_id if job.tmdb_id != ORPHAN_TMDB_ID else 0,
+                folder=folder,
+                is_free=free_beside(reserved),
+            )
         )
-        # A retry after a completed move finds the source gone and the
-        # destination present: that is done, not an error. Gone with no
-        # destination either is a real problem, never a silent success.
-        dest_exists = await asyncio.to_thread(plan.scan_dir.exists)
-        if not files and not source.exists() and not dest_exists:
+        if not plan.moves:
+            # Kept for a human: an archive, a disc image, or not a video at all.
             raise AppException(
-                status_code=fastapi_status.HTTP_404_NOT_FOUND,
-                code=ErrorCode.SOURCE_NOT_FOUND,
-                detail=f"Download folder not found: {source}",
+                status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
+                code=ErrorCode.RENAME_INCOMPLETE,
+                detail=NO_VIDEO.format(name=root_name),
             )
         if plan.extras:
             app_logger.warning(
@@ -223,23 +285,83 @@ class PipelineWorker:
                 plan.scan_dir / EXTRAS_DIR,
                 ", ".join(p.name for p in plan.extras),
             )
+        return plan
+
+    async def _apply(self, job: PipelineJob, plan: RenamePlan) -> list[Path]:
+        recorded = list(job.placed_paths)
+
+        def record(dest: Path) -> None:
+            if str(dest) not in recorded:
+                recorded.append(str(dest))
+                self._store.update_job(job.id, placed_paths=recorded)
+
         try:
-            placed = await asyncio.to_thread(apply_plan, plan)
+            placed = await asyncio.to_thread(
+                apply_plan,
+                plan,
+                tag=job.id,
+                placed={Path(p) for p in job.placed_paths},
+                record=record,
+            )
         except RenameIncompleteError as exc:
             raise AppException(
                 status_code=fastapi_status.HTTP_409_CONFLICT,
                 code=ErrorCode.RENAME_INCOMPLETE,
                 detail=str(exc),
             ) from exc
-        return self._store.update_job(
-            job.id,
-            status=JobStatus.SCAN,
-            dest_path=str(plan.scan_dir),
-            placed_paths=[str(p) for p in placed],
+        if not placed:
+            raise AppException(
+                status_code=fastapi_status.HTTP_404_NOT_FOUND,
+                code=ErrorCode.SOURCE_NOT_FOUND,
+                detail=f"Download folder not found: {plan.source}",
+            )
+        return placed
+
+    def _names_of_unfinished_jobs(self, job: PipelineJob) -> set[Path]:
+        return {
+            dest
+            for other in self._store.list_jobs()
+            if other.id != job.id and other.rename_plan and other.status not in _SETTLED
+            for _, dest in load_plan(other.rename_plan).moves
+        }
+
+    async def _existing_folder(
+        self, job: PipelineJob, root: Path, title: str, year: int
+    ) -> Path | None:
+        try:
+            titles = (await self._jellyfin.library_titles()).titles
+        except AppException as exc:
+            app_logger.warning("Job %s: library not listed: %s", job.id, exc.detail)
+            titles = []
+        return await asyncio.to_thread(
+            existing_folder,
+            titles,
+            media_type=job.media_type,
+            root=root,
+            tmdb_id=job.tmdb_id if job.tmdb_id != ORPHAN_TMDB_ID else 0,
+            title=title,
+            year=year,
         )
+
+    def _name_files_of_older_jobs(self, job: PipelineJob, folder: Path) -> None:
+        """A movie job from before placed files were recorded owns its whole
+        folder; with a second copy in there, deleting it would take both."""
+        for other in self._store.list_jobs():
+            if (
+                other.id != job.id
+                and other.status is JobStatus.DONE
+                and other.media_type is MediaType.MOVIE
+                and not other.placed_paths
+                and other.dest_path == str(folder)
+            ):
+                found = [str(f.path) for f in list_files(folder)]
+                self._store.update_job(other.id, placed_paths=found)
 
     async def _step_scan(self, job: PipelineJob) -> PipelineJob:
         await self._jellyfin.scan(path=job.dest_path or "")
+        job = self._store.get_job_by_id(job.id)
+        if job.status is not JobStatus.SCAN:
+            return job
         done = self._notices.finish_job(job.id, config.media_notice_detail)
         self._forget_saved(done)
         return done

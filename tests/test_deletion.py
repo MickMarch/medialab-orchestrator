@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from medialab_contracts import MediaType
+from medialab_contracts import STAGING_SUBDIR, MediaType
 
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.services import deletion as deletion_module
@@ -122,8 +122,8 @@ class TestExecute:
     async def test_downloading_job_deletes_torrent_with_files_and_folder(
         self, service, store, media, torrent_client, jellyfin_client
     ):
-        folder = media / "Movies" / "Movie.2021.1080p"
-        folder.mkdir()
+        folder = media / STAGING_SUBDIR / "Movies" / "Movie.2021.1080p"
+        folder.mkdir(parents=True)
         (folder / "part.mkv").write_text("x")
         job = _job(store, JobStatus.DOWNLOADING)
         result = await service.execute(job)

@@ -22,7 +22,12 @@ from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClien
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.rename import locate_source, staging_root, usable_root_name
+from medialab_orchestrator.services.rename import (
+    load_plan,
+    staging_root,
+    unfinished_copies,
+    usable_root_name,
+)
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
 SCAN_UPDATE_DELETED = "Deleted"
@@ -60,7 +65,7 @@ def plan_deletion(job: PipelineJob) -> DeletionPlan:
         job.status in _TORRENT_MAY_REMAIN or job.seeding_removed_at is None
     )
     root_name = usable_root_name(job.source_path) or usable_root_name(job.release_name)
-    download_folder = str(locate_source(root, root_name)) if root_name else None
+    download_folder = str(staging_root(root) / root_name) if root_name else None
 
     placed: list[str] = list(job.placed_paths)
     scan_path: str | None = None
@@ -130,6 +135,10 @@ class DeletionService:
         self._jellyfin = jellyfin_client
 
     async def execute(self, job: PipelineJob) -> PipelineJob:
+        async with self._store.files_lock:
+            return await self._execute(self._store.get_job_by_id(job.id))
+
+    async def _execute(self, job: PipelineJob) -> PipelineJob:
         plan = plan_deletion(job)
         if plan.refused:
             raise AppException(
@@ -141,12 +150,19 @@ class DeletionService:
         if plan.torrent and job.torrent_hash:
             await self._torrent.remove_transfer(job.torrent_hash, delete_files=True)
         if plan.download_folder:
-            folder = Path(plan.download_folder)
-            # The download folder sits under staging (or, for legacy jobs, under
-            # the library root); the guard is whichever root contains it.
-            base = staging_root(root) if _within(folder, staging_root(root)) else root
-            await asyncio.to_thread(remove_path, folder, base)
+            await asyncio.to_thread(remove_path, Path(plan.download_folder), staging_root(root))
+        not_placed: set[str] = set()
+        if job.rename_plan:
+            moves = load_plan(job.rename_plan)
+            for (_, dest), copy in zip(moves.moves, unfinished_copies(moves, job.id), strict=True):
+                if copy.exists():
+                    # Recorded, but stopped short of its name; what has it now is not ours.
+                    not_placed.add(str(dest))
+                    await asyncio.to_thread(remove_path, copy, root)
+                    await asyncio.to_thread(prune_empty_parents, copy, root)
         for placed in plan.placed_paths:
+            if placed in not_placed:
+                continue
             path = Path(placed)
             await asyncio.to_thread(remove_path, path, root)
             await asyncio.to_thread(prune_empty_parents, path, root)
