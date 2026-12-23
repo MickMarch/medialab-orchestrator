@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-23
+
 ### Changed
 
 - Approving a person for the bot turns their messages on, and the hello says so (MickMarch/medialab#236).
