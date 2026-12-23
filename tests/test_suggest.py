@@ -25,8 +25,9 @@ def test_passes_on_what_was_typed_and_the_kind(app_client, suggest):
     suggest.assert_awaited_once_with("arma", SuggestKind.MOVIES)
 
 
-def test_too_short_a_text_asks_nobody(app_client, suggest):
-    assert app_client.get(URL, params={"query": "ar"}).status_code == 422
+@pytest.mark.parametrize("query", ["ar", "a" * 101])
+def test_a_text_of_the_wrong_length_asks_nobody(app_client, suggest, query):
+    assert app_client.get(URL, params={"query": query}).status_code == 422
     suggest.assert_not_awaited()
 
 

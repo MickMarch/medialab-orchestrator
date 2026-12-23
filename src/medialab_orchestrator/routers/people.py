@@ -8,6 +8,7 @@ from fastapi import status as fastapi_status
 from medialab_contracts import (
     DEFAULT_CREDITS_PAGE_SIZE,
     PEOPLE_PAGE_SIZES,
+    SUGGEST_QUERY_MAX_LENGTH,
     SUGGEST_QUERY_MIN_LENGTH,
     CreditKind,
     CreditSort,
@@ -51,7 +52,7 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 @limiter.limit(RATE_LIMIT_SUGGEST)
 async def suggest(
     request: Request,
-    query: str = Query(min_length=SUGGEST_QUERY_MIN_LENGTH),
+    query: str = Query(min_length=SUGGEST_QUERY_MIN_LENGTH, max_length=SUGGEST_QUERY_MAX_LENGTH),
     kind: SuggestKind = SuggestKind.TITLES,
     ctx: AppContext = Depends(get_context),
 ) -> SuggestionsResponse:
