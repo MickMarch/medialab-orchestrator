@@ -256,7 +256,9 @@ class MovieFollower:
         )
         # Before it is sent: a refused download stops here until the user retries.
         note_submitted(self._watchlist, job, is_capture=wanted is ReleaseQuality.CAPTURE)
-        job = await submit_job(job, request, store=self._store, torrent=self._torrent)
+        job = await submit_job(
+            job, request, store=self._store, torrent=self._torrent, refuse_known=True
+        )
         app_logger.info("Auto-download: %s submitted as job %s", item.title, job.id)
         return [job.release_name]
 

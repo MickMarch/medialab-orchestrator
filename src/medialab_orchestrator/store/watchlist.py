@@ -149,10 +149,12 @@ UPDATE {WATCHLIST_TABLE} SET
 WHERE media_type = ? AND tmdb_id = ?
 """
 
-# Changing the options of a listed movie checks it again soon, but keeps its jobs.
+# Changing the options of a listed movie checks it again soon, but keeps its
+# jobs, and a paused one stays paused.
 _FOLLOW_MOVIE = f"""
 UPDATE {WATCHLIST_TABLE} SET
-    kind = ?, movie_quality = ?, follow_resolution = ?, follow_paused = 0,
+    follow_paused = CASE WHEN kind = ? THEN follow_paused ELSE 0 END,
+    kind = ?, movie_quality = ?, follow_resolution = ?,
     followed_at = COALESCE(followed_at, ?), last_checked_at = NULL
 WHERE media_type = ? AND tmdb_id = ?
 """
@@ -372,6 +374,7 @@ class WatchlistStore:
             cur.execute(
                 _FOLLOW_MOVIE,
                 (
+                    WatchlistKind.FOLLOWING.value,
                     WatchlistKind.FOLLOWING.value,
                     request.quality.value,
                     request.resolution,

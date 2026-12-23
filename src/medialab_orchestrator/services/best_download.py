@@ -63,7 +63,7 @@ async def download_best(
             episode=request.episode,
         )
         job = create_submitted_job(store, download, replaces=replaces)
-        job = await submit_job(job, download, store=store, torrent=torrent)
+        job = await submit_job(job, download, store=store, torrent=torrent, refuse_known=True)
         note_submitted(watchlist, job)
         return BestDownloadResult(
             resolution=resolution, job_id=job.id, release_name=job.release_name

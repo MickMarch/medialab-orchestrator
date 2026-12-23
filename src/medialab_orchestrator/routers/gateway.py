@@ -85,7 +85,7 @@ async def submit_download(
     copies = ctx.follow_poller.copies
     replaces = await copies.to_replace(payload.media_type, payload.tmdb_id, payload.existing)
     job = create_submitted_job(ctx.store, payload, replaces=replaces)
-    job = await submit_job(job, payload, store=ctx.store, torrent=ctx.torrent)
+    job = await submit_job(job, payload, store=ctx.store, torrent=ctx.torrent, refuse_known=True)
     note_submitted(ctx.watchlist, job)
     return DownloadResponse(job=JobView.from_job(job))
 

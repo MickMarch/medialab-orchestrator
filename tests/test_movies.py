@@ -564,3 +564,54 @@ def test_movie_routes(app_client, unauthed_client, movies, follow, torrent_clien
     assert app_client.post(f"{BASE}/follow/check").status_code == 404
     assert unauthed_client.post(f"{BASE}/retry").status_code == 403
     assert unauthed_client.post("/api/v1/download/best", json=BEST).status_code == 403
+
+
+async def test_new_options_leave_a_paused_movie_paused(movies, watchlist, follow, torrent_client):
+    follow()
+    watchlist.set_paused(MediaType.MOVIE, DUNE, True)
+    item = watchlist.follow_movie(DUNE, MovieFollowRequest(quality=MovieQuality.CAM_FIRST))
+    assert item.movie.paused and item.movie.quality is MovieQuality.CAM_FIRST
+    await movies.tick()
+    torrent_client.download.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["/api/v1/download", "/api/v1/download/best"])
+def test_a_release_that_a_job_has_is_not_downloaded_again(
+    app_client, movies, store, torrent_client, path
+):
+    known = "ab" * 20
+    owner = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    store.stamp_hash(owner.id, known)
+    source = f"magnet:?xt=urn:btih:{known.upper()}&dn=Dune"
+    torrent_client.pick_torrent.return_value = _pick(HOME_NAME) | {"fileUrl": source}
+    body = BEST if path.endswith("best") else DOWNLOAD | {"source_url": source}
+    response = app_client.post(path, json=body)
+    assert (response.status_code, response.json()["code"]) == (409, "ALREADY_DOWNLOADED")
+    assert HOME_NAME in response.json()["detail"]
+    torrent_client.download.assert_not_awaited()
+
+
+def test_a_torrent_file_of_a_known_release_is_refused_once_its_hash_is_known(
+    app_client, movies, store, torrent_client
+):
+    owner = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    store.stamp_hash(owner.id, "ab" * 20)
+    torrent_client.download.side_effect = None
+    torrent_client.download.return_value = {"torrent_hash": "ab" * 20}
+    body = DOWNLOAD | {"source_url": "https://tracker.example/dune.torrent"}
+    assert app_client.post("/api/v1/download", json=body).status_code == 409
+
+
+async def test_a_known_release_stops_the_movie_until_retry(
+    movies, watchlist, store, follow, torrent_client
+):
+    follow()
+    owner = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    store.stamp_hash(owner.id, "ab" * 20)
+    store.update_job(owner.id, status=JobStatus.DONE)
+    pick = _pick(HOME_NAME) | {"fileUrl": f"magnet:?xt=urn:btih:{'ab' * 20}"}
+    torrent_client.pick_torrent.return_value = pick
+    await movies.tick()
+    torrent_client.download.assert_not_awaited()
+    item = with_stage(watchlist.get(MediaType.MOVIE, DUNE), watchlist, store)
+    assert item.movie.stage is MovieStage.STOPPED
