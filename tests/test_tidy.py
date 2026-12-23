@@ -230,6 +230,10 @@ async def test_the_run_stops_when_jellyfin_does_not_follow(media, service, jelly
     # Only the first title was tried.
     assert _states(service) == [TidyState.CHECKING, TidyState.WAITING]
     assert "Dune" in run.stopped and not run.running
+    # A new run would lose what is needed to finish this one.
+    with pytest.raises(AppException) as error:
+        await service.start(TidyRunRequest(fingerprints=["x"]))
+    assert error.value.detail == tidy_module.UNFINISHED_RUN
     await service.undo()
     await service._task
     assert _files(media) == before

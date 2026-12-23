@@ -160,6 +160,8 @@ src/medialab_orchestrator/
 ├── clients/     base (httpx + X-API-Key), torrent_downloader, jellyfin
 ├── store/       jobs (JobStatus, PipelineJob, JobStore over sqlite3),
 │                notices (messages and their delivery, written through JobStore's transaction),
+│                tidy (runs of Tidy names: the moves, items and play states of each title,
+│                written before its first file moves),
 │                watchlist (WatchlistStore, same DB file: watchlist_item, renamed from
 │                wishlist_item at startup, plus follow_submission keyed by show, season, episode,
 │                and follow_season: the per-season pack mode of a follow; drops the retired
@@ -171,6 +173,9 @@ src/medialab_orchestrator/
 │                flagged-and-unplaced job; redone_by on read), dismiss (close a flagged job),
 │                attention (error message shapes + attention_cause), metadata (TMDB resolve),
 │                rename (pure plan_rename to Jellyfin layout + apply_plan mover),
+│                tidy_plan (pure: what the documented names would change), tidy_moves (all-or-
+│                nothing moves that can be repeated or turned around), tidy (the run, its undo
+│                and carrying play states over),
 │                discover (watchlist kind + best-effort library annotation),
 │                shows (episodes joined with library presence and queued jobs),
 │                follow (wanted_episodes + FollowPoller: pick and auto-submit per follow),

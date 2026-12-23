@@ -68,6 +68,7 @@ BEING_PLACED = "a download is being placed in it"
 BEING_WATCHED = "someone is watching it"
 CHANGED = "The library changed since the preview. Look at the new one first."
 RUNNING = "Tidy names is already running."
+UNFINISHED_RUN = "The last run stopped halfway a title. Continue or undo it first."
 NOTHING_TO_UNDO = "There is nothing to undo."
 NOTHING_LEFT = "There is nothing left to do."
 NOT_LISTED = (
@@ -202,11 +203,15 @@ class TidyService:
     async def start(self, request: TidyRunRequest) -> TidyRun:
         async with self._starting:
             self._check_idle()
+            last = self._store.last_run()
+            halfway = (TidyState.MOVING, TidyState.CHECKING)
+            if last and any(row.state in halfway for row in self._store.rows(last.id)):
+                raise _refuse(UNFINISHED_RUN)
             wanted = set(request.fingerprints)
             plans = [p for p in await self._plan() if p.moves and p.view().fingerprint in wanted]
             if len(plans) != len(wanted):
                 raise _refuse(CHANGED)
-            self._store.create_run([_record(plan) for plan in plans])
+            self._store.create_run(await asyncio.to_thread(lambda: [_record(p) for p in plans]))
             return self._launch()
 
     async def resume(self) -> TidyRun:
@@ -324,7 +329,7 @@ class TidyService:
         items = row.record.items
         ids = {item.item_id: item.item_id for item in items}
         if undoing:
-            listed = _by_video(await self._library())
+            listed = await asyncio.to_thread(_by_video, await self._library())
             for item in items:
                 moves = _moves(row.record, undoing=False)
                 now = [listed.get(_fold(moved(Path(v), moves))) for v in item.videos]
@@ -393,9 +398,9 @@ class TidyService:
     async def _settle(self, run: TidyRunRow) -> None:
         waited = 0.0
         while rows := [r for r in self._store.rows(run.id) if r.state is TidyState.CHECKING]:
-            listed = _by_video(await self._library())
+            listed = await asyncio.to_thread(_by_video, await self._library())
             for row in rows:
-                found = _found(row.record, listed, run.undoing)
+                found = await asyncio.to_thread(_found, row.record, listed, run.undoing)
                 if found is not None:
                     await self._restore(row, found, run.undoing)
             if not any(r.state is TidyState.CHECKING for r in self._store.rows(run.id)):
