@@ -108,7 +108,7 @@ tick of the loop it tunes.
 | `health_poll_interval_seconds` | 0 to 3600 | 300 | Seconds between health-poll ticks; 0 pauses it. |
 | `auto_resume_max` | 0 to 10 | 3 | Resumes of a stalled download before `NEEDS_ATTENTION`. |
 | `auto_retry_max` | 0 to 10 | 2 | Retries of a `FAILED` job before `NEEDS_ATTENTION`. |
-| `preferred_resolution` | 2160p, 1080p, 720p | 1080p | Resolution of the one-tap download. |
+| `preferred_resolution` | 4K, 1080p, 720p | 1080p | Resolution of the one-tap download. |
 | `follow_poll_interval_seconds` | 0 to 604800 | 21600 | Seconds between follow-poll ticks; 0 pauses it. |
 | `follow_max_submissions_per_tick` | 1 to 20 | 3 | Episodes one followed show may submit per tick. |
 | `follow_delay_hours` | 0 to 168 | 12 | Hours after an episode's air date (start of that day, UTC) before a follow fetches it. |
