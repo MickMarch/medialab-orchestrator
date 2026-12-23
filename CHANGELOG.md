@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Setting `web_address`: the address of the web UI at home, which the Discord bot gives to approved people (MickMarch/medialab#210).
+
+### Fixed
+
+- Changing the options of a followed show no longer resumes a paused one, and "new episodes only" keeps the day it started, so episodes in between are not skipped (MickMarch/medialab#210).
+
 ## [2.10.0] - 2026-12-23
 
 ### Added

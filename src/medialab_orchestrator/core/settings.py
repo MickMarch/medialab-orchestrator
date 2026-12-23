@@ -175,6 +175,15 @@ SETTINGS: tuple[SettingSpec, ...] = (
         description="Minutes an undelivered message or a silent bot is allowed before a warning.",
         applies="immediately",
     ),
+    SettingSpec(
+        key="web_address",
+        type=SettingType.STR,
+        description=(
+            "Address of this web page at home, which the Discord bot gives to approved people, "
+            "for example http://192.168.1.20:8081."
+        ),
+        applies="immediately",
+    ),
 )
 
 _SPECS: dict[str, SettingSpec] = {spec.key: spec for spec in SETTINGS}

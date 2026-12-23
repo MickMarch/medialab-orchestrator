@@ -216,13 +216,26 @@ class TestFollow:
         assert item.follow.start.season is None
         assert len(watchlist.list()) == 1
 
-    def test_follow_unpauses(self, watchlist: WatchlistStore):
+    def test_changing_the_options_keeps_the_day_it_started(
+        self, watchlist: WatchlistStore, monkeypatch: pytest.MonkeyPatch
+    ):
+        days = iter(f"2026-12-0{day}T00:00:00+00:00" for day in range(1, 9))
+        monkeypatch.setattr("medialab_orchestrator.store.watchlist._now", lambda: next(days))
+        watchlist.add(MediaType.SHOW, SHOW_ID, _request())
+        started = watchlist.follow(SHOW_ID, _follow()).follow
+        changed = watchlist.follow(SHOW_ID, _follow()).follow
+        assert started is not None and changed is not None
+        assert changed.followed_at == started.followed_at
+        elsewhere = watchlist.follow(SHOW_ID, _follow(FollowStartMode.BEGINNING)).follow
+        assert elsewhere is not None and elsewhere.followed_at > started.followed_at
+
+    def test_changing_the_options_keeps_it_paused(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())
         watchlist.follow(SHOW_ID, _follow())
         watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
         item = watchlist.follow(SHOW_ID, _follow())
         assert item.follow is not None
-        assert item.follow.paused is False
+        assert item.follow.paused is True
 
     def test_follow_needs_the_saved_row(self, watchlist: WatchlistStore):
         with pytest.raises(WatchlistItemNotFoundError):

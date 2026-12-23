@@ -63,6 +63,9 @@ class AppConfig(BaseSettings):
     # Private Discord messages when new media is ready, sent by medialab-bot.
     media_notice_detail: NoticeDetail = Field(default=NoticeDetail.DISCREET)
     notice_overdue_minutes: int = Field(default=60)
+    # What the bot answers when someone asks for the web page. No container can
+    # see the host's own address, so it is written down.
+    web_address: str = Field(default="")
 
     # Discord channel webhook for credential warnings and missing season packs;
     # unset means neither is posted.
