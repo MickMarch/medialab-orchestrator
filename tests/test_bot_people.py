@@ -4,10 +4,16 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from medialab_contracts import BotPersonState, NoticeDetail, NoticeState
+from medialab_contracts import (
+    BotPersonState,
+    NoticeDetail,
+    NoticeOutcome,
+    NoticeResult,
+    NoticeState,
+)
 
 from medialab_orchestrator.core.config import config
-from medialab_orchestrator.services.notify import WELCOME_MESSAGE
+from medialab_orchestrator.services.notify import MESSAGES_ARE_ON, WELCOME_MESSAGE
 from medialab_orchestrator.store import JobStore
 from medialab_orchestrator.store.bot_people import (
     MAX_WAITING_PEOPLE,
@@ -66,7 +72,42 @@ def test_approving_says_hello_with_the_menu_once(
     bot_people.approve(MICK)
     [hello] = notices.hand_out(NoticeDetail.OFF)
     assert (hello.recipient_id, hello.content, hello.show_menu) == (MICK, WELCOME_MESSAGE, True)
-    assert notices.recipient_count() == 0
+    assert notices.recipient_count() == 1
+
+
+def test_approving_turns_messages_on_and_the_hello_says_so(
+    bot_people: BotPeopleStore, notices: NoticeStore
+) -> None:
+    bot_people.seen(MICK, "mick", "Mick")
+    bot_people.approve(MICK)
+    [hello] = notices.hand_out(NoticeDetail.DISCREET)
+    assert hello.content == f"{WELCOME_MESSAGE}\n{MESSAGES_ARE_ON}"
+    notices.remove_recipient(MICK)
+    bot_people.approve(MICK)
+    assert notices.recipient_count() == 0, "turned off by the person, so it stays off"
+
+
+def test_messages_off_before_the_hello_keeps_the_hello(
+    bot_people: BotPeopleStore, notices: NoticeStore
+) -> None:
+    bot_people.seen(MICK, "mick", "Mick")
+    bot_people.approve(MICK)
+    notices.remove_recipient(MICK)
+    [hello] = notices.hand_out(NoticeDetail.FULL)
+    assert hello.content == WELCOME_MESSAGE
+    bot_people.remove(MICK)
+    assert notices.hand_out(NoticeDetail.FULL) == []
+
+
+def test_a_sent_hello_is_shown_as_it_was_sent(
+    bot_people: BotPeopleStore, notices: NoticeStore
+) -> None:
+    bot_people.seen(MICK, "mick", "Mick")
+    bot_people.approve(MICK)
+    [hello] = notices.hand_out(NoticeDetail.FULL)
+    notices.record([NoticeResult(id=hello.id, outcome=NoticeOutcome.SENT, message_id="1")])
+    notices.remove_recipient(MICK)
+    assert notices.history(NoticeDetail.FULL)[0].content == hello.content
 
 
 def test_a_hello_that_waits_too_long_counts_even_with_media_messages_off(
@@ -142,7 +183,8 @@ class TestRoutes:
         assert app_client.post(f"{PEOPLE}/{MICK}/approve").json()["state"] == "approved"
         assert app_client.put(f"/api/v1/notices/recipients/{MICK}").status_code == 204
         [message] = app_client.get("/api/v1/notices").json()["notices"]
-        assert (message["content"], message["state"]) == (WELCOME_MESSAGE, NoticeState.WAITING)
+        assert message["content"].startswith(WELCOME_MESSAGE)
+        assert message["state"] == NoticeState.WAITING
         assert app_client.delete(f"{PEOPLE}/{MICK}").status_code == 204
         assert app_client.get(PEOPLE).json() == {"people": []}
         assert notices.recipient_count() == 0

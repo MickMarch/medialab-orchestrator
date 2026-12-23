@@ -17,7 +17,12 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services.notices import STARTUP_GRACE, notice_warnings
-from medialab_orchestrator.services.notify import MESSAGE_MAX_LENGTH, TEST_MESSAGE, media_message
+from medialab_orchestrator.services.notify import (
+    MESSAGE_MAX_LENGTH,
+    TEST_MESSAGE,
+    Arrival,
+    media_message,
+)
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import (
@@ -47,6 +52,8 @@ def _approve(people: BotPeopleStore, notices: NoticeStore) -> None:
         people.seen(person, f"user{person}", "User")
         people.approve(person)
         notices.remove_recipient(person)
+    with notices._jobs.transaction() as cur:
+        cur.execute("DELETE FROM notice_message")
 
 
 @pytest.fixture(autouse=True)
@@ -111,6 +118,14 @@ class TestWording:
         _finish(store, notices)
         _finish(store, notices, episode=4)
         assert [n.content for n in notices.hand_out(NoticeDetail.DISCREET)] == [DISCREET_TEXT]
+
+    @pytest.mark.parametrize("arrival", Arrival)
+    def test_how_it_arrived_shows_only_with_titles(self, store, notices, arrival):
+        notices.add_recipient(MICK)
+        notices.finish_job(_job(store).id, NoticeDetail.FULL, arrival)
+        [full] = notices.hand_out(NoticeDetail.FULL)
+        assert full.content == f"Stick Season 2 Episode 3 {arrival.value}"
+        assert notices.hand_out(NoticeDetail.DISCREET)[0].content == DISCREET_TEXT
 
     def test_turning_the_detail_down_rewords_a_message_already_handed_out(self, store, notices):
         notices.add_recipient(MICK)

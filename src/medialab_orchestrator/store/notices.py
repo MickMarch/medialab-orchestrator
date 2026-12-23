@@ -27,8 +27,10 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.services.notify import (
+    MESSAGES_ARE_ON,
     TEST_MESSAGE,
     WELCOME_MESSAGE,
+    Arrival,
     media_message,
     media_notice,
 )
@@ -121,23 +123,36 @@ class NoticeStore:
             ).fetchone()
             if approved is None:
                 raise RecipientNotApprovedError(discord_user_id)
-            cur.execute(
-                "INSERT OR IGNORE INTO notice_recipient (discord_user_id, enabled_at)"
-                " VALUES (?, ?)",
-                (discord_user_id, _stamp(_now())),
-            )
-
-    def remove_recipient(self, discord_user_id: str) -> None:
-        """Stop messaging this person, including what has not reached them yet."""
-        with self._jobs.transaction() as cur:
-            self.drop_recipient(cur, discord_user_id)
+            self._enable(cur, discord_user_id)
 
     @staticmethod
-    def drop_recipient(cur: sqlite3.Cursor, discord_user_id: str) -> None:
+    def _enable(cur: sqlite3.Cursor, discord_user_id: str) -> None:
+        cur.execute(
+            "INSERT OR IGNORE INTO notice_recipient (discord_user_id, enabled_at) VALUES (?, ?)",
+            (discord_user_id, _stamp(_now())),
+        )
+
+    def remove_recipient(self, discord_user_id: str) -> None:
+        """Stop messaging this person, including what has not reached them yet,
+        except the hello: they may still use the bot."""
+        with self._jobs.transaction() as cur:
+            self.drop_recipient(cur, discord_user_id, keep_hello=True)
+
+    @staticmethod
+    def drop_recipient(
+        cur: sqlite3.Cursor, discord_user_id: str, *, keep_hello: bool = False
+    ) -> None:
         cur.execute("DELETE FROM notice_recipient WHERE discord_user_id = ?", (discord_user_id,))
         cur.execute(
-            "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?",
-            (discord_user_id, NoticeState.SENT.value),
+            "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?"
+            " AND NOT (? AND kind = ? AND state = ?)",
+            (
+                discord_user_id,
+                NoticeState.SENT.value,
+                keep_hello,
+                NoticeKind.WELCOME.value,
+                NoticeState.WAITING.value,
+            ),
         )
 
     def recipient_count(self) -> int:
@@ -146,17 +161,19 @@ class NoticeStore:
 
     # Writing messages
 
-    def finish_job(self, job_id: str, detail: NoticeDetail) -> PipelineJob:
+    def finish_job(
+        self, job_id: str, detail: NoticeDetail, arrival: Arrival = Arrival.PLAIN
+    ) -> PipelineJob:
         """Mark the job DONE and store its message for everyone, or do neither."""
 
         def add(cur: sqlite3.Cursor, job: PipelineJob) -> None:
             if detail is not NoticeDetail.OFF:
-                self._add_lines(cur, job)
+                self._add_lines(cur, job, arrival)
 
         return self._jobs.finish_job(job_id, in_same_step=add)
 
-    def _add_lines(self, cur: sqlite3.Cursor, job: PipelineJob) -> None:
-        text = media_notice(job)
+    def _add_lines(self, cur: sqlite3.Cursor, job: PipelineJob, arrival: Arrival) -> None:
+        text = media_notice(job, arrival)
         for recipient in cur.execute("SELECT discord_user_id FROM notice_recipient").fetchall():
             recipient_id = recipient["discord_user_id"]
             told = cur.execute(
@@ -193,7 +210,8 @@ class NoticeStore:
         return len(recipients)
 
     def add_welcome(self, cur: sqlite3.Cursor, discord_user_id: str) -> None:
-        """Queue the hello to a person who was just approved."""
+        """Turn messages on for a person who was just approved, and queue the hello."""
+        self._enable(cur, discord_user_id)
         self._create(cur, discord_user_id, NoticeKind.WELCOME)
 
     @staticmethod
@@ -252,7 +270,13 @@ class NoticeStore:
         if row["kind"] == NoticeKind.TEST.value:
             return TEST_MESSAGE
         if row["kind"] == NoticeKind.WELCOME.value:
-            return WELCOME_MESSAGE
+            if row["state"] == NoticeState.SENT.value:
+                return str(row["content"])
+            on = cur.execute(
+                "SELECT 1 FROM notice_recipient WHERE discord_user_id = ?", (row["recipient_id"],)
+            ).fetchone()
+            told_when_ready = on is not None and detail is not NoticeDetail.OFF
+            return f"{WELCOME_MESSAGE}\n{MESSAGES_ARE_ON}" if told_when_ready else WELCOME_MESSAGE
         lines = cur.execute(
             "SELECT text FROM notice_line WHERE notice_id = ? ORDER BY id", (row["id"],)
         ).fetchall()
