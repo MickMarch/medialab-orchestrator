@@ -206,6 +206,15 @@ class TidyService:
     def is_running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    @property
+    def is_halfway(self) -> bool:
+        """Files are on the move, or a stopped run has left a title in between."""
+        run = self.last_run()
+        between = (TidyState.MOVING, TidyState.CHECKING)
+        return self.is_running or (
+            run is not None and any(title.state in between for title in run.titles)
+        )
+
     async def preview(self) -> TidyPreview:
         return preview(await self._plan())
 

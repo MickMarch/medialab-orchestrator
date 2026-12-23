@@ -11,8 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,22 +41,22 @@ from medialab_orchestrator.services.deletion import (
     prune_empty_parents,
     remove_path,
 )
-from medialab_orchestrator.services.rename import (
-    ANY_VIDEO_EXTENSIONS,
-    TRACK_EXTENSIONS,
-    is_unfinished,
+from medialab_orchestrator.services.media_files import (
+    PathKey,
+    covers,
+    fold,
+    is_video,
+    leads_outside,
+    listing,
+    media_root,
+    other_videos,
+    path_key,
+    removal_targets,
+    within_any,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
-_COMPANION_SEPARATORS = (".", "-")
-_PREVIEW_IMAGES_SUFFIX = ".trickplay"
-COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
-    {
-        *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
-    }
-)
-
 NOTHING_SELECTED = "Jellyfin has no files for this."
 NOT_IN_MEDIA_FOLDER = "These files are not in medialab's media folder, so it cannot delete them."
 SIZE_DIFFERS = (
@@ -82,30 +81,13 @@ class _Plan:
     torrents: list[str] = field(default_factory=list)
 
 
-def media_root(media_type: MediaType) -> Path:
-    return Path(config.media_mount_path) / MEDIA_TYPE_SUBDIRS[media_type]
-
-
-# A path below a media type's folder with case and Unicode form ignored: the
-# host does not tell them apart, and Jellyfin may spell a name either way.
-PathKey = tuple[str, ...]
-
-
-def _fold(part: str) -> str:
-    return unicodedata.normalize("NFC", part).casefold()
-
-
-def _key(parts: Iterable[str]) -> PathKey:
-    return tuple(_fold(part) for part in parts)
-
-
 def host_parts(host_path: str, media_type: MediaType) -> tuple[str, ...] | None:
     """A host path below the media type's folder, or None when it is not there."""
     base = [p for p in _PATH_SEPARATORS.split(config.media_host_dir or "") if p]
     parts = [p for p in _PATH_SEPARATORS.split(host_path) if p]
     base.append(MEDIA_TYPE_SUBDIRS[media_type])
     below = parts[len(base) :]
-    if not below or ".." in parts or _key(parts[: len(base)]) != _key(base):
+    if not below or ".." in parts or path_key(parts[: len(base)]) != path_key(base):
         return None
     return tuple(below)
 
@@ -129,105 +111,8 @@ def _spelled_differently(folder: Path, name: str) -> Path | None:
     """The one entry whose name differs only in case or Unicode form."""
     if not folder.is_dir():
         return None
-    matches = [entry for entry in folder.iterdir() if _fold(entry.name) == _fold(name)]
+    matches = [entry for entry in folder.iterdir() if fold(entry.name) == fold(name)]
     return matches[0] if len(matches) == 1 else None
-
-
-def is_video(path: Path) -> bool:
-    return path.suffix.lower() in ANY_VIDEO_EXTENSIONS or is_unfinished(path)
-
-
-def _covers(folder: PathKey, path: PathKey) -> bool:
-    return path[: len(folder)] == folder
-
-
-def _folders_down_to(file: Path, root: Path) -> list[Path]:
-    """Every folder between the root and the file, outermost first. A title
-    that is itself a folder (a disc rip) counts as one."""
-    folders = [parent for parent in file.parents if root in parent.parents]
-    return [*reversed(folders), *([file] if file.is_dir() else [])]
-
-
-def _is_companion(entry: Path) -> bool:
-    if entry.is_dir():
-        return entry.suffix == _PREVIEW_IMAGES_SUFFIX
-    return entry.suffix.lower() in COMPANION_EXTENSIONS
-
-
-def _companions(video: Path, selected: set[Path]) -> list[Path]:
-    """The files next to a video that carry its name: subtitles, images, metadata.
-    One whose name also starts with another video's longer name is that one's,
-    and all stay for a video of the same name that is not selected."""
-    entries = list(video.parent.iterdir())
-    own = _fold(video.stem)
-    neighbours = [e for e in entries if is_video(e) and e not in selected]
-    if any(_fold(e.stem) == own for e in neighbours):
-        return []
-    stems = {_fold(e.stem) for e in entries if is_video(e)} | {own}
-
-    def owner(name: str) -> str | None:
-        owners = [s for s in stems if name.startswith(tuple(s + c for c in _COMPANION_SEPARATORS))]
-        return max(owners, key=len, default=None)
-
-    return [e for e in entries if _is_companion(e) and owner(_fold(e.name)) == own]
-
-
-def removal_targets(
-    videos: list[Path], *, root: Path, kept: set[PathKey], only_known_videos: bool
-) -> list[Path]:
-    """What to remove for these videos: the outermost folder that holds nothing
-    else, or the video and its companions. ``only_known_videos`` also keeps a
-    folder that has a video on disk which is not in the selection."""
-
-    def key(path: Path) -> PathKey:
-        return _key(path.relative_to(root).parts)
-
-    def keeps_nothing(path: Path) -> bool:
-        return not any(_covers(key(path), other) for other in kept)
-
-    targets: list[Path] = []
-    selected = set(videos)
-    for video in videos:
-        if any(_covers(key(target), key(video)) for target in targets):
-            continue
-        folder = next(
-            (
-                f
-                for f in _folders_down_to(video, root)
-                if keeps_nothing(f)
-                and not any(is_unfinished(p) for p in f.rglob("*"))
-                and not (only_known_videos and _other_videos(f, selected))
-            ),
-            None,
-        )
-        if folder is not None:
-            targets.append(folder)
-        else:
-            targets += [video, *(c for c in _companions(video, selected) if keeps_nothing(c))]
-    return list(dict.fromkeys(targets))
-
-
-def _leads_outside(target: Path, root: Path) -> bool:
-    real_root = root.resolve()
-    return target.resolve() != real_root / target.relative_to(root)
-
-
-def _other_videos(folder: Path, selected: set[Path]) -> bool:
-    return any(is_video(path) and path not in selected for path in folder.rglob("*"))
-
-
-def _listing(targets: list[Path], root: Path) -> tuple[list[str], int]:
-    """Every file, with a folder of preview images as one entry, and the size of all."""
-    names: set[str] = set()
-    size = 0
-    for target in targets:
-        for path in [target] if target.is_file() else target.rglob("*"):
-            if not path.is_file():
-                continue
-            size += path.stat().st_size
-            previews = next((p for p in path.parents if p.suffix == _PREVIEW_IMAGES_SUFFIX), path)
-            names.add(previews.relative_to(root).as_posix())
-    return sorted(names), size
 
 
 def _selected(files: list[LibraryFile], selection: LibrarySelection) -> list[LibraryFile]:
@@ -245,7 +130,7 @@ def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
     """The folder of a title whose videos are gone. Jellyfin lists it for as
     long as the metadata files are there."""
     folder = local_path(title.path, title.media_type)
-    if folder is None or not folder.is_dir() or _other_videos(folder, set()):
+    if folder is None or not folder.is_dir() or other_videos(folder, set()):
         return []
     return [LibraryFile(path=title.path)]
 
@@ -285,10 +170,6 @@ def _placed_paths(job: PipelineJob) -> list[Path]:
     if not job.files_known and job.media_type is MediaType.MOVIE and job.dest_path:
         return [Path(job.dest_path)]
     return [Path(path) for path in job.placed_paths]
-
-
-def _within_any(path: Path, targets: list[Path]) -> bool:
-    return any(path == target or target in path.parents for target in targets)
 
 
 def _title_paths(title: LibraryTitle) -> list[str]:
@@ -387,7 +268,7 @@ class LibraryService:
 
         def key(host_path: str) -> PathKey | None:
             below = host_parts(host_path, title.media_type)
-            return _key(below) if below is not None else None
+            return path_key(below) if below is not None else None
 
         videos = list(dict.fromkeys(path for _, path in present))
         video_keys = {key(f.path) for f, _ in present}
@@ -413,17 +294,17 @@ class LibraryService:
             or selection.path is not None
             or unplaced,
         )
-        target_keys = [_key(target.relative_to(root).parts) for target in targets]
-        if any(_covers(target, other) for target in target_keys for other in kept):
+        target_keys = [path_key(target.relative_to(root).parts) for target in targets]
+        if any(covers(target, other) for target in target_keys for other in kept):
             return refuse(CONTAINS_ANOTHER)
-        if any(_leads_outside(target, root) for target in targets):
+        if any(leads_outside(target, root) for target in targets):
             return refuse(LINK_LEADS_OUTSIDE)
-        names, size = _listing(targets, root)
+        names, size = listing(targets, root)
         jobs = [
             job
             for job in self._store.list_jobs()
             if job.status in PLACED_STATUSES
-            and any(_within_any(path, targets) for path in _placed_paths(job))
+            and any(within_any(path, targets) for path in _placed_paths(job))
         ]
         torrents = sorted(h for job in jobs if (h := self._torrent_going(job, targets)))
         fingerprint = hashlib.sha256("\n".join([*names, str(size), *torrents]).encode()).hexdigest()
@@ -457,7 +338,7 @@ class LibraryService:
         """Only once nothing of the job is left: a pack stays for its other episodes."""
         if job.torrent_hash is None or job.seeding_removed_at is not None:
             return None
-        left = [p for p in _placed_paths(job) if p.exists() and not _within_any(p, targets)]
+        left = [p for p in _placed_paths(job) if p.exists() and not within_any(p, targets)]
         return None if left else job.torrent_hash
 
     async def delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:

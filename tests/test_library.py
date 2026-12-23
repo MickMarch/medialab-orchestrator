@@ -386,7 +386,7 @@ async def test_without_the_host_folder_nothing_is_deleted(library, service, mock
 
 async def test_a_link_is_refused_before_anything_changes(library, service, mocker):
     movie = library.movie("Dune/Dune.mkv")
-    mocker.patch.object(library_module, "_leads_outside", return_value=True)
+    mocker.patch.object(library_module, "leads_outside", return_value=True)
     assert (await service.plan(LibrarySelection(item_id=movie))).refused == LINK_LEADS_OUTSIDE
 
 
@@ -397,8 +397,8 @@ def test_a_link_out_of_the_media_folder_is_recognised(tmp_path):
         (tmp_path / "root/link").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
     except OSError:
         pytest.skip("this account may not create links")
-    assert library_module._leads_outside(tmp_path / "root/link", tmp_path / "root")
-    assert not library_module._leads_outside(tmp_path / "root/plain", tmp_path / "root")
+    assert library_module.leads_outside(tmp_path / "root/link", tmp_path / "root")
+    assert not library_module.leads_outside(tmp_path / "root/plain", tmp_path / "root")
 
 
 async def test_a_file_that_is_not_the_one_jellyfin_shows_is_refused(library, service):

@@ -23,10 +23,10 @@ from medialab_contracts import (
     TidyTitle,
 )
 
-from medialab_orchestrator.services.library import (
+from medialab_orchestrator.services.library import local_path
+from medialab_orchestrator.services.media_files import (
     COMPANION_EXTENSIONS,
     is_video,
-    local_path,
     media_root,
 )
 from medialab_orchestrator.services.rename import (

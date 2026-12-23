@@ -176,6 +176,8 @@ src/medialab_orchestrator/
 │                tidy_plan (pure: what the documented names would change), tidy_moves (all-or-
 │                nothing moves that can be repeated or turned around), tidy (the run, its undo
 │                and carrying play states over),
+│                media_files (pure: videos, their companions, what can go with them),
+│                leftovers (what belongs to nothing anymore, and removing it),
 │                discover (watchlist kind + best-effort library annotation),
 │                shows (episodes joined with library presence and queued jobs),
 │                follow (wanted_episodes + FollowPoller: pick and auto-submit per follow),

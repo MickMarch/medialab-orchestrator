@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,6 +22,13 @@ from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClien
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
+from medialab_orchestrator.services.media_files import (
+    is_video,
+    leads_outside,
+    listing,
+    removal_targets,
+    within_any,
+)
 from medialab_orchestrator.services.rename import (
     load_plan,
     staging_root,
@@ -108,6 +115,29 @@ def remove_path(path: Path, root: Path) -> None:
         path.unlink()
 
 
+def _placed_targets(placed: list[str], root: Path) -> list[Path]:
+    """What goes with these files: the title's folder once no other video is in
+    it, else each video with its own subtitles, pictures and metadata."""
+    paths = [Path(path) for path in placed]
+    videos = [path for path in paths if path.is_file() and is_video(path) and root in path.parents]
+    targets = [
+        target
+        for target in removal_targets(videos, root=root, kept=set(), only_known_videos=True)
+        if not leads_outside(target, root)
+    ]
+    return [*targets, *(path for path in paths if not within_any(path, targets))]
+
+
+def with_every_file(plan: DeletionPlan, media_type: MediaType) -> DeletionPlan:
+    """The plan as the user should see it. Reads the disk."""
+    root = _media_root(media_type)
+    present = [t for t in _placed_targets(plan.placed_paths, root) if t.exists()]
+    if not present:
+        return plan
+    names, _ = listing(present, root)
+    return replace(plan, placed_paths=[str(root / name) for name in names])
+
+
 def prune_empty_parents(path: Path, root: Path) -> None:
     parent = path.parent
     while _within(parent, root) and parent.resolve() != root.resolve():
@@ -173,10 +203,8 @@ class DeletionService:
                     not_placed.add(str(dest))
                     await asyncio.to_thread(remove_path, copy, root)
                     await asyncio.to_thread(prune_empty_parents, copy, root)
-        for placed in plan.placed_paths:
-            if placed in not_placed:
-                continue
-            path = Path(placed)
+        mine = [placed for placed in plan.placed_paths if placed not in not_placed]
+        for path in await asyncio.to_thread(_placed_targets, mine, root):
             await asyncio.to_thread(remove_path, path, root)
             await asyncio.to_thread(prune_empty_parents, path, root)
         if plan.scan_path:
