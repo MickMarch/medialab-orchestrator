@@ -34,6 +34,7 @@ from medialab_orchestrator.services.metadata import (
     resolve_title_year,
 )
 from medialab_orchestrator.services.movies import note_finished
+from medialab_orchestrator.services.notify import Arrival
 from medialab_orchestrator.services.numbering import fetch_numbering, numbering_group
 from medialab_orchestrator.services.rename import (
     EXTRAS_DIR,
@@ -390,16 +391,25 @@ class PipelineWorker:
         job = self._store.get_job_by_id(job.id)
         if job.status is not JobStatus.SCAN:
             return job
-        done = self._notices.finish_job(job.id, config.media_notice_detail)
-        done = self._note_finished(done)
+        job, arrival = self._note_arrival(job)
+        done = self._notices.finish_job(job.id, config.media_notice_detail, arrival)
+        self._note_finished(done)
         await self._copies.replace_old(done)
         return self._store.get_job_by_id(done.id)
 
-    def _note_finished(self, job: PipelineJob) -> PipelineJob:
+    def _note_arrival(self, job: PipelineJob) -> tuple[PipelineJob, Arrival]:
+        """Asked before the movie leaves the list, which knows its recording. An
+        error only costs the wording."""
+        try:
+            job = self._copies.note_finished(job)
+            return job, self._copies.arrival(job)
+        except Exception as exc:
+            app_logger.warning("Job %s: copies not looked at: %s", job.id, exc)
+            return job, Arrival.PLAIN
+
+    def _note_finished(self, job: PipelineJob) -> None:
         """A watchlist error never undoes a completed job."""
         try:
-            # Before the movie leaves the list, which knows its recording.
-            job = self._copies.note_finished(job)
             note_finished(self._watchlist, job)
         except Exception as exc:
             app_logger.warning(
@@ -409,7 +419,6 @@ class PipelineWorker:
                 job.tmdb_id,
                 exc,
             )
-        return job
 
 
 def _utc_now() -> str:

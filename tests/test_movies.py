@@ -17,6 +17,9 @@ from medialab_contracts import (
     MovieFollowRequest,
     MovieQuality,
     MovieStage,
+    NoticeDetail,
+    NoticeOutcome,
+    NoticeResult,
     ReleaseQuality,
     ShowNumbering,
     WatchlistAddRequest,
@@ -31,6 +34,7 @@ from medialab_orchestrator.services.movies import (
     wanted_quality,
     with_stage,
 )
+from medialab_orchestrator.services.notify import Arrival
 from medialab_orchestrator.services.rename import is_certainly_cam
 from medialab_orchestrator.store import JobStatus, ReplacedFile
 from medialab_orchestrator.store.watchlist import MovieJobs
@@ -675,6 +679,59 @@ async def test_a_recording_finished_after_the_home_release_was_started_goes_too(
     assert _names(home) == ["Dune.mkv"]
     await copies.replace_old(home)
     assert disk.names() == ["Dune - 1080p.mkv"]
+
+
+async def _finish_as_the_worker_does(context, notices, store, job, placed) -> str:
+    """Runs the last step of the pipeline and returns the message."""
+    store.update_job(
+        job.id, status=JobStatus.SCAN, placed_paths=placed, dest_path="x", resolved_title="Dune"
+    )
+    await context.worker._step_scan(store.get_job_by_id(job.id))
+    [notice] = notices.hand_out(NoticeDetail.FULL)
+    notices.record([NoticeResult(id=notice.id, outcome=NoticeOutcome.SENT, message_id="1")])
+    return notice.content
+
+
+async def test_the_messages_tell_a_cam_from_the_home_release(
+    movies, follow, disk, torrent_client, watchlist, store, context, notices, bot_people, mocker
+):
+    mocker.patch.object(config, "media_notice_detail", NoticeDetail.FULL)
+    bot_people.seen("1" * 18, "mick", "Mick")
+    bot_people.approve("1" * 18)
+    [hello] = notices.hand_out(NoticeDetail.FULL)
+    notices.record([NoticeResult(id=hello.id, outcome=NoticeOutcome.SENT, message_id="1")])
+    follow(MovieQuality.CAM_FIRST)
+    torrent_client.movie_availability.return_value = IN_CINEMAS
+    torrent_client.pick_torrent.return_value = _pick(CAM_NAME)
+    await movies.check(DUNE)
+    cam = store.list_jobs()[0]
+    said = await _finish_as_the_worker_does(context, notices, store, cam, disk.add("Dune.mkv"))
+    assert said == "Dune available in cam quality. Still watching for the home release."
+    assert _stage(watchlist, store) is MovieStage.HAS_CAM
+    home = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    placed = disk.add("Dune - 1080p.mkv")
+    said = await _finish_as_the_worker_does(context, notices, store, home, placed)
+    assert said == "Dune available as home release, replacing the cam"
+    assert watchlist.get(MediaType.MOVIE, DUNE) is None
+    assert disk.names() == ["Dune - 1080p.mkv"]
+
+
+async def test_only_a_followed_movie_is_still_watched_for(disk, follow, store, watchlist, context):
+    copies = context.follow_poller.copies
+    cam = store.create_job(release_name=CAM_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    assert copies.arrival(cam) is Arrival.CAM
+    follow()
+    assert copies.arrival(cam) is Arrival.CAM_FOR_NOW
+    watchlist.set_paused(MediaType.MOVIE, DUNE, True)
+    assert copies.arrival(cam) is Arrival.CAM
+
+
+async def test_replacing_another_good_copy_is_not_about_a_cam(disk, store, context):
+    old = ReplacedFile.of(Path(disk.add("Dune - 720p.mkv")[0]))
+    job = store.create_job(
+        release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE, replaces=[old]
+    )
+    assert context.follow_poller.copies.arrival(job) is Arrival.PLAIN
 
 
 async def test_a_recording_never_replaces_another(disk, store, context):

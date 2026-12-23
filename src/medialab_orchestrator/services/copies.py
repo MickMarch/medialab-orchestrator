@@ -28,6 +28,7 @@ from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.library import LibraryService, local_path
 from medialab_orchestrator.services.media_files import is_video, media_root, path_key
 from medialab_orchestrator.services.metadata import ORPHAN_TMDB_ID
+from medialab_orchestrator.services.notify import Arrival
 from medialab_orchestrator.services.rename import CAM_LABEL, is_certainly_cam, quality_label
 from medialab_orchestrator.store import (
     JobStatus,
@@ -62,6 +63,11 @@ def is_cam_name(name: str) -> bool:
     return quality_label(MediaType.MOVIE, name) == CAM_LABEL
 
 
+def _is_named_cam(stem: str) -> bool:
+    """By the name of a file in the library, without its extension."""
+    return stem.endswith(_CAM_SUFFIX) or is_certainly_cam(stem)
+
+
 class LibraryCopies:
     def __init__(
         self,
@@ -94,7 +100,7 @@ class LibraryCopies:
                 return known
             # Without its extension, which may be .TS.
             stem = PureWindowsPath(file.path).stem
-            return stem.endswith(_CAM_SUFFIX) or is_certainly_cam(stem)
+            return _is_named_cam(stem)
 
         return [
             Copy(item_id=title.item_id, file=file, is_cam=is_cam(file))
@@ -174,6 +180,22 @@ class LibraryCopies:
         if not found:
             return job
         return self._store.update_job(job.id, replaces=[*job.replaces, *found])
+
+    def arrival(self, job: PipelineJob) -> Arrival:
+        """What to call this movie once it is in the library, asked after
+        ``note_finished`` and before it leaves the watchlist."""
+        if job.media_type is not MediaType.MOVIE or job.tmdb_id == ORPHAN_TMDB_ID:
+            return Arrival.PLAIN
+        if job.recording or is_cam_name(job.release_name):
+            item = self._watchlist.get(MediaType.MOVIE, job.tmdb_id)
+            watching = item is not None and item.movie is not None and not item.movie.paused
+            return Arrival.CAM_FOR_NOW if watching else Arrival.CAM
+        noted = self._noted_recordings(job.tmdb_id)
+        for old in map(Path, (file.path for file in job.replaces)):
+            known = noted.get(path_key(old.parts))
+            if _is_named_cam(old.stem) if known is None else known:
+                return Arrival.REPLACES_CAM
+        return Arrival.PLAIN
 
     async def replace_old(self, job: PipelineJob) -> None:
         """Delete what a finished download replaces. Never raises."""

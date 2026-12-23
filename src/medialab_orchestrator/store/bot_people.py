@@ -94,7 +94,8 @@ class BotPeopleStore:
             return self._get(cur, discord_user_id)
 
     def approve(self, discord_user_id: str) -> BotPerson:
-        """Let this person in and queue a hello. Approving twice says hello once."""
+        """Let this person in, turn their messages on and queue a hello. Approving
+        twice does this once, so messages turned off since stay off."""
         with self._jobs.transaction() as cur:
             person = self._get(cur, discord_user_id)
             if person.state is not BotPersonState.APPROVED:

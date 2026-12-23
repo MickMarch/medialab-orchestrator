@@ -6,6 +6,8 @@ with a key and an error envelope, so the downstream client base does not fit.
 
 from __future__ import annotations
 
+from enum import Enum
+
 import httpx
 from medialab_contracts import MediaType, NoticeDetail
 
@@ -19,16 +21,29 @@ MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
 TEST_MESSAGE = "Test message: media notices reach you here"
 WELCOME_MESSAGE = "Fine, you may talk to me. Write a title to search for it, or use the menu."
+MESSAGES_ARE_ON = (
+    "I also tell you when new media is ready to watch."
+    " Write `messages off` if you do not want that."
+)
 
 
-def media_notice(job: PipelineJob) -> str:
+class Arrival(Enum):
+    """What a finished download is to its reader, as the end of the sentence."""
+
+    PLAIN = "available"
+    CAM = "available in cam quality"
+    CAM_FOR_NOW = "available in cam quality. Still watching for the home release."
+    REPLACES_CAM = "available as home release, replacing the cam"
+
+
+def media_notice(job: PipelineJob, arrival: Arrival = Arrival.PLAIN) -> str:
     """One finished download, such as ``Stick Season 2 Episode 3 available``."""
     parts = [job.resolved_title or job.release_name]
     if job.media_type is MediaType.SHOW and job.season is not None:
         parts.append(f"Season {job.season}")
         if job.episode is not None:
             parts.append(f"Episode {job.episode}")
-    return f"{' '.join(parts)} available"
+    return f"{' '.join(parts)} {arrival.value}"
 
 
 def media_message(lines: list[str], detail: NoticeDetail) -> str:

@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Approving a person for the bot turns their messages on, and the hello says so (MickMarch/medialab#236).
+- A message with titles says when a movie is a cam, whether the home release is still being watched for, and when it takes the place of the cam (MickMarch/medialab#236).
+
 ## [2.12.0] - 2026-12-23
 
 ### Changed
