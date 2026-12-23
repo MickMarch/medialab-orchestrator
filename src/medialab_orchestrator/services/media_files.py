@@ -124,12 +124,32 @@ def companions(video: Path, selected: set[Path]) -> list[Path]:
     return [e for e in entries if _is_companion(e) and owner(fold(e.name)) == own]
 
 
+def holds_only(folder: Path, going: set[Path]) -> bool:
+    """Nothing would be missed besides what goes anyway. An archive or music
+    next to a video would be, and so would what cannot be read."""
+    try:
+        contents = contents_of(folder)
+    except OSError:
+        return False
+    return not contents.has_links and all(
+        not going.isdisjoint([file, *file.parents])
+        or (file.suffix.lower() in WORTHLESS_ALONE and not is_video(file))
+        for file in contents.files
+    )
+
+
 def removal_targets(
-    videos: list[Path], *, root: Path, kept: set[PathKey], only_known_videos: bool
+    videos: list[Path],
+    *,
+    root: Path,
+    kept: set[PathKey],
+    only_known_videos: bool,
+    spare_others: bool = False,
 ) -> list[Path]:
     """What to remove for these videos: the outermost folder that holds nothing
     else, or the video and its companions. ``only_known_videos`` also keeps a
-    folder that has a video on disk which is not in the selection."""
+    folder that has a video on disk which is not in the selection, and
+    ``spare_others`` one with anything of use, when nobody was shown the list."""
 
     def key(path: Path) -> PathKey:
         return path_key(path.relative_to(root).parts)
@@ -139,6 +159,7 @@ def removal_targets(
 
     targets: list[Path] = []
     selected = set(videos)
+    going = selected | {c for video in videos for c in companions(video, selected)}
     for video in videos:
         if any(covers(key(target), key(video)) for target in targets):
             continue
@@ -149,6 +170,7 @@ def removal_targets(
                 if keeps_nothing(f)
                 and not any(is_unfinished(p) for p in f.rglob("*"))
                 and not (only_known_videos and other_videos(f, selected))
+                and (not spare_others or holds_only(f, going))
             ),
             None,
         )

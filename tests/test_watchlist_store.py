@@ -12,6 +12,7 @@ from medialab_contracts import (
     FollowStart,
     FollowStartMode,
     MediaType,
+    MovieFollowRequest,
     SeasonFollowMode,
     SubmissionState,
     WatchlistAddRequest,
@@ -147,14 +148,6 @@ class TestRemove:
         watchlist.remove(MediaType.SHOW, SHOW_ID)
         assert watchlist.list() == []
 
-    def test_remove_saved_leaves_a_follow(self, watchlist: WatchlistStore):
-        watchlist.add(MediaType.SHOW, SHOW_ID, _request())
-        watchlist.follow(SHOW_ID, _follow())
-        watchlist.add(MediaType.SHOW, DUNE_ID, _request())
-        watchlist.remove_saved(MediaType.SHOW, SHOW_ID)
-        watchlist.remove_saved(MediaType.SHOW, DUNE_ID)
-        assert watchlist.keys(MediaType.SHOW) == {SHOW_ID: WatchlistKind.FOLLOWING}
-
 
 class TestList:
     def test_newest_first(self, watchlist: WatchlistStore):
@@ -226,7 +219,7 @@ class TestFollow:
     def test_follow_unpauses(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())
         watchlist.follow(SHOW_ID, _follow())
-        watchlist.set_paused(SHOW_ID, True)
+        watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
         item = watchlist.follow(SHOW_ID, _follow())
         assert item.follow is not None
         assert item.follow.paused is False
@@ -241,40 +234,20 @@ class TestFollow:
             watchlist.follow(SHOW_ID, _follow())
         assert watchlist.keys(MediaType.MOVIE) == {SHOW_ID: WatchlistKind.SAVED}
 
-    def test_unfollow_keeps_the_row_as_saved_and_clears_follow_columns(
-        self, watchlist: WatchlistStore
-    ):
-        watchlist.add(MediaType.SHOW, SHOW_ID, _request())
-        watchlist.follow(SHOW_ID, _follow())
-        watchlist.mark_checked(SHOW_ID, datetime.now(UTC), last_submitted="S01E01")
-        watchlist.unfollow(SHOW_ID)
-        item = watchlist.get(MediaType.SHOW, SHOW_ID)
-        assert item is not None
-        assert item.kind is WatchlistKind.SAVED
-        assert item.follow is None
-        refollowed = watchlist.follow(SHOW_ID, _follow())
-        assert refollowed.follow is not None
-        assert refollowed.follow.last_submitted is None
-        assert refollowed.follow.last_checked_at is None
-
-    def test_unfollow_absent_is_a_noop(self, watchlist: WatchlistStore):
-        watchlist.unfollow(SHOW_ID)
-        assert watchlist.list() == []
-
     def test_pause_and_resume_round_trip(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())
         watchlist.follow(SHOW_ID, _follow())
-        paused = watchlist.set_paused(SHOW_ID, True)
+        paused = watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
         assert paused.follow is not None
         assert paused.follow.paused is True
-        resumed = watchlist.set_paused(SHOW_ID, False)
+        resumed = watchlist.set_paused(MediaType.SHOW, SHOW_ID, False)
         assert resumed.follow is not None
         assert resumed.follow.paused is False
 
     def test_pause_needs_a_follow(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())
         with pytest.raises(WatchlistItemNotFoundError):
-            watchlist.set_paused(SHOW_ID, True)
+            watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
 
     def test_mark_checked_stamps_time_and_optionally_last_submitted(
         self, watchlist: WatchlistStore
@@ -378,7 +351,7 @@ class TestSchema:
         assert set(_columns(db_path, WATCHLIST_TABLE)) >= {"kind", "follow_mode", "last_submitted"}
         items = watchlist.list()
         assert [(i.tmdb_id, i.title, i.kind) for i in items] == [
-            (DUNE_ID, "Dune", WatchlistKind.SAVED)
+            (DUNE_ID, "Dune", WatchlistKind.FOLLOWING)
         ]
         assert items[0].follow is None
         # The migrated row behaves like a new one.
@@ -411,7 +384,7 @@ class TestSchema:
 
 class TestRetiredRequests:
     """The jellyfin_request table is dropped at startup; an open request that
-    filed nothing yet carries over as a saved watchlist entry."""
+    filed nothing yet carries over, paused."""
 
     def _seed(self, db_path: str, *rows: tuple[str, int, str, int | None, str]) -> None:
         with sqlite3.connect(db_path) as conn:
@@ -423,7 +396,7 @@ class TestRetiredRequests:
                 [(*row, LEGACY_ADDED_AT, LEGACY_ADDED_AT) for row in rows],
             )
 
-    def test_requested_movie_and_not_found_show_become_saved_entries(self, tmp_path: Path):
+    def test_requested_movie_and_not_found_show_wait_paused(self, tmp_path: Path):
         db_path = str(tmp_path / "orchestrator.db")
         self._seed(
             db_path,
@@ -437,8 +410,8 @@ class TestRetiredRequests:
         movie = watchlist.get(MediaType.MOVIE, HEAT_ID)
         show = watchlist.get(MediaType.SHOW, SHOW_ID)
         assert movie is not None and (movie.title, movie.year) == ("Heat", str(HEAT_YEAR))
-        assert movie.kind is WatchlistKind.SAVED
-        assert show is not None and show.kind is WatchlistKind.SAVED and show.year is None
+        assert movie.movie is not None and movie.movie.paused
+        assert show is not None and show.follow is not None and show.follow.paused
 
     @pytest.mark.parametrize(
         "status", [REQUEST_STATUS_SUBMITTED, REQUEST_STATUS_CLOSED, REQUEST_STATUS_CANCELLED]
@@ -461,7 +434,7 @@ class TestRetiredRequests:
 
         watchlist = WatchlistStore(db_path=db_path)
 
-        assert watchlist.list() == [before]
+        assert [item.title for item in watchlist.list()] == [before.title]
 
     def test_no_table_is_a_noop(self, tmp_path: Path):
         db_path = str(tmp_path / "orchestrator.db")
@@ -500,12 +473,34 @@ class TestSeasonStates:
         assert (chosen.attempts, chosen.last_tried_at) == (1, first.last_tried_at)
         assert watchlist.season_states(SHOW_ID) == {3: chosen}
 
-    def test_unfollow_and_remove_clear_the_states(self, watchlist: WatchlistStore):
+    def test_remove_clears_the_states(self, watchlist: WatchlistStore):
         self._followed(watchlist)
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES)
-        watchlist.unfollow(SHOW_ID)
-        assert watchlist.season_states(SHOW_ID) == {}
-        watchlist.follow(SHOW_ID, _follow())
         watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES)
         watchlist.remove(MediaType.SHOW, SHOW_ID)
         assert watchlist.season_states(SHOW_ID) == {}
+
+
+class TestSavedTitlesAtStart:
+    def test_they_wait_paused_and_shows_that_were_followed_carry_on(self, tmp_path: Path):
+        db_path = str(tmp_path / "orchestrator.db")
+        before = WatchlistStore(db_path=db_path)
+        before.add(MediaType.MOVIE, DUNE_ID, _request())
+        before.add(MediaType.SHOW, HEAT_ID, _request())
+        before.add(MediaType.SHOW, SHOW_ID, _request())
+        followed = before.follow(SHOW_ID, _follow())
+
+        watchlist = WatchlistStore(db_path=db_path)
+
+        movie = watchlist.get(MediaType.MOVIE, DUNE_ID).movie
+        assert movie is not None and movie.paused
+        saved = watchlist.get(MediaType.SHOW, HEAT_ID).follow
+        assert saved is not None and saved.paused
+        assert saved.start.mode is FollowStartMode.NEW_ONLY
+        assert watchlist.get(MediaType.SHOW, SHOW_ID) == followed
+
+    def test_a_running_movie_stays_running(self, tmp_path: Path):
+        db_path = str(tmp_path / "orchestrator.db")
+        before = WatchlistStore(db_path=db_path)
+        before.add(MediaType.MOVIE, DUNE_ID, _request())
+        listed = before.follow_movie(DUNE_ID, MovieFollowRequest())
+        assert WatchlistStore(db_path=db_path).get(MediaType.MOVIE, DUNE_ID) == listed

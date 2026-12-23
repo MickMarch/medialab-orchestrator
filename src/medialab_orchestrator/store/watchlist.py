@@ -1,9 +1,10 @@
-"""SQLite-backed watchlist store: one shared list of saved titles and followed
-shows, plus the record of what each follow has already submitted.
+"""SQLite-backed watchlist store: one shared list of the shows and movies that
+are downloaded automatically, plus the record of what each follow has already submitted.
 
 Lives in the same database file as ``pipeline_job``. Title, year, poster and
-overview are stored at add time so listing never calls TMDB. A followed show
-is a saved row with ``kind = following`` and the follow columns set; a
+overview are stored at add time so listing never calls TMDB. A title is added,
+then followed, which sets ``kind = following`` and the columns of its kind; one
+that was only added is followed, paused, at the next start. A
 ``follow_submission`` row per (show, season, episode) keeps a follow from
 re-queueing an episode whose job was later deleted, failed or replaced.
 """
@@ -15,15 +16,21 @@ import sqlite3
 import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from medialab_contracts import (
+    DEFAULT_FOLLOW_RESOLUTION,
     FollowRequest,
     FollowStart,
     FollowStartMode,
     FollowState,
     MediaType,
+    MovieAvailability,
+    MovieFollowRequest,
+    MovieFollowState,
+    MovieQuality,
     NumberingMode,
     SeasonFollowMode,
     SeasonFollowState,
@@ -67,6 +74,11 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     followed_at       TEXT,
     last_checked_at   TEXT,
     last_submitted    TEXT,
+    movie_quality     TEXT,
+    movie_job_id      TEXT,
+    movie_cam_job_id  TEXT,
+    movie_cinema_date TEXT,
+    movie_home_date   TEXT,
     PRIMARY KEY (media_type, tmdb_id)
 );
 CREATE TABLE IF NOT EXISTS {SUBMISSION_TABLE} (
@@ -104,6 +116,11 @@ _ADDED_COLUMNS: dict[str, str] = {
     "followed_at": "TEXT",
     "last_checked_at": "TEXT",
     "last_submitted": "TEXT",
+    "movie_quality": "TEXT",
+    "movie_job_id": "TEXT",
+    "movie_cam_job_id": "TEXT",
+    "movie_cinema_date": "TEXT",
+    "movie_home_date": "TEXT",
 }
 
 _NUMBERING_COLUMN = "follow_numbering"
@@ -132,13 +149,26 @@ UPDATE {WATCHLIST_TABLE} SET
 WHERE media_type = ? AND tmdb_id = ?
 """
 
-_UNFOLLOW = f"""
+# Changing the options of a listed movie checks it again soon, but keeps its
+# jobs, and a paused one stays paused.
+_FOLLOW_MOVIE = f"""
 UPDATE {WATCHLIST_TABLE} SET
-    kind = ?, follow_mode = NULL, follow_season = NULL, follow_episode = NULL,
-    follow_resolution = NULL, follow_numbering = NULL, follow_episode_group = NULL,
-    follow_prefer_multi_audio = 0, follow_paused = 0, followed_at = NULL,
-    last_checked_at = NULL, last_submitted = NULL
+    follow_paused = CASE WHEN kind = ? THEN follow_paused ELSE 0 END,
+    kind = ?, movie_quality = ?, follow_resolution = ?,
+    followed_at = COALESCE(followed_at, ?), last_checked_at = NULL
 WHERE media_type = ? AND tmdb_id = ?
+"""
+
+# There are no bookmarks: what was only saved waits, paused, for the user.
+_FOLLOW_SAVED_MOVIES = f"""
+UPDATE {WATCHLIST_TABLE} SET
+    kind = ?, movie_quality = ?, follow_resolution = ?, follow_paused = 1, followed_at = ?
+WHERE media_type = ? AND kind = ?
+"""
+_FOLLOW_SAVED_SHOWS = f"""
+UPDATE {WATCHLIST_TABLE} SET
+    kind = ?, follow_mode = ?, follow_resolution = ?, follow_paused = 1, followed_at = ?
+WHERE media_type = ? AND kind = ?
 """
 
 _RECORD_SUBMISSION = f"""
@@ -168,6 +198,15 @@ _NEWEST_FIRST = " ORDER BY added_at DESC, rowid DESC"
 
 EpisodeKeyTuple = tuple[int, int]
 SubmissionRecord = tuple[SubmissionState, str | None]
+
+
+@dataclass(frozen=True)
+class MovieJobs:
+    """The jobs of a listed movie: the one that counts now, and the finished
+    cinema recording that its home release will replace."""
+
+    job_id: str | None = None
+    cam_job_id: str | None = None
 
 
 class WatchlistItemNotFoundError(Exception):
@@ -214,7 +253,7 @@ class WatchlistStore:
             if self._shared is None:
                 conn.close()
 
-    # Saved titles
+    # The list
 
     def add(
         self, media_type: MediaType, tmdb_id: int, request: WatchlistAddRequest
@@ -252,14 +291,6 @@ class WatchlistStore:
             if media_type is MediaType.SHOW:
                 cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
 
-    def remove_saved(self, media_type: MediaType, tmdb_id: int) -> None:
-        """Delete the row only when it is a plain saved title; a follow stays."""
-        with self._cursor() as cur:
-            cur.execute(
-                f"DELETE FROM {WATCHLIST_TABLE} WHERE media_type = ? AND tmdb_id = ? AND kind = ?",
-                (media_type.value, tmdb_id, WatchlistKind.SAVED.value),
-            )
-
     def list(
         self, media_type: MediaType | None = None, kind: WatchlistKind | None = None
     ) -> builtins.list[WatchlistItem]:
@@ -288,7 +319,7 @@ class WatchlistStore:
             ).fetchall()
         return {row["tmdb_id"]: WatchlistKind(row["kind"]) for row in rows}
 
-    # Follows (shows only)
+    # Shows
 
     def follow(self, tmdb_id: int, request: FollowRequest) -> WatchlistItem:
         """Turn the saved show into a follow: stores the start, resolution,
@@ -318,26 +349,106 @@ class WatchlistStore:
                     tmdb_id,
                 ),
             )
-            row = _require_row(cur, tmdb_id)
+            row = _require_row(cur, tmdb_id, MediaType.SHOW)
         return _row_to_item(row)
 
-    def unfollow(self, tmdb_id: int) -> None:
-        """Back to a saved row with every follow column and season state cleared;
-        absent is a no-op."""
-        with self._cursor() as cur:
-            cur.execute(_UNFOLLOW, (WatchlistKind.SAVED.value, MediaType.SHOW.value, tmdb_id))
-            cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
-
-    def set_paused(self, tmdb_id: int, paused: bool) -> WatchlistItem:
-        """Pause or resume a follow; the row must be a follow."""
+    def set_paused(self, media_type: MediaType, tmdb_id: int, paused: bool) -> WatchlistItem:
+        """Pause or resume; the title must be on the list. A resumed movie is
+        checked again soon."""
         with self._cursor() as cur:
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET follow_paused = ? "
                 "WHERE media_type = ? AND tmdb_id = ? AND kind = ?",
-                (int(paused), MediaType.SHOW.value, tmdb_id, WatchlistKind.FOLLOWING.value),
+                (int(paused), media_type.value, tmdb_id, WatchlistKind.FOLLOWING.value),
             )
-            row = _require_row(cur, tmdb_id, kind=WatchlistKind.FOLLOWING)
+            if media_type is MediaType.MOVIE and not paused:
+                self._check_again(cur, tmdb_id)
+            row = _require_row(cur, tmdb_id, media_type, kind=WatchlistKind.FOLLOWING)
         return _row_to_item(row)
+
+    # Movies
+
+    def follow_movie(self, tmdb_id: int, request: MovieFollowRequest) -> WatchlistItem:
+        """Download the movie automatically with these options; the row must exist."""
+        with self._cursor() as cur:
+            cur.execute(
+                _FOLLOW_MOVIE,
+                (
+                    WatchlistKind.FOLLOWING.value,
+                    WatchlistKind.FOLLOWING.value,
+                    request.quality.value,
+                    request.resolution,
+                    _now(),
+                    MediaType.MOVIE.value,
+                    tmdb_id,
+                ),
+            )
+            row = _require_row(cur, tmdb_id, MediaType.MOVIE)
+        return _row_to_item(row)
+
+    def resume_movies(self) -> int:
+        """Start every paused movie; how many there were."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET follow_paused = 0, last_checked_at = NULL "
+                "WHERE media_type = ? AND kind = ? AND follow_paused = 1",
+                (MediaType.MOVIE.value, WatchlistKind.FOLLOWING.value),
+            )
+            return cur.rowcount
+
+    def movie_jobs(self, tmdb_id: int) -> MovieJobs:
+        with self._cursor() as cur:
+            row = cur.execute(_SELECT_ITEM, (MediaType.MOVIE.value, tmdb_id)).fetchone()
+        return MovieJobs(row["movie_job_id"], row["movie_cam_job_id"]) if row else MovieJobs()
+
+    def set_movie_jobs(self, tmdb_id: int, jobs: MovieJobs) -> None:
+        """Absent is a no-op: not every download is of a listed movie."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = ?, movie_cam_job_id = ? "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (jobs.job_id, jobs.cam_job_id, MediaType.MOVIE.value, tmdb_id),
+            )
+
+    def retry_movie(self, tmdb_id: int, *, cam_job_id: str | None = None) -> WatchlistItem:
+        """Forget what was downloaded before, except this recording, and look again."""
+        with self._cursor() as cur:
+            _require_row(cur, tmdb_id, MediaType.MOVIE, kind=WatchlistKind.FOLLOWING)
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = NULL, movie_cam_job_id = ? "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (cam_job_id, MediaType.MOVIE.value, tmdb_id),
+            )
+            self._check_again(cur, tmdb_id)
+            row = _require_row(cur, tmdb_id, MediaType.MOVIE)
+        return _row_to_item(row)
+
+    @staticmethod
+    def _check_again(cur: sqlite3.Cursor, tmdb_id: int) -> None:
+        cur.execute(
+            f"UPDATE {WATCHLIST_TABLE} SET last_checked_at = NULL "
+            "WHERE media_type = ? AND tmdb_id = ?",
+            (MediaType.MOVIE.value, tmdb_id),
+        )
+
+    def mark_movie_checked(
+        self, tmdb_id: int, when: datetime, availability: MovieAvailability
+    ) -> None:
+        def text(day: date | None) -> str | None:
+            return day.isoformat() if day else None
+
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET last_checked_at = ?, movie_cinema_date = ?, "
+                "movie_home_date = ? WHERE media_type = ? AND tmdb_id = ?",
+                (
+                    _timestamp(when),
+                    text(availability.cinema_date),
+                    text(availability.home_date),
+                    MediaType.MOVIE.value,
+                    tmdb_id,
+                ),
+            )
 
     def mark_checked(self, tmdb_id: int, when: datetime, last_submitted: str | None = None) -> None:
         """Stamp the follow's last check, and its last submitted episode when given."""
@@ -433,6 +544,12 @@ class WatchlistStore:
                 f"UPDATE {SUBMISSION_TABLE} SET job_id = ? WHERE job_id = ?",
                 (new_job_id, old_job_id),
             )
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = ?, "
+                "movie_cam_job_id = NULLIF(movie_cam_job_id, ?) "
+                "WHERE movie_job_id = ? OR movie_cam_job_id = ?",
+                (new_job_id, old_job_id, old_job_id, old_job_id),
+            )
 
     def clear_submission(self, tmdb_id: int, season: int, episode: int) -> None:
         """Forget the submission so the next follow check may fetch the episode again."""
@@ -465,6 +582,26 @@ def _migrate(cur: sqlite3.Cursor) -> None:
     if RETIRED_REQUEST_TABLE in tables:
         _carry_over_requests(cur)
         cur.execute(f"DROP TABLE {RETIRED_REQUEST_TABLE}")
+    _follow_saved(cur)
+
+
+def _follow_saved(cur: sqlite3.Cursor) -> None:
+    """Turn every title that was only saved into a paused automatic download:
+    movies with the default options, shows for new episodes."""
+    following, saved = WatchlistKind.FOLLOWING.value, WatchlistKind.SAVED.value
+    common = (DEFAULT_FOLLOW_RESOLUTION, _now())
+    options = MovieFollowRequest()
+    for statement, media_type, first in (
+        (_FOLLOW_SAVED_MOVIES, MediaType.MOVIE, options.quality.value),
+        (_FOLLOW_SAVED_SHOWS, MediaType.SHOW, FollowStartMode.NEW_ONLY.value),
+    ):
+        cur.execute(statement, (following, first, *common, media_type.value, saved))
+        if cur.rowcount:
+            app_logger.info(
+                "%d saved %s(s) now wait, paused, for automatic download.",
+                cur.rowcount,
+                media_type.value,
+            )
 
 
 def _carry_over_requests(cur: sqlite3.Cursor) -> None:
@@ -493,12 +630,16 @@ def _carry_over_requests(cur: sqlite3.Cursor) -> None:
 
 
 def _require_row(
-    cur: sqlite3.Cursor, tmdb_id: int, *, kind: WatchlistKind | None = None
+    cur: sqlite3.Cursor,
+    tmdb_id: int,
+    media_type: MediaType,
+    *,
+    kind: WatchlistKind | None = None,
 ) -> sqlite3.Row:
-    row = cur.execute(_SELECT_ITEM, (MediaType.SHOW.value, tmdb_id)).fetchone()
+    row = cur.execute(_SELECT_ITEM, (media_type.value, tmdb_id)).fetchone()
     if row is None or (kind is not None and row["kind"] != kind.value):
         what = "followed" if kind is WatchlistKind.FOLLOWING else "on the watchlist"
-        raise WatchlistItemNotFoundError(f"Show {tmdb_id} is not {what}.")
+        raise WatchlistItemNotFoundError(f"{media_type.value.title()} {tmdb_id} is not {what}.")
     return row
 
 
@@ -507,7 +648,7 @@ def _optional_timestamp(value: str | None) -> datetime | None:
 
 
 def _row_to_follow(row: sqlite3.Row) -> FollowState | None:
-    if row["kind"] != WatchlistKind.FOLLOWING.value:
+    if (row["kind"], row["media_type"]) != (WatchlistKind.FOLLOWING.value, MediaType.SHOW.value):
         return None
     return FollowState(
         start=FollowStart(
@@ -523,6 +664,22 @@ def _row_to_follow(row: sqlite3.Row) -> FollowState | None:
         followed_at=datetime.fromisoformat(row["followed_at"]),
         last_checked_at=_optional_timestamp(row["last_checked_at"]),
         last_submitted=row["last_submitted"],
+    )
+
+
+def _row_to_movie(row: sqlite3.Row) -> MovieFollowState | None:
+    """Without its stage, which depends on the jobs and the date."""
+    if (row["kind"], row["media_type"]) != (WatchlistKind.FOLLOWING.value, MediaType.MOVIE.value):
+        return None
+    return MovieFollowState(
+        quality=MovieQuality(row["movie_quality"]),
+        resolution=row["follow_resolution"],
+        paused=bool(row["follow_paused"]),
+        followed_at=datetime.fromisoformat(row["followed_at"]),
+        last_checked_at=_optional_timestamp(row["last_checked_at"]),
+        availability=MovieAvailability(
+            cinema_date=row["movie_cinema_date"], home_date=row["movie_home_date"]
+        ),
     )
 
 
@@ -547,4 +704,5 @@ def _row_to_item(row: sqlite3.Row) -> WatchlistItem:
         overview=row["overview"],
         added_at=datetime.fromisoformat(row["added_at"]),
         follow=_row_to_follow(row),
+        movie=_row_to_movie(row),
     )

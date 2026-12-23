@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A download of a release that another job already has is refused with `409 ALREADY_DOWNLOADED` instead of being fetched a second time (MickMarch/medialab#205).
+- Movies download automatically like shows do. A movie waits for its home release, or takes a cinema recording until then, which is replaced once the home release is in the library. New routes under `/watchlist/movie`: follow, pause, resume, check, retry and `resume-all` (MickMarch/medialab#205).
+- `POST /download/best` downloads the best release at the preferred resolution, or names the best lower one without starting anything (MickMarch/medialab#215).
+- `POST /download` takes `existing` (`ask`, `keep`, `replace`) for a movie that is in the library already. An old copy goes only once the new one is in (MickMarch/medialab#205).
+- `existing=replace` answers `409 COPY_NOT_REPLACEABLE` for a copy that only the user can delete, such as a disc folder.
+- Settings `preferred_resolution`, `movie_check_interval_hours` and `movie_home_fallback_days`.
+
+- `POST /download/best` answers `not_out_yet` for a movie before its home release, and searches an episode by the number releases use.
+
+### Changed
+
+- A title is on the list to be downloaded; there are no bookmarks. Titles that were only saved become automatic downloads, paused, at the first start. Followed shows carry on unchanged (MickMarch/medialab#205).
+- A cinema recording in the library is replaced by any new download of the movie, without asking.
+
+### Fixed
+
+- Names such as `The.Screener.1080p`, `MAX.TC.HDR` and `HDRip.TS` are no longer labelled as cinema recordings.
+
 ## [2.8.0] - 2026-12-22
 
 ### Added

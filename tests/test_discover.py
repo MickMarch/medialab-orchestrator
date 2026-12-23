@@ -279,23 +279,16 @@ class TestFollowRoutes:
         assert resp.status_code == 404
         assert resp.json()["code"] == ErrorCode.WATCHLIST_ITEM_NOT_FOUND.value
 
-    def test_follow_movie_is_422(self, app_client, watchlist: WatchlistStore):
-        watchlist.add(MediaType.MOVIE, SHOW_ID, WatchlistAddRequest(title="m"))
-        resp = app_client.put(f"/api/v1/watchlist/movie/{SHOW_ID}/follow", json=FOLLOW_BODY)
-        assert resp.status_code == 422
-        assert resp.json()["code"] == ErrorCode.INVALID_INPUT.value
-        assert watchlist.keys(MediaType.MOVIE) == {SHOW_ID: WatchlistKind.SAVED}
-
     def test_follow_from_without_episode_is_422(self, app_client, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title="bb"))
         resp = app_client.put(FOLLOW_URL, json={"start": {"mode": "from", "season": 2}})
         assert resp.status_code == 422
 
-    def test_unfollow_keeps_the_saved_row(self, app_client, watchlist: WatchlistStore):
+    def test_unfollow_takes_it_off_the_list(self, app_client, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title="bb"))
         watchlist.follow(SHOW_ID, _follow())
         assert app_client.delete(FOLLOW_URL).status_code == 204
-        assert watchlist.keys(MediaType.SHOW) == {SHOW_ID: WatchlistKind.SAVED}
+        assert watchlist.keys(MediaType.SHOW) == {}
 
     def test_unfollow_absent_is_204(self, app_client):
         assert app_client.delete(FOLLOW_URL).status_code == 204
@@ -316,9 +309,9 @@ class TestFollowRoutes:
         assert resp.status_code == 404
         assert resp.json()["code"] == ErrorCode.WATCHLIST_ITEM_NOT_FOUND.value
 
-    def test_pause_on_a_movie_is_422(self, app_client):
+    def test_pause_needs_the_movie_on_the_list(self, app_client):
         url = f"/api/v1/watchlist/movie/{SHOW_ID}/follow/pause"
-        assert app_client.post(url).status_code == 422
+        assert app_client.post(url).status_code == 404
 
     def test_follow_routes_require_api_key(self, unauthed_client):
         assert unauthed_client.put(FOLLOW_URL, json=FOLLOW_BODY).status_code == 403

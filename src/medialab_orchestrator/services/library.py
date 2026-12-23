@@ -135,7 +135,7 @@ def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
     return [LibraryFile(path=title.path)]
 
 
-def _is_gone(host_path: str, media_type: MediaType) -> bool:
+def is_gone(host_path: str, media_type: MediaType) -> bool:
     """Known to be missing: it belongs in the media folder, which is there, and
     is not. An empty media folder more likely means the drive is away."""
     root = media_root(media_type)
@@ -190,8 +190,10 @@ class LibraryService:
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
 
-    async def plan(self, selection: LibrarySelection) -> LibraryDeletionPlan:
-        return (await self._build(selection)).view
+    async def plan(
+        self, selection: LibrarySelection, *, spare_others: bool = False
+    ) -> LibraryDeletionPlan:
+        return (await self._build(selection, spare_others)).view
 
     async def files(self, item_id: str) -> LibraryFilesResponse:
         """What is left of a title, without waiting for Jellyfin to notice a deletion."""
@@ -201,7 +203,7 @@ class LibraryService:
     @staticmethod
     def _still_there(found: LibraryFilesResponse) -> LibraryFilesResponse:
         media_type = found.title.media_type
-        files = [f for f in found.files if not _is_gone(f.path, media_type)]
+        files = [f for f in found.files if not is_gone(f.path, media_type)]
         update: dict[str, object] = {
             "size_bytes": sum({f.path: f.size_bytes for f in files}.values())
         }
@@ -219,14 +221,16 @@ class LibraryService:
             titles=[
                 t
                 for t in found.titles
-                if not all(_is_gone(path, t.media_type) for path in _title_paths(t))
+                if not all(is_gone(path, t.media_type) for path in _title_paths(t))
             ]
         )
 
-    async def _build(self, selection: LibrarySelection) -> _Plan:
+    async def _build(self, selection: LibrarySelection, spare_others: bool = False) -> _Plan:
         found = await self._jellyfin.library_title_files(selection.item_id)
         titles = (await self._jellyfin.library_titles()).titles
-        return await asyncio.to_thread(self._resolve, selection, found.title, found.files, titles)
+        return await asyncio.to_thread(
+            self._resolve, selection, found.title, found.files, titles, spare_others
+        )
 
     def _resolve(
         self,
@@ -234,6 +238,7 @@ class LibraryService:
         title: LibraryTitle,
         files: list[LibraryFile],
         titles: list[LibraryTitle],
+        spare_others: bool,
     ) -> _Plan:
         root = media_root(title.media_type)
         view = LibraryDeletionPlan(
@@ -258,7 +263,7 @@ class LibraryService:
         if not chosen:
             return refuse(NOTHING_SELECTED)
         # Jellyfin may still list what an earlier delete took.
-        files = [f for f in files if f in chosen or not _is_gone(f.path, title.media_type)]
+        files = [f for f in files if f in chosen or not is_gone(f.path, title.media_type)]
         located = [(f, local_path(f.path, title.media_type)) for f in chosen]
         present = [(f, path) for f, path in located if path is not None]
         if not present:
@@ -293,6 +298,7 @@ class LibraryService:
             only_known_videos=selection.season is not None
             or selection.path is not None
             or unplaced,
+            spare_others=spare_others,
         )
         target_keys = [path_key(target.relative_to(root).parts) for target in targets]
         if any(covers(target, other) for target in target_keys for other in kept):
@@ -341,12 +347,16 @@ class LibraryService:
         left = [p for p in _placed_paths(job) if p.exists() and not within_any(p, targets)]
         return None if left else job.torrent_hash
 
-    async def delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
+    async def delete(
+        self, request: LibraryDeleteRequest, *, spare_others: bool = False
+    ) -> LibraryDeleteResult:
         async with self._store.files_lock:
-            return await self._delete(request)
+            return await self._delete(request, spare_others)
 
-    async def _delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
-        plan = await self._build(request)
+    async def _delete(
+        self, request: LibraryDeleteRequest, spare_others: bool
+    ) -> LibraryDeleteResult:
+        plan = await self._build(request, spare_others)
         refusal = plan.view.refused
         if refusal is None and plan.view.fingerprint != request.fingerprint:
             refusal = PLAN_CHANGED
@@ -370,7 +380,7 @@ class LibraryService:
                 await asyncio.to_thread(self._update_jobs, plan)
             await self._tell_jellyfin(plan.title)
         if followed is not None and request.stop_following:
-            self._watchlist.unfollow(followed)
+            self._watchlist.remove(MediaType.SHOW, followed)
             # Following it again later starts over.
             for season, episode in plan.episodes:
                 self._watchlist.clear_submission(followed, season, episode)

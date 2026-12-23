@@ -60,18 +60,22 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `POST` | `/library/tidy` | Rename the titles with the given `fingerprints`, in the background. `409` when the library changed since the preview, a run is going, or the last one stopped halfway a title. |
 | `GET` | `/library/tidy/run` | The last run: each title's state, and why it stopped if it did. |
 | `POST` | `/library/tidy/run/continue`, `/library/tidy/run/undo` | Go on with a run that stopped, or give its titles their old names back. |
-| `GET` | `/watchlist[?media_type=&kind=]` | The shared watchlist, newest first, with `in_library`. `kind` is `saved` or `following`; a following item carries `follow` (start, resolution, paused, followed_at, last_checked_at, last_submitted). |
+| `GET` | `/watchlist[?media_type=&kind=]` | The shared watchlist, newest first, with `in_library`. `kind` is `following`, or `saved` for a title that was added and not started yet; a following movie carries `movie` (`MovieFollowState`: quality, resolution, paused, dates and `stage`); a following item carries `follow` (start, resolution, paused, followed_at, last_checked_at, last_submitted). |
 | `PUT` | `/watchlist/{movie\|show}/{tmdb_id}` | Body `{title, year, poster_path, overview}`. Idempotent upsert, `200` with the item; a repeat keeps the original `added_at` and any follow. |
-| `DELETE` | `/watchlist/{movie\|show}/{tmdb_id}` | Removes the row, saved or followed. Idempotent, `204` even when absent. A job reaching `DONE` also removes its title when it is only saved, never a follow. |
+| `DELETE` | `/watchlist/{movie\|show}/{tmdb_id}` | Removes the title: it is no longer downloaded automatically. Idempotent, `204` even when absent. A movie also leaves the list once it is in the library; a show stays. |
 | `PUT` | `/watchlist/show/{tmdb_id}/follow` | Body `FollowRequest` (`start.mode` `new_only`, `from` with `season` and `episode`, or `beginning`; `resolution`, default `1080p`). The show must already be saved (`404` `WATCHLIST_ITEM_NOT_FOUND`); the UI saves, then follows. Sets `kind = following`, stamps `followed_at`, unpauses; idempotent. `422` for a movie. |
-| `DELETE` | `/watchlist/show/{tmdb_id}/follow` | Unfollow: back to `saved`, follow state cleared, row kept. `204` even when absent. |
-| `POST` | `/watchlist/show/{tmdb_id}/follow/pause`, `/resume` | Flip `paused`; `200` with the item, `404` unless the show is followed. |
-| `POST` | `/watchlist/show/{tmdb_id}/follow/check` | Check now: runs one follow check for this show (paused or not) and returns `{"submitted": ["S02E05", ...]}`. `404` unless followed; `503` `TMDB_UNAVAILABLE` when the show view cannot be fetched. |
+| `DELETE` | `/watchlist/{movie\|show}/{tmdb_id}/follow` | The same as deleting the title. |
+| `POST` | `/watchlist/{movie\|show}/{tmdb_id}/follow/pause`, `/resume` | Flip `paused`; `200` with the item, `404` unless the title is on the list. |
+| `POST` | `/watchlist/{movie\|show}/{tmdb_id}/follow/check` | Check now: runs one check for this title (paused or not) and returns `{"submitted": ["S02E05", ...]}`. `404` unless followed; `503` `TMDB_UNAVAILABLE` when the show view cannot be fetched. |
+| `PUT` | `/watchlist/movie/{tmdb_id}/follow` | Body `MovieFollowRequest` (`quality` `home` or `cam_first`, `resolution`, defaults `home` and `1080p`). Starts it, or changes its options. `404` unless the movie is on the list. |
+| `POST` | `/watchlist/movie/resume-all` | Start every paused movie; the movies. |
+| `POST` | `/watchlist/movie/{tmdb_id}/retry` | Search again for a movie whose download failed or was deleted. |
 | `GET` | `/shows/{tmdb_id}/episode-groups` | The show's TMDB episode groups of type TV and `auto_group_id` (`EpisodeGroupsResponse`), proxied to torrent-downloader for the follow form's numbering choice. No job created. |
 | `GET` | `/watchlist/show/{tmdb_id}/episodes` | `GET /shows/{tmdb_id}` plus, per episode, `submitted` (`submitted`, `ignored` or `null`) and `wanted` (the next tick will fetch it), and `seasons_follow`: one `SeasonFollowState` (`season`, `mode`, `attempts`, `last_tried_at`, `job_id`) per season that has one. `404` unless followed. |
 | `POST` | `/watchlist/show/{tmdb_id}/seasons/{season}/decision` | Body `{mode}`: `pack_retry_timeout`, `pack_retry_seeders`, `pack` or `episodes`. Only for a season whose `mode` is `pack_not_found` (`409` otherwise); returns the updated state. The next tick, or Check now, runs the choice. |
 | `DELETE` | `/watchlist/show/{tmdb_id}/episodes/{season}/{episode}/submission` | Retry: forgets the submission so the next tick may fetch the episode again. `204` even when absent. |
-| `POST` | `/download` | Body `{source_url, media_type, tmdb_id}`, optional `release_name`, `season`, `episode` (the searched scope; both absent means the whole title). Creates a `pipeline_job`, forwards to torrent-downloader, stamps the returned `torrent_hash`. Returns the job (`202`). `503` `SOURCE_UNREACHABLE` (relayed) when the torrent's details page could not be fetched; retryable. |
+| `POST` | `/download` | Body `{source_url, media_type, tmdb_id}`, optional `release_name`, `season`, `episode` (the searched scope; both absent means the whole title). Creates a `pipeline_job`, forwards to torrent-downloader, stamps the returned `torrent_hash`. Returns the job (`202`). `503` `SOURCE_UNREACHABLE` (relayed) when the torrent's details page could not be fetched; retryable. `existing` says what to do about a copy of the movie in the library: `ask` (`409 COPY_IN_LIBRARY`), `keep` or `replace`; without it the copy is kept. A cinema recording is always replaced. The old copy goes only once the new one is in the library. `409 ALREADY_DOWNLOADED` when another job has the same release. |
+| `POST` | `/download/best` | Body `BestDownloadRequest`. Downloads the best release at the resolution chosen for the title, else `preferred_resolution`. When there is none nothing starts, and `offer` names the best lower one. `409 COPY_IN_LIBRARY` as above; `422` for a show without a season. |
 | `GET` | `/transfers` | Live downloader transfers merged with job rows. |
 | `GET` | `/jobs[?status=]`, `GET /jobs/{id}` | Pipeline lifecycle view. Jobs in `DOWNLOAD_SUBMITTED` or `DOWNLOADING` carry live `progress` (`progress`, `download_speed`, `eta_seconds`, `state`) from one transfers read, or `null` when the read fails; an actively fetching submitted job is moved to `DOWNLOADING` on read. Each job carries `redo_of` (the job it replaces), `redone_by` (the newest job replacing it, computed on read), `dismissed_at`, and `attention_cause` (`TORRENT_GONE`, `DOWNLOAD_ERROR`, `RENAME`, `SCAN`, `OTHER`; `null` unless `FAILED` or `NEEDS_ATTENTION`), derived from `last_error` so a client can offer the action that resolves it. |
 | `POST` | `/jobs/{id}/redo` | Body as `POST /download` (the newly picked torrent; `media_type` and `tmdb_id` must match the job's, else `422`). For a `DONE` job, or a `NEEDS_ATTENTION` job that placed nothing (`409` `JOB_NOT_DONE` otherwise), whose deletion plan is not refused (`409`). Creates the replacement job with `redo_of` and the old job's `season`/`episode`, deletes the old job (`DELETED`), then submits the download. Returns the new job (`202`). `502` `REDO_DELETION_FAILED` when the deletion fails: the old job is untouched and the replacement row is reused on the next call. |
@@ -104,10 +108,13 @@ tick of the loop it tunes.
 | `health_poll_interval_seconds` | 0 to 3600 | 300 | Seconds between health-poll ticks; 0 pauses it. |
 | `auto_resume_max` | 0 to 10 | 3 | Resumes of a stalled download before `NEEDS_ATTENTION`. |
 | `auto_retry_max` | 0 to 10 | 2 | Retries of a `FAILED` job before `NEEDS_ATTENTION`. |
+| `preferred_resolution` | 4K, 1080p, 720p | 1080p | Resolution of the one-tap download. |
 | `follow_poll_interval_seconds` | 0 to 604800 | 21600 | Seconds between follow-poll ticks; 0 pauses it. |
 | `follow_max_submissions_per_tick` | 1 to 20 | 3 | Episodes one followed show may submit per tick. |
 | `follow_delay_hours` | 0 to 168 | 12 | Hours after an episode's air date (start of that day, UTC) before a follow fetches it. |
 | `follow_minimum_seeders` | 0 to 1000 | 50 | Seeder floor passed to the downloader's automatic pick. |
+| `movie_check_interval_hours` | 1 to 168 | 12 | Hours between two searches for the same movie. |
+| `movie_home_fallback_days` | 0 to 365 | 180 | Days after its cinema release a movie without a home date on TMDB counts as out at home. |
 | `follow_pack_minimum_seeders` | 0 to 1000 | 20 | Seeder floor for a season pack pick. |
 | `follow_pack_timeout_seconds` | 5 to 120 | 30 | Search timeout for a season pack pick. |
 | `follow_pack_retry_timeout_seconds` | 5 to 120 | 90 | Timeout when the user retries a missing pack with a longer search. |
@@ -135,6 +142,20 @@ on; a downloader error stops that show until the next tick. When
 `DISCORD_NOTIFY_WEBHOOK_URL` is set, a missing pack posts
 `Following <title>: no season pack found for S02; choose how to continue on the Watchlist`.
 Unset means no notice; see the workspace [secrets map](../docs/secrets.md).
+
+### Movies
+
+The same tick, and a second loop that wakes when a movie is started, checks the
+unpaused movies (`services/movies.py`), each at most once per
+`movie_check_interval_hours`. A movie waits until it is out at home; one set to
+"cam until then" takes a recording while it is in cinemas. A movie in the
+library leaves the list; when the library cannot be read, nothing is searched.
+A download that was refused, failed for good or was deleted is not repeated
+until Retry. Design: `docs/specs/auto-download.md`.
+
+What a download replaces is written on its job (`replaces`) and deleted, with
+the plan of the Library page, once the new files are in the library
+(`services/copies.py`). What cannot go then is tried again on the next tick.
 
 ## Media-ready messages
 

@@ -1,7 +1,7 @@
-"""Watchlist router: one shared list of saved titles and followed shows. PUT and
-DELETE are idempotent; a finished download removes a saved title but never a
-follow (see the pipeline worker). A follow needs the saved row first: the UI
-saves, then follows, two calls."""
+"""Watchlist router: one shared list of the shows and movies that download
+automatically. PUT and DELETE are idempotent; a movie leaves the list once it is
+in the library (see ``services/movies.py``). A follow needs the row first: the UI
+adds, then follows, two calls."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -11,6 +11,7 @@ from fastapi import status as fastapi_status
 from medialab_contracts import (
     FollowRequest,
     MediaType,
+    MovieFollowRequest,
     SeasonDecisionRequest,
     SeasonFollowMode,
     SeasonFollowState,
@@ -28,6 +29,7 @@ from medialab_orchestrator.schemas.errors import ErrorResponse
 from medialab_orchestrator.schemas.watchlist import FollowCheckResponse, FollowedShowResponse
 from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
+from medialab_orchestrator.services.movies import retry, with_stage
 from medialab_orchestrator.services.shows import browse_show
 from medialab_orchestrator.store import WatchlistItemNotFoundError
 
@@ -84,7 +86,9 @@ async def list_watchlist(
     kind: WatchlistKind | None = None,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistResponse:
-    items = ctx.watchlist.list(media_type, kind)
+    items = [
+        with_stage(item, ctx.watchlist, ctx.store) for item in ctx.watchlist.list(media_type, kind)
+    ]
     return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
 
 
@@ -92,7 +96,7 @@ async def list_watchlist(
     "/{media_type}/{tmdb_id}",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Save a title. Idempotent; a repeat keeps the original added_at and any follow.",
+    summary="Add a title. Idempotent; a repeat keeps the original added_at and any follow.",
     responses=_WATCHLIST_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -109,7 +113,7 @@ async def add_to_watchlist(
 @router.delete(
     "/{media_type}/{tmdb_id}",
     status_code=fastapi_status.HTTP_204_NO_CONTENT,
-    summary="Remove a title, saved or followed. Idempotent; 204 even when absent.",
+    summary="Remove a title. Idempotent; 204 even when absent.",
     responses=_WATCHLIST_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -124,10 +128,31 @@ async def remove_from_watchlist(
 
 
 @router.put(
+    "/movie/{tmdb_id}/follow",
+    response_model=WatchlistItem,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="Download a listed movie automatically, or change its options without resuming it.",
+    responses=_FOLLOW_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def follow_movie(
+    request: Request,
+    tmdb_id: int,
+    payload: MovieFollowRequest,
+    ctx: AppContext = Depends(get_context),
+) -> WatchlistItem:
+    try:
+        item = ctx.watchlist.follow_movie(tmdb_id, payload)
+    except WatchlistItemNotFoundError as exc:
+        raise _not_found(exc) from exc
+    return _searched_soon(ctx, item)
+
+
+@router.put(
     "/{media_type}/{tmdb_id}/follow",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Follow a saved show from a start point. Idempotent; the show must be saved first.",
+    summary="Follow a listed show from a start point. Idempotent.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -148,26 +173,60 @@ async def follow_show(
 @router.delete(
     "/{media_type}/{tmdb_id}/follow",
     status_code=fastapi_status.HTTP_204_NO_CONTENT,
-    summary="Unfollow: the show stays saved. Idempotent; 204 even when absent.",
-    responses=_FOLLOW_ERROR_RESPONSES,
+    summary="Stop: takes the title off the list, as deleting it does. Idempotent.",
+    responses=_WATCHLIST_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
-async def unfollow_show(
+async def unfollow(
     request: Request,
     media_type: MediaType,
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> Response:
-    _require_show(media_type)
-    ctx.watchlist.unfollow(tmdb_id)
+    ctx.watchlist.remove(media_type, tmdb_id)
     return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/movie/resume-all",
+    response_model=WatchlistResponse,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="Start every paused movie.",
+    responses=_WATCHLIST_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def resume_all_movies(
+    request: Request, ctx: AppContext = Depends(get_context)
+) -> WatchlistResponse:
+    ctx.watchlist.resume_movies()
+    ctx.follow_poller.movies.wake()
+    items = ctx.watchlist.list(MediaType.MOVIE)
+    return WatchlistResponse(items=[with_stage(i, ctx.watchlist, ctx.store) for i in items])
+
+
+@router.post(
+    "/movie/{tmdb_id}/retry",
+    response_model=WatchlistItem,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="Search again for a movie whose download failed or was deleted.",
+    responses=_FOLLOW_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def retry_movie(
+    request: Request, tmdb_id: int, ctx: AppContext = Depends(get_context)
+) -> WatchlistItem:
+    try:
+        item = retry(ctx.watchlist, ctx.store, tmdb_id)
+    except WatchlistItemNotFoundError as exc:
+        raise _not_found(exc) from exc
+    return _searched_soon(ctx, item)
 
 
 @router.post(
     "/{media_type}/{tmdb_id}/follow/pause",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Pause a follow: the poll skips it until resumed.",
+    summary="Pause: the poll skips the title until resumed.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -177,14 +236,14 @@ async def pause_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    return _set_paused(ctx, media_type, tmdb_id, paused=True)
+    return with_stage(_set_paused(ctx, media_type, tmdb_id, paused=True), ctx.watchlist, ctx.store)
 
 
 @router.post(
     "/{media_type}/{tmdb_id}/follow/resume",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Resume a paused follow.",
+    summary="Resume a paused title.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -194,15 +253,20 @@ async def resume_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    return _set_paused(ctx, media_type, tmdb_id, paused=False)
+    item = _set_paused(ctx, media_type, tmdb_id, paused=False)
+    return _searched_soon(ctx, item) if media_type is MediaType.MOVIE else item
+
+
+def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
+    ctx.follow_poller.movies.wake()
+    return with_stage(item, ctx.watchlist, ctx.store)
 
 
 def _set_paused(
     ctx: AppContext, media_type: MediaType, tmdb_id: int, *, paused: bool
 ) -> WatchlistItem:
-    _require_show(media_type)
     try:
-        return ctx.watchlist.set_paused(tmdb_id, paused)
+        return ctx.watchlist.set_paused(media_type, tmdb_id, paused)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
 
@@ -310,7 +374,7 @@ async def clear_episode_submission(
     "/{media_type}/{tmdb_id}/follow/check",
     response_model=FollowCheckResponse,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Check now: run one follow tick for this show and return what it submitted.",
+    summary="Check now: search for this title and return what it submitted.",
     responses=_FOLLOWED_SHOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -320,5 +384,10 @@ async def check_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> FollowCheckResponse:
+    if media_type is MediaType.MOVIE:
+        listed = ctx.watchlist.get(MediaType.MOVIE, tmdb_id)
+        if listed is None or listed.movie is None:
+            raise _not_found(WatchlistItemNotFoundError(f"Movie {tmdb_id} is not on the list."))
+        return FollowCheckResponse(submitted=await ctx.follow_poller.movies.check(tmdb_id))
     item = _require_followed(ctx, media_type, tmdb_id)
     return FollowCheckResponse(submitted=await ctx.follow_poller.check_show(item))

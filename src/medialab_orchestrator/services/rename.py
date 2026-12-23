@@ -62,20 +62,22 @@ CAM_LABEL = "CAM"
 _UHD_LABELS = {"4K": "2160p", "8K": "4320p"}
 """Jellyfin sorts versions by labels that end in ``p`` or ``i`` only."""
 _YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\b")
+_ENDS_IN_YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\W*$")
 _CAM = re.compile(
     r"(?i)\b(?:(?:hd|hq)[ ._-]?cam(?:[ ._-]?rip)?|cam[ ._-]?rip|hd[ ._-]?t[sc](?:[ ._-]?rip)?"
-    r"|telesync|telecine|dvd[ ._-]?scr|screener|pre[ ._-]?dvd(?:[ ._-]?rip)?"
+    r"|telesync|(?:dvd|web)[ ._-]?scr(?:eener)?|pre[ ._-]?dvd(?:[ ._-]?rip)?"
     r"|pdvd(?:[ ._-]?rip)?)\b"
 )
-_CAM_WORD = re.compile(r"(?i)\bcam\b")
-"""Also a word in titles, so it counts only after a year."""
+_CAM_WORD = re.compile(r"(?i)\b(?:cam|screener|telecine)\b")
+"""Also words in titles, so they count only after a year."""
 _CAM_SHORT = re.compile(r"(?i)\b(?:ts(?:[ ._-]?rip)?|tc|scr)\b")
 """Short enough to be a release group or a tag as well."""
 _HOME_SOURCE = re.compile(
     r"(?i)\b(?:blu[ ._-]?ray|(?:bd|br|dvd|web)[ ._-]?rip|web[ ._-]?dl|(?:bd)?remux|hdtv|uhd|dvd[59]"
     r"|amzn|nf|dsnp|hmax|atvp|hulu)\b"
 )
-_WEB = re.compile(r"(?i)\bweb\b")
+_NOT_SHORT = re.compile(r"(?i)\b(?:web|hdr(?:10)?|hd[ ._-]?rip|theatrical)\b")
+"""Beside these the short tags mean something else."""
 _RELEASE_GROUP = re.compile(r"-\s*\w+(?:\s*\[[^\]]*\])?\s*$")
 _UNFINISHED_PREFIX = ".medialab-"
 _UNFINISHED_TEMPLATE = _UNFINISHED_PREFIX + "{tag}-{index}.part"
@@ -165,27 +167,35 @@ def title_dir(title: str, year: int, tmdb_id: int = 0) -> str:
     return name
 
 
-def _is_cam(names: Sequence[str]) -> bool:
+def _is_cam(names: Sequence[str], *, certain: bool = False) -> bool:
     """Whether a release says it was copied before the home release. Unsure means
     no, since cams get replaced: one name with a home source settles it, the
-    title before the year does not count, nor does a release group."""
+    title before the year does not count, nor does a release group. ``certain``
+    leaves out the tags that can mean something else, such as TC."""
     if any(_HOME_SOURCE.search(name) for name in names):
         return False
     after_year = [name[years[-1].end() :] for name in names if (years := [*_YEAR.finditer(name)])]
     said = after_year or names
     if any(_CAM.search(text) for text in said) or any(map(_CAM_WORD.search, after_year)):
         return True
-    return not any(_WEB.search(name) for name in names) and any(
-        _CAM_SHORT.search(_RELEASE_GROUP.sub("", text)) for text in said
+    return (
+        not certain
+        and not any(_NOT_SHORT.search(name) for name in names)
+        and any(_CAM_SHORT.search(_RELEASE_GROUP.sub("", text)) for text in said)
     )
 
 
 def _without_extension(name: str) -> str:
-    """``.ts`` is a video extension; ``.TS`` is how a telesync is named."""
+    """``.ts`` is a video extension, but straight after the year it can only be
+    how a telesync is named."""
     stem, dot, extension = name.rpartition(".")
-    if extension == extension.upper() and extension.lower() == "ts":
+    if extension == "TS" and _ENDS_IN_YEAR.search(stem):
         return name
     return stem if dot and f".{extension.lower()}" in ANY_VIDEO_EXTENSIONS else name
+
+
+def is_certainly_cam(name: str) -> bool:
+    return _is_cam([_without_extension(name)], certain=True)
 
 
 def quality_label(media_type: MediaType, *files: str) -> str:

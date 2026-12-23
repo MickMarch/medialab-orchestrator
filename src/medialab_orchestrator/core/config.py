@@ -4,7 +4,7 @@ Every field is optional at import time (CI has no .env and no secrets) but the
 service does not function without real downstream URLs/keys at runtime.
 """
 
-from medialab_contracts import NoticeDetail
+from medialab_contracts import DEFAULT_FOLLOW_RESOLUTION, NoticeDetail
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -42,11 +42,18 @@ class AppConfig(BaseSettings):
     # qBittorrent; the health poll flags it NEEDS_ATTENTION.
     unsubmitted_grace_seconds: float = Field(default=600.0)
 
-    # Follow poll (auto-download for followed shows). 0 pauses the poll.
+    # Resolution of a one-tap download, unless the title's own options say another.
+    preferred_resolution: str = Field(default=DEFAULT_FOLLOW_RESOLUTION)
+
+    # Follow poll (auto-download of shows and movies). 0 pauses the poll.
     follow_poll_interval_seconds: int = Field(default=21600)
     follow_max_submissions_per_tick: int = Field(default=3)
     follow_delay_hours: int = Field(default=12)
     follow_minimum_seeders: int = Field(default=50)
+    movie_check_interval_hours: int = Field(default=12)
+    # A movie without a home release date on TMDB counts as out at home this
+    # long after its cinema release.
+    movie_home_fallback_days: int = Field(default=180)
     # Season packs for the complete seasons of a follow, and the two retry profiles.
     follow_pack_minimum_seeders: int = Field(default=20)
     follow_pack_timeout_seconds: int = Field(default=30)

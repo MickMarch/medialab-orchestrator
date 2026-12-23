@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from medialab_contracts import (
+    PICK_RESOLUTIONS,
     NoticeDetail,
     SettingSource,
     SettingSpec,
@@ -26,6 +27,8 @@ from medialab_orchestrator.core.logger import app_logger
 SERVICE_NAME = "medialab-orchestrator"
 _APPLIES_NEXT_TICK = "next health-poll tick"
 _APPLIES_NEXT_FOLLOW_TICK = "next follow tick"
+_APPLIES_NEXT_DOWNLOAD = "next download"
+_ONE_YEAR_DAYS = 365
 
 _APPLIES_NEXT_NOTICE = "next message"
 
@@ -66,6 +69,13 @@ SETTINGS: tuple[SettingSpec, ...] = (
         applies=_APPLIES_NEXT_TICK,
     ),
     SettingSpec(
+        key="preferred_resolution",
+        type=SettingType.CHOICE,
+        choices=list(PICK_RESOLUTIONS),
+        description="Resolution the Download button looks for first.",
+        applies=_APPLIES_NEXT_DOWNLOAD,
+    ),
+    SettingSpec(
         key="follow_poll_interval_seconds",
         type=SettingType.INT,
         min=0,
@@ -95,6 +105,24 @@ SETTINGS: tuple[SettingSpec, ...] = (
         min=0,
         max=_MAX_SEEDERS,
         description="Seeder floor for automatic picks, separate from manual search.",
+        applies=_APPLIES_NEXT_FOLLOW_TICK,
+    ),
+    SettingSpec(
+        key="movie_check_interval_hours",
+        type=SettingType.INT,
+        min=1,
+        max=_ONE_WEEK_HOURS,
+        description="Hours between two searches for the same movie.",
+        applies=_APPLIES_NEXT_FOLLOW_TICK,
+    ),
+    SettingSpec(
+        key="movie_home_fallback_days",
+        type=SettingType.INT,
+        min=0,
+        max=_ONE_YEAR_DAYS,
+        description=(
+            "Days after its cinema release a movie counts as out at home when TMDB does not say."
+        ),
         applies=_APPLIES_NEXT_FOLLOW_TICK,
     ),
     SettingSpec(

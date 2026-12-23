@@ -47,6 +47,30 @@ class JobStatus(str, Enum):
     DISMISSED = "DISMISSED"
 
 
+class ReplacedFile(BaseModel):
+    """A file that goes once a download is in the library, as it was when that
+    was decided: another file may take its name before then."""
+
+    path: str
+    size_bytes: int
+    modified_ns: int
+
+    @classmethod
+    def of(cls, path: Path) -> ReplacedFile:
+        stat = path.stat()
+        return cls(path=str(path), size_bytes=stat.st_size, modified_ns=stat.st_mtime_ns)
+
+    def is_same_as(self, path: Path) -> bool:
+        """Whatever its name is now: a rename keeps both."""
+        if not path.is_file():
+            return False
+        other = ReplacedFile.of(path)
+        return (other.size_bytes, other.modified_ns) == (self.size_bytes, self.modified_ns)
+
+    def is_still_there(self) -> bool:
+        return self.is_same_as(Path(self.path))
+
+
 class PipelineJob(BaseModel):
     """A single job row. Mirrors the ``pipeline_job`` table columns.
 
@@ -83,6 +107,12 @@ class PipelineJob(BaseModel):
     downloaded again under a new job."""
     redo_of: str | None = None
     """The id of the job this one replaces, set by ``POST /jobs/{id}/redo``."""
+    replaces: list[ReplacedFile] = []
+    """Library files that go once this download is in the library. Emptied as
+    they do."""
+    recording: list[ReplacedFile] = []
+    """The videos of a finished cinema recording as they were placed, so that a
+    file the user puts in their place is not taken for the recording."""
     dismissed_at: str | None = None
     """When a human dismissed the job; set with ``DISMISSED``."""
     created_at: str
@@ -122,6 +152,8 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     deleted_at     TEXT,
     deleted_hash   TEXT,
     redo_of        TEXT,
+    replaces       TEXT,
+    recording      TEXT,
     dismissed_at   TEXT,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
@@ -149,6 +181,8 @@ _UPDATABLE_COLUMNS = frozenset(
         "rename_plan",
         "deleted_at",
         "dismissed_at",
+        "replaces",
+        "recording",
     }
 )
 
@@ -163,6 +197,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "season": "INTEGER",
     "episode": "INTEGER",
     "redo_of": "TEXT",
+    "replaces": "TEXT",
+    "recording": "TEXT",
     "deleted_hash": "TEXT",
     "dismissed_at": "TEXT",
 }
@@ -201,6 +237,10 @@ class HashInUseError(Exception):
         super().__init__(f"Torrent {torrent_hash} already belongs to job {job_id}")
         self.torrent_hash = torrent_hash
         self.job_id = job_id
+
+
+def _dump_files(files: Iterable[ReplacedFile]) -> str:
+    return json.dumps([file.model_dump() for file in files])
 
 
 def _new_id() -> str:
@@ -298,6 +338,7 @@ class JobStore:
         season: int | None = None,
         episode: int | None = None,
         redo_of: str | None = None,
+        replaces: Iterable[ReplacedFile] = (),
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -305,7 +346,8 @@ class JobStore:
         omitted for a ``.torrent``-URL download whose hash is not yet known and
         stamped later via ``stamp_hash``. ``season`` and ``episode`` record the
         search scope; both None means the whole title. ``redo_of`` links a
-        replacement to the job it redoes.
+        replacement to the job it redoes. ``replaces`` are the library files that
+        go once this one is done.
         """
         now = _now()
         job_id = _new_id()
@@ -314,8 +356,8 @@ class JobStore:
                 """
                 INSERT INTO pipeline_job
                     (id, torrent_hash, release_name, media_type, tmdb_id, season, episode,
-                     redo_of, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     redo_of, replaces, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -326,6 +368,7 @@ class JobStore:
                     season,
                     episode,
                     redo_of,
+                    _dump_files(replaces),
                     status.value,
                     now,
                     now,
@@ -354,6 +397,14 @@ class JobStore:
             if cur.rowcount == 0:
                 raise JobNotFoundError(f"No job with id {job_id}")
         return self.get_job_by_id(job_id)
+
+    def release_hash(self, job_id: str) -> None:
+        """Let a newer job have this one's torrent, as a deletion does."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE pipeline_job SET updated_at = ?{_RELEASE_HASH_ASSIGNMENTS} WHERE id = ?",
+                (_now(), job_id),
+            )
 
     def get_job_by_id(self, job_id: str) -> PipelineJob:
         with self._cursor() as cur:
@@ -450,8 +501,11 @@ class JobStore:
             return self.get_job_by_id(job_id)
 
         normalised = {k: _unwrap(v) for k, v in fields.items()}
-        if isinstance(normalised.get("placed_paths"), list):
-            normalised["placed_paths"] = json.dumps(normalised["placed_paths"])
+        if isinstance(placed := normalised.get("placed_paths"), list):
+            normalised["placed_paths"] = json.dumps(placed)
+        for column in ("replaces", "recording"):
+            if isinstance(files := normalised.get(column), list):
+                normalised[column] = _dump_files(files)
         assignments = ", ".join(f"{col} = ?" for col in normalised)
         if normalised.get("status") == JobStatus.DELETED.value:
             # Deletion releases the unique hash so the torrent can come back
@@ -496,6 +550,8 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         deleted_at=row["deleted_at"],
         deleted_hash=row["deleted_hash"],
         redo_of=row["redo_of"],
+        replaces=json.loads(row["replaces"]) if row["replaces"] else [],
+        recording=json.loads(row["recording"]) if row["recording"] else [],
         dismissed_at=row["dismissed_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

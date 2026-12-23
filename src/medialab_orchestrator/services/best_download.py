@@ -1,0 +1,115 @@
+"""One-tap download: the best release at the preferred resolution, at once. A
+lower one is only offered, since nothing is upgraded later and the user is
+there to answer. ``pick_resolution_fallback`` is for picks nobody sees."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from medialab_contracts import (
+    BestDownloadRequest,
+    BestDownloadResult,
+    DownloadOffer,
+    MediaType,
+    MovieAvailability,
+)
+
+from medialab_orchestrator.clients import TorrentDownloaderClient
+from medialab_orchestrator.core.config import config
+from medialab_orchestrator.core.errors import AppException
+from medialab_orchestrator.services.copies import LibraryCopies
+from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.metadata import resolve_title_year
+from medialab_orchestrator.services.movies import is_not_out_yet, movie_query, note_submitted
+from medialab_orchestrator.services.numbering import (
+    fetch_numbering,
+    numbering_group,
+)
+from medialab_orchestrator.store import JobStore, WatchlistStore
+
+
+def preferred_resolution(request: BestDownloadRequest, watchlist: WatchlistStore) -> str:
+    """The one chosen for this title on the list, else the general one."""
+    item = watchlist.get(request.media_type, request.tmdb_id)
+    options = (item.movie or item.follow) if item is not None else None
+    return options.resolution if options is not None else str(config.preferred_resolution)
+
+
+async def _availability(torrent: TorrentDownloaderClient, tmdb_id: int) -> MovieAvailability:
+    """No dates when TMDB cannot tell: the user asked, so that is no reason to refuse."""
+    try:
+        return await torrent.movie_availability(tmdb_id)
+    except AppException:
+        return MovieAvailability()
+
+
+async def download_best(
+    request: BestDownloadRequest,
+    *,
+    store: JobStore,
+    watchlist: WatchlistStore,
+    torrent: TorrentDownloaderClient,
+    copies: LibraryCopies,
+) -> BestDownloadResult:
+    replaces = await copies.to_replace(request.media_type, request.tmdb_id, request.existing)
+    resolution = preferred_resolution(request, watchlist)
+
+    year, season, episode, absolute = request.year, request.season, request.episode, None
+    if request.media_type is MediaType.MOVIE:
+        if is_not_out_yet(await _availability(torrent, request.tmdb_id)):
+            return BestDownloadResult(resolution=resolution, not_out_yet=True)
+        if year is None:
+            # Without it an older film of the same name would do too.
+            _, year = await resolve_title_year(torrent, request.media_type, request.tmdb_id)
+            if not year:
+                return BestDownloadResult(resolution=resolution)
+    elif season is not None and episode is not None:
+        item = watchlist.get(MediaType.SHOW, request.tmdb_id)
+        group = numbering_group(item.follow if item is not None else None)
+        numbering = await fetch_numbering(torrent, request.tmdb_id, group)
+        number = numbering.for_canonical(season, episode) if numbering is not None else None
+        if number is not None and numbering is not None and numbering.is_mapped:
+            absolute = number.absolute
+            season, episode = number.release_season, number.release_episode
+
+    async def pick(*, fallback: bool) -> dict[str, Any] | None:
+        is_movie = request.media_type is MediaType.MOVIE
+        query = movie_query(request.title, year) if is_movie else request.title
+        return await torrent.pick_torrent(
+            query,
+            media_type=request.media_type,
+            season=season,
+            episode=episode,
+            absolute=absolute,
+            resolution=resolution,
+            title=request.title,
+            year=year,
+            fallback=fallback,
+        )
+
+    found = await pick(fallback=False)
+    if found is not None:
+        download = pick_request(
+            found,
+            media_type=request.media_type,
+            tmdb_id=request.tmdb_id,
+            season=request.season,
+            episode=request.episode,
+        )
+        job = create_submitted_job(store, download, replaces=replaces)
+        job = await submit_job(job, download, store=store, torrent=torrent, refuse_known=True)
+        note_submitted(watchlist, job)
+        return BestDownloadResult(
+            resolution=resolution, job_id=job.id, release_name=job.release_name
+        )
+    lower = await pick(fallback=True)
+    offer = None
+    if lower is not None:
+        offer = DownloadOffer(
+            release_name=lower["fileName"],
+            source_url=lower["fileUrl"],
+            resolution=lower["resolution"],
+            size_bytes=lower["fileSize"],
+            seeders=lower["nbSeeders"],
+        )
+    return BestDownloadResult(resolution=resolution, offer=offer)

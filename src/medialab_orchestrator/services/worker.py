@@ -25,6 +25,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import step_error_message
+from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
 from medialab_orchestrator.services.library_folder import existing_folder
 from medialab_orchestrator.services.metadata import (
@@ -32,6 +33,7 @@ from medialab_orchestrator.services.metadata import (
     parse_release_title_year,
     resolve_title_year,
 )
+from medialab_orchestrator.services.movies import note_finished
 from medialab_orchestrator.services.numbering import fetch_numbering, numbering_group
 from medialab_orchestrator.services.rename import (
     EXTRAS_DIR,
@@ -89,6 +91,12 @@ class PipelineWorker:
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
+        self._copies = LibraryCopies(
+            store=store,
+            watchlist=watchlist,
+            torrent_client=torrent_client,
+            jellyfin_client=jellyfin_client,
+        )
         self._active: set[str] = set()
 
     async def process(self, torrent_hash: str) -> PipelineJob:
@@ -383,17 +391,16 @@ class PipelineWorker:
         if job.status is not JobStatus.SCAN:
             return job
         done = self._notices.finish_job(job.id, config.media_notice_detail)
-        self._forget_saved(done)
-        return done
+        done = self._note_finished(done)
+        await self._copies.replace_old(done)
+        return self._store.get_job_by_id(done.id)
 
-    def _forget_saved(self, job: PipelineJob) -> None:
-        """A finished download leaves the watchlist when it was only saved; a
-        followed show stays. Orphan jobs (no TMDB id) touch nothing, and a
-        watchlist error never undoes a completed job."""
-        if not job.tmdb_id:
-            return
+    def _note_finished(self, job: PipelineJob) -> PipelineJob:
+        """A watchlist error never undoes a completed job."""
         try:
-            self._watchlist.remove_saved(job.media_type, job.tmdb_id)
+            # Before the movie leaves the list, which knows its recording.
+            job = self._copies.note_finished(job)
+            note_finished(self._watchlist, job)
         except Exception as exc:
             app_logger.warning(
                 "Job %s done, watchlist cleanup for %s %d failed: %s",
@@ -402,6 +409,7 @@ class PipelineWorker:
                 job.tmdb_id,
                 exc,
             )
+        return job
 
 
 def _utc_now() -> str:

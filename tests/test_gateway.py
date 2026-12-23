@@ -788,7 +788,7 @@ class TestDownloadHashConflicts:
         assert body["id"] != old.id
         assert store.get_job_by_id(old.id).status is JobStatus.DELETED
 
-    def test_hash_held_by_a_live_job_fails_the_new_job_clearly(
+    def test_hash_held_by_a_live_job_refuses_the_new_one(
         self, app_client, store: JobStore, torrent_client: AsyncMock
     ):
         live = store.create_job(
@@ -799,8 +799,9 @@ class TestDownloadHashConflicts:
             "/api/v1/download",
             json={"source_url": MAGNET, "media_type": "movie", "tmdb_id": 99},
         )
-        assert resp.status_code == 202
-        body = resp.json()["job"]
-        assert body["status"] == JobStatus.FAILED.value
-        assert live.id in body["last_error"]
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "ALREADY_DOWNLOADED"
+        refused = next(job for job in store.list_jobs() if job.id != live.id)
+        assert refused.status is JobStatus.NEEDS_ATTENTION
+        assert "Foo" in (refused.last_error or "")
         assert store.get_job_by_hash(HASH).id == live.id

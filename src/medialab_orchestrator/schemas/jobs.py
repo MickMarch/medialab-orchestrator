@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from medialab_contracts import JobProgress, MediaType
+from medialab_contracts import ExistingCopy, JobProgress, MediaType
 from pydantic import BaseModel, Field
 
 from medialab_orchestrator.services.attention import AttentionCause, attention_cause
@@ -26,6 +26,9 @@ class DownloadRequest(BaseModel):
     # a movie, season alone for a season pack, both for a single episode.
     season: int | None = None
     episode: int | None = None
+    existing: ExistingCopy | None = None
+    """What to do about a copy of the movie in the library; a client that does
+    not say keeps it."""
 
 
 class JobView(BaseModel):

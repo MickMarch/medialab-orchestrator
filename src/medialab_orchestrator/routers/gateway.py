@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi import status as fastapi_status
+from medialab_contracts import BestDownloadRequest, BestDownloadResult, MediaType
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import AppContext, get_context
@@ -27,6 +28,7 @@ from medialab_orchestrator.schemas.jobs import (
     JobsResponse,
     JobView,
 )
+from medialab_orchestrator.services.best_download import download_best
 from medialab_orchestrator.services.deletion import (
     UNKNOWN_JOB_REFUSAL,
     DeletionPlan,
@@ -37,6 +39,7 @@ from medialab_orchestrator.services.deletion import (
 )
 from medialab_orchestrator.services.dismiss import dismiss_job
 from medialab_orchestrator.services.download import create_submitted_job, submit_job
+from medialab_orchestrator.services.movies import note_submitted
 from medialab_orchestrator.services.progress import with_progress
 from medialab_orchestrator.services.redo import attach_redone_by, redo_job
 from medialab_orchestrator.services.storage import disk_usage
@@ -68,6 +71,10 @@ _SOURCE_UNREACHABLE_RESPONSE: dict[int | str, dict[str, Any]] = {
     responses={
         **_COMMON_ERRORS,
         **_SOURCE_UNREACHABLE_RESPONSE,
+        409: {
+            "model": ErrorResponse,
+            "description": "With ``existing=ask``: the movie is in the library already.",
+        },
         422: {"model": ErrorResponse, "description": "Invalid body."},
     },
 )
@@ -75,9 +82,43 @@ _SOURCE_UNREACHABLE_RESPONSE: dict[int | str, dict[str, Any]] = {
 async def submit_download(
     request: Request, payload: DownloadRequest, ctx: AppContext = Depends(get_context)
 ) -> DownloadResponse:
-    job = create_submitted_job(ctx.store, payload)
-    job = await submit_job(job, payload, store=ctx.store, torrent=ctx.torrent)
+    copies = ctx.follow_poller.copies
+    replaces = await copies.to_replace(payload.media_type, payload.tmdb_id, payload.existing)
+    job = create_submitted_job(ctx.store, payload, replaces=replaces)
+    job = await submit_job(job, payload, store=ctx.store, torrent=ctx.torrent, refuse_known=True)
+    note_submitted(ctx.watchlist, job)
     return DownloadResponse(job=JobView.from_job(job))
+
+
+@router.post(
+    "/download/best",
+    response_model=BestDownloadResult,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="Download the best release at the preferred resolution, or offer a lower one.",
+    responses={
+        **_COMMON_ERRORS,
+        **_SOURCE_UNREACHABLE_RESPONSE,
+        409: {"model": ErrorResponse, "description": "The movie is in the library already."},
+        422: {"model": ErrorResponse, "description": "Invalid body."},
+    },
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def submit_best_download(
+    request: Request, payload: BestDownloadRequest, ctx: AppContext = Depends(get_context)
+) -> BestDownloadResult:
+    if payload.media_type is MediaType.SHOW and payload.season is None:
+        raise AppException(
+            status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code=ErrorCode.INVALID_INPUT,
+            detail="Pick a season or an episode of the show first.",
+        )
+    return await download_best(
+        payload,
+        store=ctx.store,
+        watchlist=ctx.watchlist,
+        torrent=ctx.torrent,
+        copies=ctx.follow_poller.copies,
+    )
 
 
 @router.get(

@@ -55,8 +55,8 @@ RENAME               from <media>/_incoming/<subdir>/<root name>, never the libr
                      code, logged); still none -> <root>/Title (Year)/extras/ (logged, in
                      placed_paths); a pack where no video parses fails EPISODE_UNPARSEABLE
 SCAN                 medialab-jellyfin POST /library/scan
-DONE                 removes the job's (media_type, tmdb_id) from the watchlist when it is only
-                     saved (a followed show stays); orphans skip it
+DONE                 takes a movie off the watchlist, unless the job was a cinema recording
+                     (a show stays); then deletes the old copies in `replaces`
 FAILED               any step error; last_error stored; POST /jobs/{id}/retry re-enters
                      from the last good state; the health poll retries it AUTO_RETRY_MAX times
 NEEDS_ATTENTION      the poll's budget for a job is spent, the downloader refused the submit, or
@@ -181,12 +181,15 @@ src/medialab_orchestrator/
 │                discover (watchlist kind + best-effort library annotation),
 │                shows (episodes joined with library presence and queued jobs),
 │                follow (wanted_episodes + FollowPoller: pick and auto-submit per follow),
+│                movies (MovieFollower: stages, when to search, what a finished job means for
+│                the list), copies (LibraryCopies: versions of a movie in the library, replace
+│                them once the new one is in), best_download (one-tap download or offer),
 │                numbering (a show's ShowNumbering from the downloader, the follow's
 │                group, release codes),
 │                notify (Discord wording and the webhook; the one httpx use outside clients/),
 │                notices (warnings for failed or overdue messages and a silent bot)
 ├── routers/     system (/health), search (proxies), discover (annotated proxies), people (title and person pages, people search), shows, watchlist
-│                (saved titles, follow / unfollow / pause / resume / check, the episode view
+│                (the list, follow / stop / pause / resume / check for both kinds, the episode view
 │                with submitted + wanted, Retry),
 │                settings (suite settings, local + relayed),
 │                gateway (download/transfers/jobs/storage),
