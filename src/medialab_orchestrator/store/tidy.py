@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS tidy_title (
     run_id INTEGER NOT NULL REFERENCES tidy_run (id) ON DELETE CASCADE,
     state  TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
+    done   INTEGER NOT NULL DEFAULT 0,
     record TEXT NOT NULL
 );
 """
@@ -41,12 +42,18 @@ class TidyRecord(BaseModel):
     folders: list[str]
     moves: list[tuple[str, str]]
     items: list[TidyItem]
+    before: list[str] = []
+    """Everything in ``folders`` when the moves were planned."""
+    after: list[str] = []
+    """Everything in ``target`` once they were made."""
 
 
 class TidyRow(BaseModel):
     id: int
     state: TidyState
     detail: str = ""
+    done: int = 0
+    """How many of the moves are made now."""
     record: TidyRecord
 
 
@@ -94,6 +101,7 @@ class TidyStore:
                 id=row["id"],
                 state=row["state"],
                 detail=row["detail"],
+                done=row["done"],
                 record=TidyRecord.model_validate_json(row["record"]),
             )
             for row in found
@@ -106,11 +114,17 @@ class TidyStore:
                 (state.value, detail, row_id),
             )
 
-    def save_record(self, row_id: int, record: TidyRecord) -> None:
+    def save(self, row: TidyRow) -> None:
+        """What is recorded of the title and how many moves are made, together."""
         with self._jobs.transaction() as cur:
             cur.execute(
-                "UPDATE tidy_title SET record = ? WHERE id = ?", (record.model_dump_json(), row_id)
+                "UPDATE tidy_title SET record = ?, done = ? WHERE id = ?",
+                (row.record.model_dump_json(), row.done, row.id),
             )
+
+    def set_done(self, row_id: int, done: int) -> None:
+        with self._jobs.transaction() as cur:
+            cur.execute("UPDATE tidy_title SET done = ? WHERE id = ?", (done, row_id))
 
     def set_undoing(self, run_id: int) -> None:
         with self._jobs.transaction() as cur:

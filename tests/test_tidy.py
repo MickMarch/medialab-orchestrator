@@ -76,8 +76,10 @@ class Jellyfin:
         return PlayStatesResponse(playing=self.playing, states=self.states.get(item_id, []))
 
     async def restore_play_states(self, item_id, states) -> PlayStatesRestoreResult:
-        self.states[item_id] = newest([*self.states.get(item_id, []), *states])
-        return PlayStatesRestoreResult(restored=len(states))
+        before = self.states.get(item_id, [])
+        self.states[item_id] = newest([*before, *states])
+        restored = 0 if self.states[item_id] == before else len(states)
+        return PlayStatesRestoreResult(restored=restored)
 
     async def scan(self, *, path: str, update_type: str = "Created") -> None:
         self.told.append(path)
@@ -379,15 +381,263 @@ async def test_shutting_down_leaves_a_run_that_can_go_on(media, service, jellyfi
 
 
 def test_moves_through_each_others_names(tmp_path):
-    root = tmp_path / "Movies"
-    a, b, c = (root / "x" / n for n in "abc")
+    a, b, c = (tmp_path / "x" / n for n in "abc")
     _write(a, "1")
     _write(b, "2")
-    tidy_moves.apply_moves([(a, b), (b, c)], root)
+    ordered = tidy_moves.in_order([(a, b), (b, c)])
+    assert ordered == [(b, c), (a, b)]
+    tidy_moves.go(ordered, 0, 2, lambda move, done: None)
     assert (b.read_text(), c.read_text()) == ("1", "2")
-    with pytest.raises(tidy_moves.MoveError):
-        tidy_moves.apply_moves([(b, c), (c, b)], root)
-    assert (b.read_text(), c.read_text()) == ("1", "2")
+    tidy_moves.go(ordered, 2, 0, lambda move, done: None)
+    assert (a.read_text(), b.read_text()) == ("1", "2")
+    assert tidy_moves.in_order([(b, c), (c, b)]) is None
+
+
+@pytest.fixture
+def in_use(monkeypatch):
+    """Files with one of these names cannot be moved."""
+    names: set[str] = set()
+    real = Path.rename
+
+    def rename(self, new):
+        if self.name in names:
+            raise PermissionError(13, "in use")
+        return real(self, new)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    return names
+
+
+VIDEO, WORDS = "Dune.2021.1080p-GRP.mkv", "Dune.2021.1080p-GRP.en.srt"
+
+
+@pytest.mark.parametrize("action", ["resume", "undo"])
+async def test_a_title_stuck_halfway_can_go_on_or_back(media, service, in_use, action):
+    before = _library(media)
+    # Neither the video can move nor the subtitle move back.
+    in_use |= {VIDEO, f"{DUNE} - 1080p.en.srt"}
+    await _all(service)
+    run = service.last_run()
+    assert run.titles[0].state is TidyState.MOVING and "Dune" in run.stopped
+    in_use.clear()
+    await getattr(service, action)()
+    await service._task
+    assert not service.last_run().stopped
+    if action == "undo":
+        assert _files(media) == before
+    else:
+        assert _states(service) == [TidyState.DONE] * 2
+
+
+async def test_after_a_crash_a_file_in_use_puts_back_what_moved_before_it(
+    media, store, torrent_client, jellyfin, service, monkeypatch, in_use
+):
+    before = _library(media)
+
+    class Crash(BaseException):
+        pass
+
+    real = tidy_moves._move
+
+    def move(old, new):
+        if old.name == VIDEO:
+            raise Crash
+        real(old, new)
+
+    monkeypatch.setattr(tidy_moves, "_move", move)
+    with pytest.raises(Crash):
+        await _all(service)
+    monkeypatch.setattr(tidy_moves, "_move", real)
+    in_use.add(VIDEO)
+    again = _service(store, torrent_client, jellyfin)
+    await again.resume()
+    await again._task
+    assert _states(again) == [TidyState.SKIPPED, TidyState.DONE]
+    assert {n: t for n, t in _files(media).items() if "Dune" in n} == {
+        n: t for n, t in before.items() if "Dune" in n
+    }
+
+
+async def test_continuing_does_not_move_or_book_twice(media, service, jellyfin, store):
+    folder = media / "Movies" / "Dune"
+    jobs = {}
+    # The names move up by one, so doing it twice would mix them up.
+    names = {"a": "Dune.2021.1080p.A.mkv", "b": "Dune.2021.1080p.B.mkv"}
+    for name, file in names.items():
+        _write(folder / file, name)
+        job = store.create_job(
+            torrent_hash=name * 40, release_name=name, media_type=MediaType.MOVIE, tmdb_id=1
+        )
+        store.update_job(
+            job.id,
+            status=JobStatus.DONE,
+            dest_path=str(folder),
+            placed_paths=[str(folder / file)],
+        )
+        jobs[name] = job.id
+    jellyfin.blind = True
+    await _all(service)
+    jellyfin.blind = False
+    await service.resume()
+    await service._task
+    assert _states(service) == [TidyState.DONE]
+    for name, job_id in jobs.items():
+        [path] = store.get_job_by_id(job_id).placed_paths
+        assert Path(path).read_text() == name
+    assert (await service.preview()).titles == []
+
+
+@pytest.mark.parametrize("deleted", ["all", "one"])
+async def test_undo_after_something_was_deleted(media, service, deleted):
+    movies = media / "Movies"
+    _write(movies / "Dune.2021.2160p/Dune.2021.2160p.mkv", "big")
+    _write(movies / "Dune.2021.720p/Dune.2021.720p.mkv", "small")
+    _write(movies / "Heat (1995)/Heat (1995).mkv", "heat")
+    await _all(service)
+    (movies / DUNE / f"{DUNE} - 720p.mkv").unlink()
+    if deleted == "all":
+        (movies / DUNE / f"{DUNE} - 2160p.mkv").unlink()
+    await service.undo()
+    await service._task
+    assert _states(service) == [TidyState.UNDONE] * 2 and not service.last_run().stopped
+    expected = {"Heat (1995)/Heat (1995).mkv": "heat"}
+    if deleted == "one":
+        expected["Dune.2021.2160p/Dune.2021.2160p.mkv"] = "big"
+    assert _files(media) == expected
+    assert "720p" in service.last_run().titles[0].detail
+
+
+async def test_a_file_that_came_after_the_preview_is_not_left_behind(media, service):
+    before = _library(media)
+    prints = [t.fingerprint for t in (await service.preview()).titles]
+    await service.start(TidyRunRequest(fingerprints=prints))
+    new = _write(media / "Movies/Dune.2021.1080p-GRP/Dune.2021.1080p-GRP.fr.srt", "new")
+    await service._task
+    assert _states(service) == [TidyState.SKIPPED, TidyState.DONE]
+    assert service.last_run().titles[0].detail == tidy_module.CHANGED_SINCE
+    assert new.exists() and before.keys() - _files(media).keys() == {"Heat (1995)/Heat (1995).mkv"}
+
+
+async def test_what_came_after_the_rename_goes_back_too(media, service):
+    before = _library(media)
+    await _all(service)
+    folder = media / "Movies" / DUNE
+    _write(folder / f"{DUNE} - 1080p.fr.srt", "french")
+    _write(folder / "extras/a.txt", "extra")
+    await service.undo()
+    await service._task
+    assert _files(media) == before | {
+        "Dune.2021.1080p-GRP/Dune.2021.1080p-GRP.fr.srt": "french",
+        "Dune.2021.1080p-GRP/extras/a.txt": "extra",
+    }
+
+
+async def _later(jellyfin, media):
+    new = jellyfin.item_id(media / "Movies" / DUNE)
+    later = HALFWAY.model_copy(
+        update={"position_ticks": 99, "last_played_at": datetime(2026, 12, 21, tzinfo=UTC)}
+    )
+    jellyfin.states[new] = [later]
+    return later
+
+
+@pytest.mark.parametrize("empty_answers", [1, 99])
+async def test_undo_waits_for_jellyfin_to_list_what_was_watched(
+    media, service, jellyfin, empty_answers
+):
+    _library(media)
+    old = jellyfin.item_id(media / "Movies/Dune.2021.1080p-GRP")
+    jellyfin.states[old] = [HALFWAY]
+    await _all(service)
+    later = await _later(jellyfin, media)
+    real, calls = jellyfin.library_files_of_all, []
+
+    async def listing():
+        calls.append(1)
+        if len(calls) <= empty_answers:
+            return LibraryListingResponse(titles=[])
+        return await real()
+
+    jellyfin.library_files_of_all = listing
+    await service.undo()
+    await service._task
+    if empty_answers == 1:
+        assert jellyfin.states[old] == [later]
+        return
+    assert _states(service) == [TidyState.DONE] * 2
+    assert service.last_run().stopped == tidy_module.SOME_NOT_UNDONE
+    jellyfin.library_files_of_all = real
+    await service.resume()
+    await service._task
+    assert _states(service) == [TidyState.UNDONE] * 2 and jellyfin.states[old] == [later]
+
+
+async def test_undo_goes_on_past_a_title_that_cannot(media, service):
+    _library(media)
+    await _all(service)
+    theirs = _write(media / "Movies/Dune.2021.1080p-GRP/Dune.2021.1080p-GRP.mkv", "theirs")
+    await service.undo()
+    await service._task
+    run = service.last_run()
+    assert _states(service) == [TidyState.DONE, TidyState.UNDONE]
+    assert "already there" in run.titles[0].detail and run.stopped
+    assert theirs.read_text() == "theirs"
+    assert (media / "Movies" / DUNE / f"{DUNE} - 1080p.mkv").read_text() == "dune"
+
+
+async def test_a_torrent_added_later_is_seen_before_moving(media, service, torrent_client):
+    _library(media)
+    await _all(service)
+    path = str(media / "Movies" / DUNE).upper()
+    torrent_client.transfers.return_value = {"data": [{"content_path": path}]}
+    await service.undo()
+    await service._task
+    assert _states(service) == [TidyState.DONE, TidyState.UNDONE]
+    assert service.last_run().titles[0].detail == tidy_module.IN_TORRENT
+
+
+async def test_a_busy_jellyfin_is_asked_again(media, service, jellyfin):
+    _library(media)
+    real, calls = jellyfin.library_files_of_all, []
+
+    async def listing():
+        calls.append(1)
+        if len(calls) % 2 == 0:
+            raise AppException(502, ErrorCode.DOWNSTREAM_UNAVAILABLE, "busy")
+        return await real()
+
+    jellyfin.library_files_of_all = listing
+    prints = [t.fingerprint for t in (await service.preview()).titles]
+    calls.append(1)
+    await service.start(TidyRunRequest(fingerprints=prints))
+    await service._task
+    assert _states(service) == [TidyState.DONE] * 2
+
+
+@pytest.mark.parametrize("missing_answers", [1, 99])
+async def test_play_states_are_tried_again_and_then_reported(
+    media, service, jellyfin, missing_answers
+):
+    _library(media)
+    old = jellyfin.item_id(media / "Movies/Dune.2021.1080p-GRP")
+    jellyfin.states[old] = [HALFWAY]
+    real, calls = jellyfin.restore_play_states, []
+
+    async def restore(item_id, states):
+        calls.append(1)
+        if len(calls) <= missing_answers:
+            return PlayStatesRestoreResult(missing=states)
+        return await real(item_id, states)
+
+    jellyfin.restore_play_states = restore
+    await _all(service)
+    run = service.last_run()
+    if missing_answers == 1:
+        assert jellyfin.states[jellyfin.item_id(media / "Movies" / DUNE)] == [HALFWAY]
+        assert not run.stopped
+        return
+    assert run.stopped == tidy_module.SOME_NOT_RESTORED
+    assert run.titles[0].detail and _states(service) == [TidyState.DONE, TidyState.WAITING]
 
 
 def test_routes_and_their_answers(app_client, context, jellyfin_client, torrent_client, media):

@@ -128,6 +128,41 @@ def test_without_a_match_or_year_nothing_is_renamed(media, change, reason):
     assert _reason(_movie(media / "Movies/Dune/Dune.mkv", **change)) == reason
 
 
+def test_a_movie_without_a_folder_leaves_what_only_starts_like_it(media):
+    root = media / "Movies"
+    alien = _movie(root / "Dune.mkv")
+    folder = root / "Dune.Part.Two.2024"
+    _touch(folder / "Dune.Part.Two.2024.mkv", root / "Dune.Drifter.mkv", root / "Dune.Drifter.srt")
+    _touch(root / "Dune.srt", root / "Dune.trickplay/1.jpg")
+    assert set(_moves(alien)) == {"Dune.mkv", "Dune.srt", "Dune.trickplay"}
+
+
+def test_labels_that_are_there_stay(media):
+    folder = media / "Movies" / DUNE
+    names = [f"{DUNE}{label}.mkv" for label in (" - 1080p", " - 1080p (2)", " - Final Cut", "")]
+    assert _moves(_movie(*(folder / name for name in names))) == {}
+    old = media / "Movies" / "Arrival (2016)"
+    first, *more = (old / f"Arrival (2016) - {x}.mkv" for x in ("Final Cut", "4K", "1080p (2)"))
+    new = "Arrival (2016) [tmdbid-5]"
+    moves = _moves(_movie(first, *more, item="c", tmdb_id=5, year=2016, title="Arrival"))
+    assert set(moves.values()) == {
+        f"{new}/{new} - {label}.mkv" for label in ("Final Cut", "2160p", "1080p (2)")
+    }
+
+
+def test_a_video_jellyfin_does_not_list_keeps_its_name_to_itself(media):
+    folder = media / "Movies" / DUNE
+    _touch(folder / f"{DUNE} - 1080p.mkv")
+    assert _moves(_movie(folder / "Dune.2021.1080p.mkv")) == {
+        f"{DUNE}/Dune.2021.1080p.mkv": f"{DUNE}/{DUNE} - 1080p (2).mkv"
+    }
+
+
+def test_a_folder_that_differs_only_in_case_is_kept(media):
+    folder = media / "Movies" / DUNE.upper()
+    assert _moves(_movie(folder / f"{DUNE.upper()} - 1080p.mkv")) == {}
+
+
 def test_a_folder_with_another_title_is_left_alone(media):
     one = _movie(media / "Movies/Pack/Dune.mkv")
     two = _movie(media / "Movies/Pack/Arrival.mkv", item="c", tmdb_id=1, title="Arrival")
@@ -175,6 +210,28 @@ def test_an_episode_in_doubt_keeps_its_name_in_the_renamed_folder(media):
     [title] = preview(plan_library([show])).titles
     assert next(m.new for m in title.moves if m.old.endswith("b.mkv")) == f"{SHOW}/Season 01/b.mkv"
     assert title.notes == [tidy_plan.KEPT_EPISODE.format(name="b.mkv")]
+
+
+def test_an_episode_that_says_something_else_keeps_its_name(media):
+    show = _show(media / "Shows/Show", {"Season 02/Show S02E05.mkv": (1, 17)})
+    [title] = preview(plan_library([show])).titles
+    assert [m.new for m in title.moves] == [f"{SHOW}/Season 02/Show S02E05.mkv"]
+    assert title.notes == [tidy_plan.KEPT_IN_DOUBT.format(name="Show S02E05.mkv", code="S01E17")]
+
+
+def test_two_copies_of_an_episode_stay_as_they_are(media):
+    names = [f"Season 01/Show S01E01 - 1080p{n}.mkv" for n in ("", " (2)")]
+    assert _moves(_show(media / "Shows" / SHOW, dict.fromkeys(names, (1, 1)))) == {}
+
+
+def test_a_season_folder_with_only_leftovers_is_joined_with_the_new_one(media):
+    folder = media / "Shows" / "Show"
+    show = _show(folder, {"show.s01e01.mkv": (1, 1)})
+    _touch(folder / "Season 01" / "notes.txt")
+    assert _moves(show) == {
+        "Show/show.s01e01.mkv": f"{SHOW}/Season 01/Show S01E01 - 1080p.mkv",
+        "Show/Season 01/notes.txt": f"{SHOW}/Season 01/notes.txt",
+    }
 
 
 def test_one_file_with_two_episodes(media):

@@ -1,84 +1,75 @@
-"""Carrying out the moves of one title. Nothing is ever replaced, and the same
-moves can be given again after an interruption, or turned around to undo them."""
+"""Carrying out the moves of one title, one after the other, in either direction.
 
-import contextlib
-from collections.abc import Sequence
+The moves are in an order in which every name is free when it is needed, and how
+many are done is reported after each. So wherever it stops, by an error or a
+crash, it can go on or go back. Nothing is ever replaced."""
+
+import os
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 Move = tuple[Path, Path]
+OnMove = Callable[[Move, int], None]
+"""The move just made, and how many are done now."""
 
 
 class MoveError(Exception):
-    """The title is as it was before."""
+    """This move was not made; those before it were."""
 
 
-def reverse(moves: Sequence[Move]) -> list[Move]:
-    return [(new, old) for old, new in reversed(moves)]
+def in_order(moves: Sequence[Move]) -> list[Move] | None:
+    """A move to a name another file still has comes after that file's own.
+    None when files would have to swap names."""
+    waiting, ordered = list(moves), []
+    while waiting:
+        leaving = {_fold(old) for old, _ in waiting}
+        free = [m for m in waiting if _fold(m[1]) not in leaving or _fold(m[1]) == _fold(m[0])]
+        if not free:
+            return None
+        ordered += free
+        waiting = [m for m in waiting if m not in free]
+    return ordered
 
 
-def moved(path: Path, moves: Sequence[Move]) -> Path:
-    """Where ``path`` is after the moves."""
-    for old, new in moves:
-        if path == old:
-            return new
-        if old in path.parents:
-            return new / path.relative_to(old)
-    return path
+def moved(path: Path, move: Move) -> Path:
+    """Where ``path`` is after the move."""
+    old, new = move
+    if path == old:
+        return new
+    return new / path.relative_to(old) if old in path.parents else path
 
 
-def _is_other(new: Path, old: Path) -> bool:
-    """Whether something else is at ``new``. A name that differs only in case is
-    the same file on the host."""
-    return new.exists() and not (old.exists() and new.samefile(old))
-
-
-def apply_moves(moves: Sequence[Move], root: Path) -> list[str]:
-    """Move everything and return the names of what was no longer there.
-
-    All of it or nothing: a file that is in use or a name that is taken puts
-    back what was moved."""
-    waiting = [(old, new) for old, new in moves if old.exists()]
-    gone = [old.name for old, new in moves if not old.exists() and not new.exists()]
-    leaving = {old for old, _ in waiting}
-    for old, new in waiting:
-        if _is_other(new, old) and new not in leaving:
-            raise MoveError(f"{new.name} is already there")
-    done: list[Move] = []
-    try:
-        while waiting:
-            # A name can be free only once the file that has it has moved on.
-            free = [(old, new) for old, new in waiting if not _is_other(new, old)]
-            if not free:
-                raise MoveError("two files would have to swap names")
-            for old, new in free:
-                _move(old, new)
-                done.append((old, new))
-            waiting = [move for move in waiting if move not in free]
-    except (OSError, MoveError) as error:
-        _put_back(done, root)
-        if isinstance(error, MoveError):
-            raise
-        reason = f"a file could not be moved, it may be in use ({error.strerror})"
-        raise MoveError(reason) from error
-    _remove_empty_parents([old for old, _ in moves], root)
+def go(moves: Sequence[Move], done: int, end: int, on_move: OnMove) -> list[str]:
+    """From ``done`` moves made to ``end``. Returns the names of files that are
+    not there any more, which is no reason to stop."""
+    gone = []
+    while done != end:
+        forward = end > done
+        old, new = moves[done] if forward else moves[done - 1][::-1]
+        if os.path.lexists(old):
+            _move(old, new)
+        elif not os.path.lexists(new):
+            gone.append(old.name)
+        # Already at its new name: it was moved right before a crash.
+        done += 1 if forward else -1
+        on_move((old, new), done)
     return gone
 
 
 def _move(old: Path, new: Path) -> None:
-    new.parent.mkdir(parents=True, exist_ok=True)
-    if _is_other(new, old):
-        raise MoveError(f"{new.name} is already there")
-    old.rename(new)
+    try:
+        new.parent.mkdir(parents=True, exist_ok=True)
+        # A name that differs only in case is the same file on the host.
+        if os.path.lexists(new) and not (new.exists() and old.exists() and new.samefile(old)):
+            raise MoveError(f"{new.name} is already there")
+        old.rename(new)
+    except OSError as error:
+        reason = f"{old.name} could not be moved, it may be in use ({error.strerror})"
+        raise MoveError(reason) from error
 
 
-def _put_back(done: list[Move], root: Path) -> None:
-    for old, new in reverse(done):
-        with contextlib.suppress(OSError):
-            _move(old, new)
-    _remove_empty_parents([new for _, new in done], root)
-
-
-def _remove_empty_parents(paths: Sequence[Path], root: Path) -> None:
+def remove_empty_folders(paths: Iterable[Path], root: Path) -> None:
+    """The folders these were in, as far as nothing is left in them."""
     for path in paths:
         parent = path.parent
         while root in parent.parents:
@@ -89,3 +80,7 @@ def _remove_empty_parents(paths: Sequence[Path], root: Path) -> None:
             except OSError:
                 break
             parent = parent.parent
+
+
+def _fold(path: Path) -> str:
+    return str(path).casefold()

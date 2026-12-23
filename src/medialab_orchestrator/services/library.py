@@ -52,7 +52,7 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, Watchl
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
 _COMPANION_SEPARATORS = (".", "-")
 _PREVIEW_IMAGES_SUFFIX = ".trickplay"
-_COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
+COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
     {
         *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
     }
@@ -151,7 +151,7 @@ def _folders_down_to(file: Path, root: Path) -> list[Path]:
 def _is_companion(entry: Path) -> bool:
     if entry.is_dir():
         return entry.suffix == _PREVIEW_IMAGES_SUFFIX
-    return entry.suffix.lower() in _COMPANION_EXTENSIONS
+    return entry.suffix.lower() in COMPANION_EXTENSIONS
 
 
 def _companions(video: Path, selected: set[Path]) -> list[Path]:
