@@ -432,14 +432,14 @@ class TestWatchlistCleanupOnDone:
         job = await worker.process(HASH)
 
         assert job.status is JobStatus.DONE
-        assert watchlist.keys(MediaType.SHOW) == {7: WatchlistKind.SAVED}
-        assert watchlist.keys(MediaType.MOVIE) == {42: WatchlistKind.SAVED}
+        assert set(watchlist.keys(MediaType.SHOW)) == {42, 7}
+        assert set(watchlist.keys(MediaType.MOVIE)) == {42}
 
     async def test_orphan_job_touches_nothing(
         self, worker: PipelineWorker, store: JobStore, watchlist: WatchlistStore, mocker
     ):
         _wish(watchlist, MediaType.SHOW, 42)
-        remove = mocker.spy(watchlist, "remove_saved")
+        remove = mocker.spy(watchlist, "remove")
         _seed_job_at_scan(store, tmdb_id=0, media_type=MediaType.SHOW)
 
         job = await worker.process(HASH)
@@ -451,10 +451,8 @@ class TestWatchlistCleanupOnDone:
     async def test_watchlist_failure_does_not_fail_the_job(
         self, worker: PipelineWorker, store: JobStore, watchlist: WatchlistStore, mocker
     ):
-        mocker.patch.object(
-            watchlist, "remove_saved", side_effect=sqlite3.OperationalError("locked")
-        )
-        _seed_job_at_scan(store, tmdb_id=42, media_type=MediaType.SHOW)
+        mocker.patch.object(watchlist, "get", side_effect=sqlite3.OperationalError("locked"))
+        _seed_job_at_scan(store, tmdb_id=42, media_type=MediaType.MOVIE)
 
         job = await worker.process(HASH)
 

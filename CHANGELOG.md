@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Movies download automatically like shows do. A movie waits for its home release, or takes a cinema recording until then, which is replaced once the home release is in the library. New routes under `/watchlist/movie`: follow, pause, resume, check, retry and `resume-all` (MickMarch/medialab#205).
+- `POST /download/best` downloads the best release at the preferred resolution, or names the best lower one without starting anything (MickMarch/medialab#215).
+- `POST /download` takes `existing` (`ask`, `keep`, `replace`) for a movie that is in the library already. An old copy goes only once the new one is in (MickMarch/medialab#205).
+- Settings `preferred_resolution`, `movie_check_interval_hours` and `movie_home_fallback_days`.
+
+### Changed
+
+- A title is on the list to be downloaded; there are no bookmarks. Titles that were only saved become automatic downloads, paused, at the first start. Followed shows carry on unchanged (MickMarch/medialab#205).
+- A cinema recording in the library is replaced by any new download of the movie, without asking.
+
+### Fixed
+
+- Names such as `The.Screener.1080p`, `MAX.TC.HDR` and `HDRip.TS` are no longer labelled as cinema recordings.
+
 ## [2.8.0] - 2026-12-22
 
 ### Added

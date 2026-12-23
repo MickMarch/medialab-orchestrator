@@ -35,7 +35,9 @@ from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClien
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.download import submit_pick
+from medialab_orchestrator.services.copies import LibraryCopies
+from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.movies import MovieFollower
 from medialab_orchestrator.services.notify import (
     pack_not_found_notice,
     post_discord,
@@ -47,7 +49,7 @@ from medialab_orchestrator.services.numbering import (
     release_code,
 )
 from medialab_orchestrator.services.shows import browse_show
-from medialab_orchestrator.store import JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 from medialab_orchestrator.store.watchlist import EpisodeKeyTuple, SubmissionRecord
 
 PAUSED_POLL_RECHECK_SECONDS = 60.0
@@ -260,6 +262,15 @@ class FollowPoller:
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
+        self.copies = LibraryCopies(
+            store=store,
+            watchlist=watchlist,
+            torrent_client=torrent_client,
+            jellyfin_client=jellyfin_client,
+        )
+        self.movies = MovieFollower(
+            store=store, watchlist=watchlist, torrent_client=torrent_client, copies=self.copies
+        )
 
     async def run(self) -> None:
         """Tick forever; the interval is re-read before every sleep and 0 pauses
@@ -273,7 +284,8 @@ class FollowPoller:
             await self.tick()
 
     async def tick(self) -> None:
-        """One pass over every unpaused follow. Never raises."""
+        """One pass over every unpaused follow, and the old copies that could
+        not be replaced before. Never raises."""
         for item in self._watchlist.list(MediaType.SHOW, WatchlistKind.FOLLOWING):
             if item.follow is None or item.follow.paused:
                 continue
@@ -281,6 +293,9 @@ class FollowPoller:
                 await self.check_show(item)
             except Exception as exc:  # one bad show must not stop the sweep
                 app_logger.warning("Follow poll: show %d raised: %s", item.tmdb_id, exc)
+        await self.movies.tick()
+        for job in self._store.list_jobs(status=JobStatus.DONE):
+            await self.copies.replace_old(job)
 
     async def check_show(self, item: WatchlistItem) -> list[str]:
         """Fetch the wanted episodes of one follow, up to the per-tick cap, and
@@ -443,15 +458,15 @@ class FollowPoller:
         season: int,
         episode: int | None,
     ) -> PipelineJob:
-        return await submit_pick(
+        request = pick_request(
             result,
             media_type=MediaType.SHOW,
             tmdb_id=browse.tmdb_id,
             season=season,
             episode=episode,
-            store=self._store,
-            torrent=self._torrent,
         )
+        job = create_submitted_job(self._store, request)
+        return await submit_job(job, request, store=self._store, torrent=self._torrent)
 
     def _log_submission(self, browse: ShowBrowseResponse, code: str, job: PipelineJob) -> None:
         app_logger.info("Follow poll: %s %s submitted as job %s", browse.title, code, job.id)

@@ -135,7 +135,7 @@ def _leftover_folder(title: LibraryTitle) -> list[LibraryFile]:
     return [LibraryFile(path=title.path)]
 
 
-def _is_gone(host_path: str, media_type: MediaType) -> bool:
+def is_gone(host_path: str, media_type: MediaType) -> bool:
     """Known to be missing: it belongs in the media folder, which is there, and
     is not. An empty media folder more likely means the drive is away."""
     root = media_root(media_type)
@@ -201,7 +201,7 @@ class LibraryService:
     @staticmethod
     def _still_there(found: LibraryFilesResponse) -> LibraryFilesResponse:
         media_type = found.title.media_type
-        files = [f for f in found.files if not _is_gone(f.path, media_type)]
+        files = [f for f in found.files if not is_gone(f.path, media_type)]
         update: dict[str, object] = {
             "size_bytes": sum({f.path: f.size_bytes for f in files}.values())
         }
@@ -219,7 +219,7 @@ class LibraryService:
             titles=[
                 t
                 for t in found.titles
-                if not all(_is_gone(path, t.media_type) for path in _title_paths(t))
+                if not all(is_gone(path, t.media_type) for path in _title_paths(t))
             ]
         )
 
@@ -258,7 +258,7 @@ class LibraryService:
         if not chosen:
             return refuse(NOTHING_SELECTED)
         # Jellyfin may still list what an earlier delete took.
-        files = [f for f in files if f in chosen or not _is_gone(f.path, title.media_type)]
+        files = [f for f in files if f in chosen or not is_gone(f.path, title.media_type)]
         located = [(f, local_path(f.path, title.media_type)) for f in chosen]
         present = [(f, path) for f, path in located if path is not None]
         if not present:
@@ -370,7 +370,7 @@ class LibraryService:
                 await asyncio.to_thread(self._update_jobs, plan)
             await self._tell_jellyfin(plan.title)
         if followed is not None and request.stop_following:
-            self._watchlist.unfollow(followed)
+            self._watchlist.remove(MediaType.SHOW, followed)
             # Following it again later starts over.
             for season, episode in plan.episodes:
                 self._watchlist.clear_submission(followed, season, episode)

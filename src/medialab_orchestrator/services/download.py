@@ -7,6 +7,7 @@ response.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from medialab_contracts import MediaType
@@ -26,7 +27,11 @@ _PICK_URL_KEY = "fileUrl"
 
 
 def create_submitted_job(
-    store: JobStore, payload: DownloadRequest, *, redo_of: str | None = None
+    store: JobStore,
+    payload: DownloadRequest,
+    *,
+    redo_of: str | None = None,
+    replaces: Iterable[str] = (),
 ) -> PipelineJob:
     """The ``DOWNLOAD_SUBMITTED`` row for a download request, before any
     downstream call. Completion overwrites ``release_name`` with the on-disk name."""
@@ -37,6 +42,7 @@ def create_submitted_job(
         season=payload.season,
         episode=payload.episode,
         redo_of=redo_of,
+        replaces=replaces,
     )
 
 
@@ -91,19 +97,17 @@ async def submit_job(
     return job
 
 
-async def submit_pick(
+def pick_request(
     result: dict[str, Any],
     *,
     media_type: MediaType,
     tmdb_id: int,
-    store: JobStore,
-    torrent: TorrentDownloaderClient,
     season: int | None = None,
     episode: int | None = None,
-) -> PipelineJob:
-    """Submit an automatic pick (the downloader's bare torrent result) as an
-    ordinary job, as the follow poll does."""
-    payload = DownloadRequest(
+) -> DownloadRequest:
+    """The download request for an automatic pick, which is the downloader's
+    bare torrent result."""
+    return DownloadRequest(
         source_url=str(result[_PICK_URL_KEY]),
         media_type=media_type,
         tmdb_id=tmdb_id,
@@ -111,5 +115,3 @@ async def submit_pick(
         season=season,
         episode=episode,
     )
-    job = create_submitted_job(store, payload)
-    return await submit_job(job, payload, store=store, torrent=torrent)

@@ -598,7 +598,7 @@ async def test_a_delete_that_does_not_happen_keeps_the_follow(
 async def test_deleting_a_show_can_stop_auto_download(library, service, watchlist, followed):
     show = library.show("Show", ("S01E01.mkv", 1, 1))
     await _delete(service, show, stop=True)
-    assert watchlist.get(MediaType.SHOW, TMDB_ID).kind is WatchlistKind.SAVED
+    assert watchlist.get(MediaType.SHOW, TMDB_ID) is None
     assert watchlist.submissions(TMDB_ID) == {}
 
 

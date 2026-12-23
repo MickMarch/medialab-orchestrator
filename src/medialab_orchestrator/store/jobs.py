@@ -83,6 +83,9 @@ class PipelineJob(BaseModel):
     downloaded again under a new job."""
     redo_of: str | None = None
     """The id of the job this one replaces, set by ``POST /jobs/{id}/redo``."""
+    replaces: list[str] = []
+    """Library files, as Jellyfin names them, that go once this download is in
+    the library. Emptied as they do."""
     dismissed_at: str | None = None
     """When a human dismissed the job; set with ``DISMISSED``."""
     created_at: str
@@ -122,6 +125,7 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     deleted_at     TEXT,
     deleted_hash   TEXT,
     redo_of        TEXT,
+    replaces       TEXT,
     dismissed_at   TEXT,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
@@ -149,6 +153,7 @@ _UPDATABLE_COLUMNS = frozenset(
         "rename_plan",
         "deleted_at",
         "dismissed_at",
+        "replaces",
     }
 )
 
@@ -163,6 +168,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "season": "INTEGER",
     "episode": "INTEGER",
     "redo_of": "TEXT",
+    "replaces": "TEXT",
     "deleted_hash": "TEXT",
     "dismissed_at": "TEXT",
 }
@@ -298,6 +304,7 @@ class JobStore:
         season: int | None = None,
         episode: int | None = None,
         redo_of: str | None = None,
+        replaces: Iterable[str] = (),
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -305,7 +312,8 @@ class JobStore:
         omitted for a ``.torrent``-URL download whose hash is not yet known and
         stamped later via ``stamp_hash``. ``season`` and ``episode`` record the
         search scope; both None means the whole title. ``redo_of`` links a
-        replacement to the job it redoes.
+        replacement to the job it redoes. ``replaces`` are the library files that
+        go once this one is done.
         """
         now = _now()
         job_id = _new_id()
@@ -314,8 +322,8 @@ class JobStore:
                 """
                 INSERT INTO pipeline_job
                     (id, torrent_hash, release_name, media_type, tmdb_id, season, episode,
-                     redo_of, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     redo_of, replaces, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -326,6 +334,7 @@ class JobStore:
                     season,
                     episode,
                     redo_of,
+                    json.dumps(list(replaces)),
                     status.value,
                     now,
                     now,
@@ -450,8 +459,9 @@ class JobStore:
             return self.get_job_by_id(job_id)
 
         normalised = {k: _unwrap(v) for k, v in fields.items()}
-        if isinstance(normalised.get("placed_paths"), list):
-            normalised["placed_paths"] = json.dumps(normalised["placed_paths"])
+        for column in ("placed_paths", "replaces"):
+            if isinstance(normalised.get(column), list):
+                normalised[column] = json.dumps(normalised[column])
         assignments = ", ".join(f"{col} = ?" for col in normalised)
         if normalised.get("status") == JobStatus.DELETED.value:
             # Deletion releases the unique hash so the torrent can come back
@@ -496,6 +506,7 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         deleted_at=row["deleted_at"],
         deleted_hash=row["deleted_hash"],
         redo_of=row["redo_of"],
+        replaces=json.loads(row["replaces"]) if row["replaces"] else [],
         dismissed_at=row["dismissed_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

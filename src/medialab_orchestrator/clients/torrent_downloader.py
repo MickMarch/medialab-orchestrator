@@ -10,8 +10,10 @@ from medialab_contracts import (
     EpisodeGroupsResponse,
     GenresResponse,
     MediaType,
+    MovieAvailability,
     PeopleSearchResponse,
     PersonDetail,
+    ReleaseQuality,
     SeriesEpisodesResponse,
     ShowNumbering,
     TitleDetail,
@@ -50,6 +52,7 @@ def _search_params(query: str, scope: TorrentSearchScope, alt_query: str | None)
 
 
 _QUERY_TRUE = "true"
+_QUERY_FALSE = "false"
 
 
 class TorrentDownloaderClient(DownstreamClient):
@@ -88,6 +91,15 @@ class TorrentDownloaderClient(DownstreamClient):
             relay=_DISCOVER_RELAYED,
         )
         return EpisodeGroupsResponse.model_validate(body)
+
+    async def movie_availability(self, tmdb_id: int) -> MovieAvailability:
+        """When the movie is in cinemas and out at home."""
+        body = await self.request(
+            "GET",
+            f"{API_PREFIX}/discover/{MediaType.MOVIE.value}/{tmdb_id}/availability",
+            relay=_LOOKUP_RELAYED,
+        )
+        return MovieAvailability.model_validate(body)
 
     async def show_numbering(self, tmdb_id: int, group: str) -> ShowNumbering:
         """The show's map from TMDB numbering to release-season and absolute numbers."""
@@ -183,26 +195,36 @@ class TorrentDownloaderClient(DownstreamClient):
         query: str,
         *,
         resolution: str,
-        min_seeders: int,
+        min_seeders: int | None = None,
         media_type: MediaType = MediaType.SHOW,
         season: int | None = None,
         episode: int | None = None,
         timeout_seconds: int | None = None,
         absolute: int | None = None,
         prefer_multi_audio: bool = False,
+        quality: ReleaseQuality = ReleaseQuality.HOME,
+        title: str | None = None,
+        year: int | None = None,
+        fallback: bool | None = None,
     ) -> Any:
         """The downloader's automatic pick: a movie, one episode, or a season's
         pack when ``episode`` is unset. A bare torrent result, or ``None`` when
         it answers 404 ``NO_CANDIDATE``. ``timeout_seconds`` makes that one
         search wait longer. ``absolute`` also admits fansub names carrying it;
-        ``prefer_multi_audio`` ranks dual audio first. Any other failure
+        ``prefer_multi_audio`` ranks dual audio first. ``title`` and ``year``
+        refuse a release of another title; ``fallback`` decides about a lower
+        resolution instead of the downloader's setting. Any other failure
         (qBittorrent down, unreachable) raises as usual."""
         params: dict[str, Any] = {
             "query": query,
             "media_type": media_type.value,
             "resolution": resolution,
-            "min_seeders": min_seeders,
+            "quality": quality.value,
         }
+        optional = {"min_seeders": min_seeders, "title": title, "year": year}
+        params |= {key: value for key, value in optional.items() if value is not None}
+        if fallback is not None:
+            params["fallback"] = _QUERY_TRUE if fallback else _QUERY_FALSE
         if season is not None:
             params["season"] = season
         if episode is not None:

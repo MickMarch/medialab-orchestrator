@@ -204,6 +204,7 @@ class TestDownloaderRequestCalls:
             "query": "Heat 1995",
             "media_type": "movie",
             "resolution": "1080p",
+            "quality": "home",
             "min_seeders": "10",
         }
 

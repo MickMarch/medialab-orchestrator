@@ -23,6 +23,8 @@ class ErrorCode(str, Enum):
     EPISODE_UNPARSEABLE = "EPISODE_UNPARSEABLE"
     SOURCE_NOT_FOUND = "SOURCE_NOT_FOUND"
     RENAME_INCOMPLETE = "RENAME_INCOMPLETE"
+    # POST /download: a copy of the movie is in the library; say what to do with it.
+    COPY_IN_LIBRARY = "COPY_IN_LIBRARY"
     # POST /jobs/{id}/redo: only a DONE job, or a flagged job that placed
     # nothing, can be redone.
     JOB_NOT_DONE = "JOB_NOT_DONE"

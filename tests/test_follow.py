@@ -323,7 +323,7 @@ class TestTick:
     async def test_skips_paused_follows(
         self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client
     ):
-        watchlist.set_paused(SHOW_ID, True)
+        watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
         await poller.tick()
         torrent_client.series_episodes.assert_not_awaited()
         torrent_client.pick_torrent.assert_not_awaited()
@@ -331,7 +331,7 @@ class TestTick:
     async def test_skips_saved_titles(
         self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client
     ):
-        watchlist.unfollow(SHOW_ID)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
         await poller.tick()
         torrent_client.series_episodes.assert_not_awaited()
 
@@ -637,6 +637,7 @@ class TestPickClient:
                 "season": 2,
                 "episode": 5,
                 "resolution": RESOLUTION,
+                "quality": "home",
                 "min_seeders": MIN_SEEDERS,
             },
             accept=(404,),
@@ -654,6 +655,7 @@ class TestPickClient:
             "media_type": "show",
             "season": 2,
             "resolution": RESOLUTION,
+            "quality": "home",
             "min_seeders": PACK_SEEDERS,
             "timeout_seconds": 90,
         }
@@ -703,7 +705,7 @@ class TestSeasonRoutes:
     ):
         watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
         assert app_client.post(DECISION_URL, json={"mode": "pack_not_found"}).status_code == 422
-        watchlist.unfollow(SHOW_ID)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
         assert app_client.post(DECISION_URL, json={"mode": "episodes"}).status_code == 404
 
 
@@ -727,7 +729,7 @@ class TestRoutes:
         }
 
     def test_episodes_need_a_follow(self, app_client, watchlist: WatchlistStore):
-        watchlist.unfollow(SHOW_ID)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
         resp = app_client.get(EPISODES_URL)
         assert resp.status_code == 404
         assert resp.json()["code"] == ErrorCode.WATCHLIST_ITEM_NOT_FOUND.value
@@ -756,7 +758,7 @@ class TestRoutes:
         torrent_client.series_episodes.assert_awaited_once_with(SHOW_ID)
 
     def test_check_needs_a_follow(self, app_client, watchlist: WatchlistStore):
-        watchlist.unfollow(SHOW_ID)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
         assert app_client.post(CHECK_URL).status_code == 404
 
     def test_check_relays_tmdb_unavailable(self, app_client, torrent_client):
