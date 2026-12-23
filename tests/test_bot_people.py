@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from medialab_contracts import BotPersonState, NoticeDetail, NoticeState
+from medialab_contracts import (
+    BotPersonState,
+    NoticeDetail,
+    NoticeOutcome,
+    NoticeResult,
+    NoticeState,
+)
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services.notify import MESSAGES_ARE_ON, WELCOME_MESSAGE
@@ -79,6 +85,29 @@ def test_approving_turns_messages_on_and_the_hello_says_so(
     notices.remove_recipient(MICK)
     bot_people.approve(MICK)
     assert notices.recipient_count() == 0, "turned off by the person, so it stays off"
+
+
+def test_messages_off_before_the_hello_keeps_the_hello(
+    bot_people: BotPeopleStore, notices: NoticeStore
+) -> None:
+    bot_people.seen(MICK, "mick", "Mick")
+    bot_people.approve(MICK)
+    notices.remove_recipient(MICK)
+    [hello] = notices.hand_out(NoticeDetail.FULL)
+    assert hello.content == WELCOME_MESSAGE
+    bot_people.remove(MICK)
+    assert notices.hand_out(NoticeDetail.FULL) == []
+
+
+def test_a_sent_hello_is_shown_as_it_was_sent(
+    bot_people: BotPeopleStore, notices: NoticeStore
+) -> None:
+    bot_people.seen(MICK, "mick", "Mick")
+    bot_people.approve(MICK)
+    [hello] = notices.hand_out(NoticeDetail.FULL)
+    notices.record([NoticeResult(id=hello.id, outcome=NoticeOutcome.SENT, message_id="1")])
+    notices.remove_recipient(MICK)
+    assert notices.history(NoticeDetail.FULL)[0].content == hello.content
 
 
 def test_a_hello_that_waits_too_long_counts_even_with_media_messages_off(

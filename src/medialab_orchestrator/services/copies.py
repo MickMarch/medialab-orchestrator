@@ -23,6 +23,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.library import LibraryService, local_path
@@ -188,10 +189,15 @@ class LibraryCopies:
             return Arrival.PLAIN
         if job.recording or is_cam_name(job.release_name):
             item = self._watchlist.get(MediaType.MOVIE, job.tmdb_id)
-            watching = item is not None and item.movie is not None and not item.movie.paused
+            watching = (
+                item is not None
+                and item.movie is not None
+                and not item.movie.paused
+                and int(config.follow_poll_interval_seconds) > 0
+            )
             return Arrival.CAM_FOR_NOW if watching else Arrival.CAM
         noted = self._noted_recordings(job.tmdb_id)
-        for old in map(Path, (file.path for file in job.replaces)):
+        for old in map(Path, (f.path for f in job.replaces if f.is_still_there())):
             known = noted.get(path_key(old.parts))
             if _is_named_cam(old.stem) if known is None else known:
                 return Arrival.REPLACES_CAM

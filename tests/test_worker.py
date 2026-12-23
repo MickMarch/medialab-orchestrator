@@ -498,13 +498,10 @@ async def test_a_finished_job_leaves_a_message(
     mocker.patch.object(worker_module.config, "media_notice_detail", NoticeDetail.FULL)
     bot_people.seen("1", "mick", "Mick")
     bot_people.approve("1")
-    notices.remove_recipient("1")
-    notices.add_recipient("1")
     job = store.create_job(
         torrent_hash=HASH, release_name=TV_RELEASE, media_type=MediaType.SHOW, tmdb_id=1, season=1
     )
     store.update_job(job.id, status=JobStatus.SCAN, resolved_title="Show Name")
     await worker._run_step(store.get_job_by_id(job.id))
-    assert [n.content for n in notices.hand_out(NoticeDetail.FULL)] == [
-        "Show Name Season 1 available"
-    ]
+    [_hello, ready] = notices.hand_out(NoticeDetail.FULL)
+    assert ready.content == "Show Name Season 1 available"

@@ -133,16 +133,26 @@ class NoticeStore:
         )
 
     def remove_recipient(self, discord_user_id: str) -> None:
-        """Stop messaging this person, including what has not reached them yet."""
+        """Stop messaging this person, including what has not reached them yet,
+        except the hello: they may still use the bot."""
         with self._jobs.transaction() as cur:
-            self.drop_recipient(cur, discord_user_id)
+            self.drop_recipient(cur, discord_user_id, keep_hello=True)
 
     @staticmethod
-    def drop_recipient(cur: sqlite3.Cursor, discord_user_id: str) -> None:
+    def drop_recipient(
+        cur: sqlite3.Cursor, discord_user_id: str, *, keep_hello: bool = False
+    ) -> None:
         cur.execute("DELETE FROM notice_recipient WHERE discord_user_id = ?", (discord_user_id,))
         cur.execute(
-            "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?",
-            (discord_user_id, NoticeState.SENT.value),
+            "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?"
+            " AND NOT (? AND kind = ? AND state = ?)",
+            (
+                discord_user_id,
+                NoticeState.SENT.value,
+                keep_hello,
+                NoticeKind.WELCOME.value,
+                NoticeState.WAITING.value,
+            ),
         )
 
     def recipient_count(self) -> int:
@@ -260,6 +270,8 @@ class NoticeStore:
         if row["kind"] == NoticeKind.TEST.value:
             return TEST_MESSAGE
         if row["kind"] == NoticeKind.WELCOME.value:
+            if row["state"] == NoticeState.SENT.value:
+                return str(row["content"])
             on = cur.execute(
                 "SELECT 1 FROM notice_recipient WHERE discord_user_id = ?", (row["recipient_id"],)
             ).fetchone()

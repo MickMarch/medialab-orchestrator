@@ -27,6 +27,7 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.movies import (
     is_out_at_home,
     note_finished,
@@ -714,6 +715,51 @@ async def test_the_messages_tell_a_cam_from_the_home_release(
     assert said == "Dune available as home release, replacing the cam"
     assert watchlist.get(MediaType.MOVIE, DUNE) is None
     assert disk.names() == ["Dune - 1080p.mkv"]
+
+
+@pytest.mark.parametrize("cam", [True, False], ids=["cam", "home release"])
+async def test_copies_that_could_not_be_noted_are_noted_at_the_next_check(
+    movies, follow, disk, torrent_client, watchlist, store, context, mocker, cam
+):
+    """The movie stays on the list until then, or nobody would ever look again."""
+    if cam:
+        follow(MovieQuality.CAM_FIRST)
+        torrent_client.movie_availability.return_value = IN_CINEMAS
+        torrent_client.pick_torrent.return_value = _pick(HOME_NAME)
+        await movies.check(DUNE)
+        job = store.list_jobs()[0]
+    else:
+        await _with_cam(movies, follow, disk, torrent_client, watchlist, store, "Dune.mkv")
+        job = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+        watchlist.set_movie_jobs(DUNE, MovieJobs(job.id, watchlist.movie_jobs(DUNE).cam_job_id))
+    placed = disk.add("Dune - 1080p.mkv")
+    store.update_job(job.id, status=JobStatus.SCAN, placed_paths=placed, dest_path="x")
+    broken = mocker.patch.object(LibraryCopies, "note_finished", side_effect=OSError("no disk"))
+    await context.worker._step_scan(store.get_job_by_id(job.id))
+    assert store.get_job_by_id(job.id).status is JobStatus.DONE
+    assert watchlist.get(MediaType.MOVIE, DUNE) is not None
+    mocker.stop(broken)
+    await movies.check(DUNE)
+    if cam:
+        assert store.get_job_by_id(job.id).recording
+        assert _stage(watchlist, store) is MovieStage.HAS_CAM
+    else:
+        assert watchlist.get(MediaType.MOVIE, DUNE) is None
+        assert _names(store.get_job_by_id(job.id)) == ["Dune.mkv"]
+
+
+async def test_a_cam_that_is_gone_already_is_not_replaced(disk, store, context):
+    old = Path(disk.add("Dune - CAM.mkv")[0])
+    job = store.create_job(
+        release_name=HOME_NAME,
+        media_type=MediaType.MOVIE,
+        tmdb_id=DUNE,
+        replaces=[ReplacedFile.of(old)],
+    )
+    copies = context.follow_poller.copies
+    assert copies.arrival(job) is Arrival.REPLACES_CAM
+    old.unlink()
+    assert copies.arrival(job) is Arrival.PLAIN
 
 
 async def test_only_a_followed_movie_is_still_watched_for(disk, follow, store, watchlist, context):

@@ -52,6 +52,8 @@ def _approve(people: BotPeopleStore, notices: NoticeStore) -> None:
         people.seen(person, f"user{person}", "User")
         people.approve(person)
         notices.remove_recipient(person)
+    with notices._jobs.transaction() as cur:
+        cur.execute("DELETE FROM notice_message")
 
 
 @pytest.fixture(autouse=True)

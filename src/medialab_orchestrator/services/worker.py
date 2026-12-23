@@ -391,21 +391,31 @@ class PipelineWorker:
         job = self._store.get_job_by_id(job.id)
         if job.status is not JobStatus.SCAN:
             return job
-        job, arrival = self._note_arrival(job)
+        noted = self._note_copies(job)
+        arrival = self._arrival(noted) if noted is not None else Arrival.PLAIN
         done = self._notices.finish_job(job.id, config.media_notice_detail, arrival)
-        self._note_finished(done)
+        if noted is not None:
+            # Otherwise the movie stays on the list, whose next check does both again.
+            self._note_finished(done)
         await self._copies.replace_old(done)
         return self._store.get_job_by_id(done.id)
 
-    def _note_arrival(self, job: PipelineJob) -> tuple[PipelineJob, Arrival]:
-        """Asked before the movie leaves the list, which knows its recording. An
-        error only costs the wording."""
+    def _note_copies(self, job: PipelineJob) -> PipelineJob | None:
+        """Before the movie leaves the list, which knows its recording. ``None``
+        when that failed, which never stops the job from finishing."""
         try:
-            job = self._copies.note_finished(job)
-            return job, self._copies.arrival(job)
+            return self._copies.note_finished(job)
         except Exception as exc:
-            app_logger.warning("Job %s: copies not looked at: %s", job.id, exc)
-            return job, Arrival.PLAIN
+            app_logger.warning("Job %s: its copies were not noted: %s", job.id, exc)
+            return None
+
+    def _arrival(self, job: PipelineJob) -> Arrival:
+        """An error only costs the wording."""
+        try:
+            return self._copies.arrival(job)
+        except Exception as exc:
+            app_logger.warning("Job %s: plain message, copies not read: %s", job.id, exc)
+            return Arrival.PLAIN
 
     def _note_finished(self, job: PipelineJob) -> None:
         """A watchlist error never undoes a completed job."""
