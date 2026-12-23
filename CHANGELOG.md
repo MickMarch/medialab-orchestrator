@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-22
+
 ### Added
 
 - `GET /library/leftovers` lists what belongs to nothing anymore: folders without a video, text files from torrent sites, samples, programs, forgotten downloads and dead torrents. `POST /library/leftovers/remove` deletes the picked ones. What may be the only copy is never suggested (MickMarch/medialab#219).
