@@ -47,6 +47,24 @@ class JobStatus(str, Enum):
     DISMISSED = "DISMISSED"
 
 
+class ReplacedFile(BaseModel):
+    """A file that goes once a download is in the library, as it was when that
+    was decided: another file may take its name before then."""
+
+    path: str
+    size_bytes: int
+    modified_ns: int
+
+    @classmethod
+    def of(cls, path: Path) -> ReplacedFile:
+        stat = path.stat()
+        return cls(path=str(path), size_bytes=stat.st_size, modified_ns=stat.st_mtime_ns)
+
+    def is_still_there(self) -> bool:
+        path = Path(self.path)
+        return path.is_file() and ReplacedFile.of(path) == self
+
+
 class PipelineJob(BaseModel):
     """A single job row. Mirrors the ``pipeline_job`` table columns.
 
@@ -83,7 +101,7 @@ class PipelineJob(BaseModel):
     downloaded again under a new job."""
     redo_of: str | None = None
     """The id of the job this one replaces, set by ``POST /jobs/{id}/redo``."""
-    replaces: list[str] = []
+    replaces: list[ReplacedFile] = []
     """Library files, as Jellyfin names them, that go once this download is in
     the library. Emptied as they do."""
     dismissed_at: str | None = None
@@ -209,6 +227,10 @@ class HashInUseError(Exception):
         self.job_id = job_id
 
 
+def _dump_replaces(files: Iterable[ReplacedFile]) -> str:
+    return json.dumps([file.model_dump() for file in files])
+
+
 def _new_id() -> str:
     """A fresh surrogate job id (uuid4 hex, url-safe and compact)."""
     return uuid.uuid4().hex
@@ -304,7 +326,7 @@ class JobStore:
         season: int | None = None,
         episode: int | None = None,
         redo_of: str | None = None,
-        replaces: Iterable[str] = (),
+        replaces: Iterable[ReplacedFile] = (),
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -334,7 +356,7 @@ class JobStore:
                     season,
                     episode,
                     redo_of,
-                    json.dumps(list(replaces)),
+                    _dump_replaces(replaces),
                     status.value,
                     now,
                     now,
@@ -363,6 +385,14 @@ class JobStore:
             if cur.rowcount == 0:
                 raise JobNotFoundError(f"No job with id {job_id}")
         return self.get_job_by_id(job_id)
+
+    def release_hash(self, job_id: str) -> None:
+        """Let a newer job have this one's torrent, as a deletion does."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE pipeline_job SET updated_at = ?{_RELEASE_HASH_ASSIGNMENTS} WHERE id = ?",
+                (_now(), job_id),
+            )
 
     def get_job_by_id(self, job_id: str) -> PipelineJob:
         with self._cursor() as cur:
@@ -459,9 +489,10 @@ class JobStore:
             return self.get_job_by_id(job_id)
 
         normalised = {k: _unwrap(v) for k, v in fields.items()}
-        for column in ("placed_paths", "replaces"):
-            if isinstance(normalised.get(column), list):
-                normalised[column] = json.dumps(normalised[column])
+        if isinstance(placed := normalised.get("placed_paths"), list):
+            normalised["placed_paths"] = json.dumps(placed)
+        if isinstance(replaces := normalised.get("replaces"), list):
+            normalised["replaces"] = _dump_replaces(replaces)
         assignments = ", ".join(f"{col} = ?" for col in normalised)
         if normalised.get("status") == JobStatus.DELETED.value:
             # Deletion releases the unique hash so the torrent can come back

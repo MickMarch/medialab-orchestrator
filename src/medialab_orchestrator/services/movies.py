@@ -29,6 +29,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.copies import LibraryCopies, is_cam_name
 from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.store import (
     JobNotFoundError,
     JobStatus,
@@ -39,16 +40,32 @@ from medialab_orchestrator.store import (
 from medialab_orchestrator.store.watchlist import MovieJobs
 
 STOPPED_STATUSES = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DELETED, JobStatus.DISMISSED})
-"""A FAILED job is not one: the health poll still retries it."""
+"""A FAILED job with a torrent is not one: the health poll still retries it."""
+LONG_OUT_DAYS = 730
+"""An older film is out at home, even when TMDB only lists a reissue to come."""
+
+
+def _has_stopped(job: PipelineJob) -> bool:
+    return job.status in STOPPED_STATUSES or (
+        job.status is JobStatus.FAILED and job.torrent_hash is None
+    )
 
 
 def is_out_at_home(availability: MovieAvailability, today: date, fallback_days: int) -> bool:
     """TMDB lists no home release for many older films, so those count as out
     some time after the cinema."""
-    if availability.home_date is not None:
-        return availability.home_date <= today
-    cinema = availability.cinema_date
-    return cinema is not None and cinema + timedelta(days=fallback_days) <= today
+    home, cinema = availability.home_date, availability.cinema_date
+    if home is not None and home <= today:
+        return True
+    wait = LONG_OUT_DAYS if home is not None else fallback_days
+    return cinema is not None and cinema + timedelta(days=wait) <= today
+
+
+def is_not_out_yet(availability: MovieAvailability) -> bool:
+    """Known to be too early; without any date it could be either."""
+    return availability != MovieAvailability() and not is_out_at_home(
+        availability, datetime.now(UTC).date(), int(config.movie_home_fallback_days)
+    )
 
 
 def wanted_quality(
@@ -77,7 +94,7 @@ def movie_stage(movie: MovieFollowState, jobs: MovieJobs, store: JobStore) -> Mo
     current, cam = _job(store, jobs.job_id), _job(store, jobs.cam_job_id)
     has_cam = cam is not None and cam.status is JobStatus.DONE
     if jobs.job_id is not None:
-        if current is None or current.status in STOPPED_STATUSES:
+        if current is None or _has_stopped(current):
             return MovieStage.STOPPED
         if current.status is not JobStatus.DONE:
             return MovieStage.REPLACING if has_cam else MovieStage.DOWNLOADING
@@ -214,7 +231,7 @@ class MovieFollower:
         current = _job(self._store, jobs.job_id)
         if current is not None and current.status is JobStatus.DONE:
             # The service stopped between the two writes of a finished download.
-            note_finished(self._watchlist, current)
+            note_finished(self._watchlist, self._copies.with_recordings(current))
             jobs = self._watchlist.movie_jobs(item.tmdb_id)
             if jobs.cam_job_id is None:
                 return True
@@ -224,7 +241,7 @@ class MovieFollower:
         if jobs.cam_job_id is not None and (cam is None or cam.status is not JobStatus.DONE):
             return True
         for job in self._store.list_jobs_for_title(MediaType.MOVIE, item.tmdb_id):
-            if job.status not in STOPPED_STATUSES | {JobStatus.DONE}:
+            if not _has_stopped(job) and job.status is not JobStatus.DONE:
                 note_submitted(self._watchlist, job)
                 return True
         return False
@@ -240,27 +257,66 @@ class MovieFollower:
         wanted = wanted_quality(
             availability,
             movie.quality,
-            has_cam=bool(copies),
+            has_cam=bool(copies) or self._has_placed_cam(item.tmdb_id),
             today=now.date(),
             fallback_days=int(config.movie_home_fallback_days),
         )
-        found = await self._pick(item, movie, wanted) if wanted is not None else None
+        year = await self._year(item) if wanted is not None else None
+        found = await self._pick(item, movie, wanted, year) if wanted and year else None
         if not self._is_unchanged(item.tmdb_id, movie):
             return []  # not marked as checked, so the new options get their turn
         self._watchlist.mark_movie_checked(item.tmdb_id, now, availability)
         if found is None:
             return []
         request = pick_request(found, media_type=MediaType.MOVIE, tmdb_id=item.tmdb_id)
-        job = create_submitted_job(
-            self._store, request, replaces=[copy.file.path for copy in copies]
-        )
+        job = create_submitted_job(self._store, request, replaces=self._copies.as_replaced(copies))
         # Before it is sent: a refused download stops here until the user retries.
         note_submitted(self._watchlist, job, is_capture=wanted is ReleaseQuality.CAPTURE)
         job = await submit_job(
-            job, request, store=self._store, torrent=self._torrent, refuse_known=True
+            job,
+            request,
+            store=self._store,
+            torrent=self._torrent,
+            refuse_known=True,
+            is_wanted=lambda: self._is_wanted(item.tmdb_id, job.id),
         )
+        if job.status is JobStatus.DISMISSED:
+            self._forget(item.tmdb_id, job.id)
+            return []
         app_logger.info("Auto-download: %s submitted as job %s", item.title, job.id)
         return [job.release_name]
+
+    def _is_wanted(self, tmdb_id: int, job_id: str) -> bool:
+        item = self._watchlist.get(MediaType.MOVIE, tmdb_id)
+        return (
+            item is not None
+            and item.movie is not None
+            and not item.movie.paused
+            and self._watchlist.movie_jobs(tmdb_id).job_id == job_id
+        )
+
+    def _forget(self, tmdb_id: int, job_id: str) -> None:
+        """A download that was called off in time is no reason to stop."""
+        jobs = self._watchlist.movie_jobs(tmdb_id)
+        if jobs.job_id == job_id:
+            cam = jobs.cam_job_id if jobs.cam_job_id != job_id else None
+            self._watchlist.set_movie_jobs(tmdb_id, MovieJobs(None, cam))
+
+    def _has_placed_cam(self, tmdb_id: int) -> bool:
+        """Jellyfin may not list a recording yet that has just arrived."""
+        cam = _job(self._store, self._watchlist.movie_jobs(tmdb_id).cam_job_id)
+        return cam is not None and cam.status is JobStatus.DONE
+
+    async def _year(self, item: WatchlistItem) -> int | None:
+        """As TMDB has it now: a movie may be added before it has a date, or be
+        postponed. Without one an older film of the same name would do too."""
+        try:
+            title, year = await resolve_title_year(self._torrent, MediaType.MOVIE, item.tmdb_id)
+        except AppException:
+            title, year = "", 0
+        if not title and item.year and item.year.isdecimal():
+            return int(item.year)
+        return year or None
 
     def _is_unchanged(self, tmdb_id: int, before: MovieFollowState) -> bool:
         """A search takes a while: the user may have stopped, paused, changed or
@@ -284,16 +340,16 @@ class MovieFollower:
             raise
 
     async def _pick(
-        self, item: WatchlistItem, movie: MovieFollowState, wanted: ReleaseQuality
+        self, item: WatchlistItem, movie: MovieFollowState, wanted: ReleaseQuality, year: int
     ) -> dict[str, Any] | None:
         return await self._torrent.pick_torrent(
-            movie_query(item.title, item.year),
+            movie_query(item.title, year),
             media_type=MediaType.MOVIE,
             resolution=movie.resolution,
             min_seeders=int(config.follow_minimum_seeders),
             quality=wanted,
             title=item.title,
-            year=int(item.year) if item.year and item.year.isdecimal() else None,
+            year=year,
             # A recording is a stand-in: any resolution will do.
             fallback=True if wanted is ReleaseQuality.CAPTURE else None,
         )

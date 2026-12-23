@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `POST /download` takes `existing` (`ask`, `keep`, `replace`) for a movie that is in the library already. An old copy goes only once the new one is in (MickMarch/medialab#205).
 - Settings `preferred_resolution`, `movie_check_interval_hours` and `movie_home_fallback_days`.
 
+- `POST /download/best` answers `not_out_yet` for a movie before its home release, and searches an episode by the number releases use.
+
 ### Changed
 
 - A title is on the list to be downloaded; there are no bookmarks. Titles that were only saved become automatic downloads, paused, at the first start. Followed shows carry on unchanged (MickMarch/medialab#205).

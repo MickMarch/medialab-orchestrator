@@ -190,8 +190,10 @@ class LibraryService:
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
 
-    async def plan(self, selection: LibrarySelection) -> LibraryDeletionPlan:
-        return (await self._build(selection)).view
+    async def plan(
+        self, selection: LibrarySelection, *, spare_others: bool = False
+    ) -> LibraryDeletionPlan:
+        return (await self._build(selection, spare_others)).view
 
     async def files(self, item_id: str) -> LibraryFilesResponse:
         """What is left of a title, without waiting for Jellyfin to notice a deletion."""
@@ -223,10 +225,12 @@ class LibraryService:
             ]
         )
 
-    async def _build(self, selection: LibrarySelection) -> _Plan:
+    async def _build(self, selection: LibrarySelection, spare_others: bool = False) -> _Plan:
         found = await self._jellyfin.library_title_files(selection.item_id)
         titles = (await self._jellyfin.library_titles()).titles
-        return await asyncio.to_thread(self._resolve, selection, found.title, found.files, titles)
+        return await asyncio.to_thread(
+            self._resolve, selection, found.title, found.files, titles, spare_others
+        )
 
     def _resolve(
         self,
@@ -234,6 +238,7 @@ class LibraryService:
         title: LibraryTitle,
         files: list[LibraryFile],
         titles: list[LibraryTitle],
+        spare_others: bool,
     ) -> _Plan:
         root = media_root(title.media_type)
         view = LibraryDeletionPlan(
@@ -293,6 +298,7 @@ class LibraryService:
             only_known_videos=selection.season is not None
             or selection.path is not None
             or unplaced,
+            spare_others=spare_others,
         )
         target_keys = [path_key(target.relative_to(root).parts) for target in targets]
         if any(covers(target, other) for target in target_keys for other in kept):
@@ -341,12 +347,16 @@ class LibraryService:
         left = [p for p in _placed_paths(job) if p.exists() and not within_any(p, targets)]
         return None if left else job.torrent_hash
 
-    async def delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
+    async def delete(
+        self, request: LibraryDeleteRequest, *, spare_others: bool = False
+    ) -> LibraryDeleteResult:
         async with self._store.files_lock:
-            return await self._delete(request)
+            return await self._delete(request, spare_others)
 
-    async def _delete(self, request: LibraryDeleteRequest) -> LibraryDeleteResult:
-        plan = await self._build(request)
+    async def _delete(
+        self, request: LibraryDeleteRequest, spare_others: bool
+    ) -> LibraryDeleteResult:
+        plan = await self._build(request, spare_others)
         refusal = plan.view.refused
         if refusal is None and plan.view.fingerprint != request.fingerprint:
             refusal = PLAN_CHANGED

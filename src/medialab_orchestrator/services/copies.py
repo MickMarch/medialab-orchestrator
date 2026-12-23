@@ -2,7 +2,8 @@
 
 A cinema recording is only a stand-in, so a new download always replaces it;
 any other copy goes only when the user said so. The old files are written on
-the job when it is submitted and deleted once the new ones are in the library,
+the job when it is submitted, with size and date so that no other file that takes
+the name later goes in their place, and deleted once the new ones are in the library,
 through the same plan as a deletion on the Library page. What cannot go now
 stays on the job for a later try.
 """
@@ -24,15 +25,16 @@ from medialab_contracts import (
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.library import LibraryService, is_gone, local_path
+from medialab_orchestrator.services.library import LibraryService, local_path
 from medialab_orchestrator.services.media_files import is_video, media_root, path_key
 from medialab_orchestrator.services.metadata import ORPHAN_TMDB_ID
-from medialab_orchestrator.services.rename import CAM_LABEL, quality_label
+from medialab_orchestrator.services.rename import CAM_LABEL, is_certainly_cam, quality_label
 from medialab_orchestrator.store import (
     JobNotFoundError,
     JobStatus,
     JobStore,
     PipelineJob,
+    ReplacedFile,
     WatchlistStore,
 )
 
@@ -85,7 +87,7 @@ class LibraryCopies:
         def is_cam(file: LibraryFile) -> bool:
             # Without its extension, which may be .TS.
             stem = PureWindowsPath(file.path).stem
-            if stem.endswith(_CAM_SUFFIX) or is_cam_name(stem):
+            if stem.endswith(_CAM_SUFFIX) or is_certainly_cam(stem):
                 return True
             local = local_path(file.path, MediaType.MOVIE) if cams else None
             return local is not None and path_key(local.parts) in cams
@@ -111,7 +113,7 @@ class LibraryCopies:
 
     async def to_replace(
         self, media_type: MediaType, tmdb_id: int, existing: ExistingCopy | None
-    ) -> list[str]:
+    ) -> list[ReplacedFile]:
         """The files a new download of this title replaces. Raises 409 when the
         user has to choose first. ``None`` is a client that does not ask."""
         if media_type is not MediaType.MOVIE:
@@ -131,7 +133,34 @@ class LibraryCopies:
                 detail=IN_LIBRARY.format(copies=", ".join(map(str, real))),
             )
         going = copies if existing is ExistingCopy.REPLACE else [c for c in copies if c.is_cam]
-        return [copy.file.path for copy in going]
+        return self.as_replaced(going)
+
+    @staticmethod
+    def as_replaced(copies: list[Copy]) -> list[ReplacedFile]:
+        found = (local_path(copy.file.path, MediaType.MOVIE) for copy in copies)
+        return [ReplacedFile.of(path) for path in found if path is not None and path.is_file()]
+
+    def with_recordings(self, job: PipelineJob) -> PipelineJob:
+        """A finished movie also replaces the recordings medialab placed of it,
+        whether or not they were there, or listed, when it was submitted."""
+        if job.media_type is not MediaType.MOVIE or job.tmdb_id == ORPHAN_TMDB_ID:
+            return job
+        cam_id = self._watchlist.movie_jobs(job.tmdb_id).cam_job_id
+        if job.id == cam_id or is_cam_name(job.release_name):
+            return job
+        known = {file.path for file in job.replaces} | set(job.placed_paths)
+        found = [
+            ReplacedFile.of(path)
+            for other in self._store.list_jobs_for_title(MediaType.MOVIE, job.tmdb_id)
+            if other.status is JobStatus.DONE
+            and other.id != job.id
+            and (other.id == cam_id or is_certainly_cam(other.release_name))
+            for path in map(Path, other.placed_paths)
+            if str(path) not in known and is_video(path) and path.is_file()
+        ]
+        if not found:
+            return job
+        return self._store.update_job(job.id, replaces=[*job.replaces, *found])
 
     async def replace_old(self, job: PipelineJob) -> None:
         """Delete what a finished download replaces. Never raises."""
@@ -144,27 +173,32 @@ class LibraryCopies:
             return
         self._store.update_job(job.id, replaces=left)
 
-    async def _replace(self, job: PipelineJob) -> list[str]:
+    async def _replace(self, job: PipelineJob) -> list[ReplacedFile]:
         new = [Path(path) for path in job.placed_paths]
         if not any(is_video(path) for path in new) or not all(path.is_file() for path in new):
             app_logger.warning("Job %s: its files are not there, so the old copy stays.", job.id)
             return job.replaces
         new_keys = {path_key(path.parts) for path in new}
-        copies = {copy.file.path: copy for copy in await self.of_movie(job.tmdb_id)}
+        copies = {
+            path_key(local.parts): copy
+            for copy in await self.of_movie(job.tmdb_id)
+            if (local := local_path(copy.file.path, job.media_type)) is not None
+        }
         left = []
-        for path in job.replaces:
-            local = local_path(path, job.media_type)
-            if is_gone(path, job.media_type) or (local and path_key(local.parts) in new_keys):
+        for old in job.replaces:
+            key = path_key(Path(old.path).parts)
+            # The new file is there, so the drive is: what is missing is gone.
+            if key in new_keys or not old.is_still_there():
                 continue
-            copy = copies.get(path)
+            copy = copies.get(key)
             if copy is None or not await self._delete(job, copy, new_keys):
-                left.append(path)
+                left.append(old)
         return left
 
     async def _delete(self, job: PipelineJob, copy: Copy, new_keys: set[tuple[str, ...]]) -> bool:
         selection = LibrarySelection(item_id=copy.item_id, path=copy.file.path)
         try:
-            plan = await self._library.plan(selection)
+            plan = await self._library.plan(selection, spare_others=True)
             root = media_root(job.media_type)
             going = {path_key((root / name).parts) for name in plan.files}
             refusal = plan.refused or ("it includes the new one" if going & new_keys else None)
@@ -172,7 +206,8 @@ class LibraryCopies:
                 app_logger.warning("Job %s: the old copy stays: %s", job.id, refusal)
                 return False
             await self._library.delete(
-                LibraryDeleteRequest(**selection.model_dump(), fingerprint=plan.fingerprint)
+                LibraryDeleteRequest(**selection.model_dump(), fingerprint=plan.fingerprint),
+                spare_others=True,
             )
         except AppException as exc:
             app_logger.warning("Job %s: the old copy stays for now: %s", job.id, exc.detail)

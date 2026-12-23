@@ -391,6 +391,8 @@ class PipelineWorker:
         if job.status is not JobStatus.SCAN:
             return job
         done = self._notices.finish_job(job.id, config.media_notice_detail)
+        # Before the movie leaves the list, which knows its recording.
+        done = self._copies.with_recordings(done)
         self._note_finished(done)
         await self._copies.replace_old(done)
         return self._store.get_job_by_id(done.id)

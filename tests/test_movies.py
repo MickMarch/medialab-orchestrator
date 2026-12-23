@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from medialab_contracts import (
+    EpisodeNumber,
     LibraryFile,
     LibraryFilesResponse,
     LibraryTitle,
@@ -17,6 +18,7 @@ from medialab_contracts import (
     MovieQuality,
     MovieStage,
     ReleaseQuality,
+    ShowNumbering,
     WatchlistAddRequest,
 )
 
@@ -25,10 +27,12 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services.movies import (
     is_out_at_home,
     note_finished,
+    retry,
     wanted_quality,
     with_stage,
 )
-from medialab_orchestrator.store import JobStatus
+from medialab_orchestrator.services.rename import is_certainly_cam
+from medialab_orchestrator.store import JobStatus, ReplacedFile
 from medialab_orchestrator.store.watchlist import MovieJobs
 
 DUNE = 438631
@@ -47,6 +51,10 @@ DOWNLOAD = {"source_url": "magnet:?xt=urn:btih:abc", "media_type": "movie", "tmd
 BEST = {"media_type": "movie", "tmdb_id": DUNE, "title": "Dune", "year": 2021}
 
 
+def _detail(released: str) -> dict:
+    return {"data": {"title": "Dune", "release_date": released}}
+
+
 def _pick(name: str, resolution: str = "1080p") -> dict:
     return {
         "fileName": name,
@@ -61,7 +69,7 @@ def _pick(name: str, resolution: str = "1080p") -> dict:
 def movies(context, torrent_client, jellyfin_client):
     torrent_client.movie_availability.return_value = AT_HOME
     torrent_client.pick_torrent.return_value = _pick(HOME_NAME)
-    torrent_client.tmdb_detail.return_value = {"title": "Dune", "release_date": "2021-10-22"}
+    torrent_client.tmdb_detail.return_value = _detail("2021-10-22")
     torrent_client.download.side_effect = lambda **_: {"torrent_hash": f"{_next():040x}"}
     jellyfin_client.library_titles.return_value = LibraryTitlesResponse(titles=[])
     return context.follow_poller.movies
@@ -124,6 +132,10 @@ def disk(movies, tmp_path, jellyfin_client, mocker) -> Disk:
     mocker.patch.object(config, "media_mount_path", str(tmp_path))
     mocker.patch.object(config, "media_host_dir", "F:/Media")
     return Disk(tmp_path, jellyfin_client)
+
+
+def _names(job) -> list[str]:
+    return [Path(file.path).name for file in job.replaces]
 
 
 def _down() -> AppException:
@@ -345,7 +357,7 @@ async def test_the_home_release_replaces_the_recording(
     assert await movies.check(DUNE) == [HOME_NAME]
     assert _stage(watchlist, store) is MovieStage.REPLACING
     job = store.list_jobs()[0]
-    assert job.replaces == [f"{HOST}{FOLDER}\\{file}"]
+    assert _names(job) == [file]
 
     copies = context.follow_poller.copies
     await copies.replace_old(job)
@@ -370,8 +382,6 @@ async def test_a_failed_home_release_keeps_the_recording(
     store.update_job(store.list_jobs()[0].id, status=JobStatus.NEEDS_ATTENTION)
     assert _stage(watchlist, store) is MovieStage.STOPPED
     assert disk.names() == ["Dune.mkv"]
-    from medialab_orchestrator.services.movies import retry
-
     retry(watchlist, store, DUNE)
     assert watchlist.movie_jobs(DUNE) == MovieJobs(None, cam.id)
     assert await movies.check(DUNE) == [HOME_NAME]
@@ -399,7 +409,7 @@ def replacing(disk, store):
             release_name=HOME_NAME,
             media_type=MediaType.MOVIE,
             tmdb_id=DUNE,
-            replaces=[f"{HOST}{FOLDER}\\{old}"],
+            replaces=[ReplacedFile.of(disk.root / old)],
         )
         return store.update_job(job.id, status=JobStatus.DONE, placed_paths=placed)
 
@@ -465,7 +475,7 @@ def test_download_with_copies(app_client, disk, store, existing, status, replace
         assert store.list_jobs() == []
     else:
         job = store.list_jobs()[0]
-        assert job.replaces == [f"{HOST}{FOLDER}\\{name}" for name in replaced]
+        assert _names(job) == replaced
 
 
 def test_only_a_recording_is_replaced_without_asking(app_client, disk, store):
@@ -615,3 +625,192 @@ async def test_a_known_release_stops_the_movie_until_retry(
     torrent_client.download.assert_not_awaited()
     item = with_stage(watchlist.get(MediaType.MOVIE, DUNE), watchlist, store)
     assert item.movie.stage is MovieStage.STOPPED
+
+
+# --- what the review found ---
+
+
+async def test_another_file_that_took_the_name_is_not_replaced(context, disk, replacing):
+    disk.add("Dune - CAM.mkv")
+    job = replacing("Dune - CAM.mkv")
+    (disk.root / "Dune - CAM.mkv").write_text("a different film altogether")
+    disk.listed()
+    await context.follow_poller.copies.replace_old(job)
+    assert disk.names() == ["Dune - 1080p.mkv", "Dune - CAM.mkv"]
+
+
+@pytest.mark.parametrize("other", ["Score.flac", "Dune 2.rar", "notes.pdf"])
+async def test_replacing_leaves_files_that_are_not_the_movie(
+    context, disk, store, jellyfin_client, other
+):
+    (disk.root / "old").mkdir()
+    old = disk.root / "old" / "Dune.mkv"
+    old.write_text("old")
+    (disk.root / "old" / other).write_text("mine")
+    placed = disk.add("Dune - 1080p.mkv")
+    listed = jellyfin_client.library_title_files.return_value
+    listed.files.append(LibraryFile(path=f"{HOST}{FOLDER}\\old\\Dune.mkv", size_bytes=3))
+    job = store.create_job(
+        release_name=HOME_NAME,
+        media_type=MediaType.MOVIE,
+        tmdb_id=DUNE,
+        replaces=[ReplacedFile.of(old)],
+    )
+    job = store.update_job(job.id, status=JobStatus.DONE, placed_paths=placed)
+    await context.follow_poller.copies.replace_old(job)
+    assert not old.exists()
+    assert (disk.root / "old" / other).exists()
+
+
+async def test_a_recording_finished_after_the_home_release_was_started_goes_too(
+    movies, follow, disk, torrent_client, watchlist, store, context
+):
+    await _with_cam(movies, follow, disk, torrent_client, watchlist, store, "Dune.mkv")
+    home = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    placed = disk.add("Dune - 1080p.mkv")
+    home = store.update_job(home.id, status=JobStatus.DONE, placed_paths=placed)
+    copies = context.follow_poller.copies
+    home = copies.with_recordings(home)
+    assert _names(home) == ["Dune.mkv"]
+    await copies.replace_old(home)
+    assert disk.names() == ["Dune - 1080p.mkv"]
+
+
+async def test_a_recording_never_replaces_another(disk, store, context):
+    placed = disk.add("Dune - CAM.mkv")
+    old = store.create_job(release_name=CAM_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    store.update_job(old.id, status=JobStatus.DONE, placed_paths=placed)
+    new = store.create_job(release_name=CAM_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    new = store.update_job(new.id, status=JobStatus.DONE, placed_paths=disk.add("Dune - 2.mkv"))
+    assert context.follow_poller.copies.with_recordings(new).replaces == []
+
+
+async def test_a_recording_jellyfin_does_not_list_yet_is_not_fetched_twice(
+    movies, follow, disk, torrent_client, watchlist, store, jellyfin_client
+):
+    await _with_cam(movies, follow, disk, torrent_client, watchlist, store, "Dune.mkv")
+    jellyfin_client.library_titles.return_value = LibraryTitlesResponse(titles=[])
+    assert await movies.check(DUNE) == []
+
+
+@pytest.mark.parametrize(("released", "year"), [("2022-01-02", 2022), ("", None)])
+async def test_the_year_is_asked_when_searching(movies, follow, torrent_client, released, year):
+    follow()
+    torrent_client.tmdb_detail.return_value = _detail(released)
+    assert await movies.check(DUNE) == ([HOME_NAME] if year else [])
+    if year:
+        assert torrent_client.pick_torrent.await_args.kwargs["year"] == year
+    else:
+        torrent_client.pick_torrent.assert_not_awaited()
+
+
+async def test_the_stored_year_serves_when_tmdb_is_down(movies, follow, torrent_client):
+    follow()
+    torrent_client.tmdb_detail.side_effect = _down()
+    assert await movies.check(DUNE) == [HOME_NAME]
+    assert torrent_client.pick_torrent.await_args.kwargs["year"] == 2021
+
+
+async def test_a_stop_during_the_search_is_heeded(
+    movies, follow, torrent_client, watchlist, mocker
+):
+    follow()
+
+    def pause(*_args):
+        watchlist.set_paused(MediaType.MOVIE, DUNE, True)
+        return ("Dune", 2021)
+
+    mocker.patch("medialab_orchestrator.services.download.resolve_title_year", side_effect=pause)
+    assert await movies.check(DUNE) == []
+    torrent_client.download.assert_not_awaited()
+    assert watchlist.movie_jobs(DUNE) == MovieJobs(None, None)
+
+
+async def test_a_failed_job_without_a_torrent_counts_as_stopped(movies, follow, watchlist, store):
+    follow()
+    await movies.check(DUNE)
+    job = store.list_jobs()[0]
+    store.release_hash(job.id)
+    store.update_job(job.id, status=JobStatus.FAILED)
+    assert _stage(watchlist, store) is MovieStage.STOPPED
+
+
+async def test_retry_can_take_the_release_that_failed(
+    movies, follow, watchlist, store, torrent_client
+):
+    follow()
+    known = "ab" * 20
+    torrent_client.pick_torrent.return_value = _pick(HOME_NAME) | {
+        "fileUrl": f"magnet:?xt=urn:btih:{known}"
+    }
+    torrent_client.download.side_effect = None
+    torrent_client.download.return_value = {"torrent_hash": known}
+    await movies.check(DUNE)
+    first = store.list_jobs()[0]
+    store.update_job(first.id, status=JobStatus.NEEDS_ATTENTION)
+    retry(watchlist, store, DUNE)
+    assert await movies.check(DUNE) == [HOME_NAME]
+    assert store.get_job_by_id(first.id).status is JobStatus.DISMISSED
+    assert store.get_job_by_hash(known).id != first.id
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_torrent_file_added_again_by_mistake_is_removed(
+    app_client, movies, store, torrent_client, gone
+):
+    known = "ab" * 20
+    owner = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    store.stamp_hash(owner.id, known)
+    seeding = {"seeding_removed_at": "2026-01-01T00:00:00+00:00"} if gone else {}
+    store.update_job(owner.id, status=JobStatus.DONE, **seeding)
+    torrent_client.download.side_effect = None
+    torrent_client.download.return_value = {"torrent_hash": known}
+    body = DOWNLOAD | {"source_url": "https://tracker.example/dune.torrent"}
+    assert app_client.post("/api/v1/download", json=body).status_code == 409
+    assert torrent_client.remove_transfer.await_count == int(gone)
+
+
+def test_best_download_before_the_home_release(app_client, movies, torrent_client):
+    torrent_client.movie_availability.return_value = IN_CINEMAS
+    body = app_client.post("/api/v1/download/best", json=BEST).json()
+    assert (body["not_out_yet"], body["job_id"], body["offer"]) == (True, None, None)
+    torrent_client.pick_torrent.assert_not_awaited()
+
+
+def test_best_download_goes_on_when_tmdb_is_down(app_client, movies, torrent_client):
+    torrent_client.movie_availability.side_effect = _down()
+    assert app_client.post("/api/v1/download/best", json=BEST).json()["job_id"]
+
+
+def test_best_download_searches_the_number_releases_use(app_client, movies, torrent_client, store):
+    number = EpisodeNumber(season=1, episode=27, release_season=2, release_episode=1, absolute=27)
+    torrent_client.show_numbering.side_effect = None
+    torrent_client.show_numbering.return_value = ShowNumbering(
+        tmdb_id=DUNE, group_id="g", episodes=[number]
+    )
+    body = BEST | {"media_type": "show", "season": 1, "episode": 27}
+    assert app_client.post("/api/v1/download/best", json=body).json()["job_id"]
+    call = torrent_client.pick_torrent.await_args.kwargs
+    assert (call["season"], call["episode"], call["absolute"]) == (2, 1, 27)
+    job = store.list_jobs()[0]
+    assert (job.season, job.episode) == (1, 27)
+
+
+def test_an_old_film_with_a_reissue_to_come_is_out():
+    old = MovieAvailability(cinema_date=TODAY - timedelta(days=9000), home_date=FUTURE)
+    assert is_out_at_home(old, TODAY, FALLBACK_DAYS)
+
+
+def test_an_unknown_resolution_is_refused(app_client, movies, follow):
+    follow()
+    body = {"quality": "home", "resolution": "999p"}
+    assert app_client.put(f"{BASE}/follow", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("tag", ["WEB.SCR", "WEBSCREENER", "HDTSRip", "DVDScr", "HDCAM"])
+def test_recordings_are_known_by_name(tag):
+    assert is_certainly_cam(f"Dune.2021.{tag}.1080p")
+
+
+def test_a_tag_that_can_mean_something_else_does_not_delete():
+    assert not is_certainly_cam("Dune (2021) TC")

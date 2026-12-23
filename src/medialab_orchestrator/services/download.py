@@ -8,7 +8,7 @@ response.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from fastapi import status as fastapi_status
@@ -26,6 +26,7 @@ from medialab_orchestrator.store import (
     JobStatus,
     JobStore,
     PipelineJob,
+    ReplacedFile,
 )
 
 _RESPONSE_HASH_KEY = "torrent_hash"
@@ -33,6 +34,7 @@ _RESPONSE_HASH_KEY = "torrent_hash"
 _PICK_NAME_KEY = "fileName"
 _PICK_URL_KEY = "fileUrl"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
+_GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
 ALREADY_DOWNLOADED = (
     "Medialab already has this release ({name}), so it was not downloaded again. "
     "Choose another one, or use Redo on its job."
@@ -44,7 +46,7 @@ def create_submitted_job(
     payload: DownloadRequest,
     *,
     redo_of: str | None = None,
-    replaces: Iterable[str] = (),
+    replaces: Iterable[ReplacedFile] = (),
 ) -> PipelineJob:
     """The ``DOWNLOAD_SUBMITTED`` row for a download request, before any
     downstream call. Completion overwrites ``release_name`` with the on-disk name."""
@@ -66,6 +68,7 @@ async def submit_job(
     store: JobStore,
     torrent: TorrentDownloaderClient,
     refuse_known: bool = False,
+    is_wanted: Callable[[], bool] | None = None,
 ) -> PipelineJob:
     """Resolve the title best effort, forward the download, stamp the hash.
 
@@ -77,7 +80,8 @@ async def submit_job(
     orphan-inserts, and the health poll flags the hashless row after the grace
     period. A refused download flags the row and re-raises. ``refuse_known``
     also refuses a release that another job has, before it is downloaded when
-    the source tells its hash.
+    the source tells its hash; one that came to nothing gives its torrent up.
+    ``is_wanted`` is asked last, since the lookup before it takes a while.
     """
     try:
         title, year = await resolve_title_year(torrent, payload.media_type, payload.tmdb_id)
@@ -86,9 +90,11 @@ async def submit_job(
     except AppException as exc:
         app_logger.warning("Title resolve at submit failed for %s: %s", job.id, exc.detail)
 
+    if is_wanted is not None and not is_wanted():
+        return store.update_job(job.id, status=JobStatus.DISMISSED)
     try:
         if refuse_known:
-            _refuse_known(store, payload.source_url)
+            _refuse_known(store, job, payload.source_url)
         result = await torrent.download(
             source_url=payload.source_url,
             media_type=payload.media_type,
@@ -104,6 +110,8 @@ async def submit_job(
         raise
     torrent_hash = result.get(_RESPONSE_HASH_KEY) if isinstance(result, dict) else None
     if torrent_hash:
+        if refuse_known:
+            _take_over(store, job, torrent_hash)
         try:
             job = store.stamp_hash(job.id, torrent_hash)
         except HashInUseError as exc:
@@ -111,21 +119,56 @@ async def submit_job(
             # tracks. Fail this job with the pointer instead of a 500: the
             # existing job carries the download.
             app_logger.warning("Download %s: %s", job.id, exc)
-            job = store.update_job(job.id, status=JobStatus.FAILED, last_error=str(exc))
+            job = store.update_job(job.id, status=JobStatus.NEEDS_ATTENTION, last_error=str(exc))
             if refuse_known:
-                raise _already_downloaded(store.get_job_by_id(exc.job_id)) from exc
+                owner = store.get_job_by_id(exc.job_id)
+                await _undo_add(torrent, owner, torrent_hash)
+                raise _already_downloaded(owner) from exc
     return job
 
 
-def _refuse_known(store: JobStore, source_url: str) -> None:
+def _refuse_known(store: JobStore, job: PipelineJob, source_url: str) -> None:
     found = _MAGNET_HASH.search(source_url)
     if found is None:
         return
+    owner = _owner(store, found[1])
+    if owner is not None and not _gives_way(owner, job):
+        raise _already_downloaded(owner)
+
+
+def _owner(store: JobStore, torrent_hash: str) -> PipelineJob | None:
     try:
-        owner = store.get_job_by_hash(found[1])
+        return store.get_job_by_hash(torrent_hash)
     except JobNotFoundError:
+        return None
+
+
+def _gives_way(owner: PipelineJob, job: PipelineJob) -> bool:
+    """An earlier try at the same title that came to nothing."""
+    return (
+        owner.status in _GIVEN_UP
+        and not owner.placed_paths
+        and (owner.media_type, owner.tmdb_id) == (job.media_type, job.tmdb_id)
+    )
+
+
+def _take_over(store: JobStore, job: PipelineJob, torrent_hash: str) -> None:
+    owner = _owner(store, torrent_hash)
+    if owner is not None and _gives_way(owner, job):
+        store.release_hash(owner.id)
+        store.update_job(owner.id, status=JobStatus.DISMISSED)
+
+
+async def _undo_add(
+    torrent: TorrentDownloaderClient, owner: PipelineJob, torrent_hash: str
+) -> None:
+    """The torrent of a finished job had left qBittorrent, so it was just added."""
+    if owner.status is not JobStatus.DONE or owner.seeding_removed_at is None:
         return
-    raise _already_downloaded(owner)
+    try:
+        await torrent.remove_transfer(torrent_hash)
+    except AppException as exc:
+        app_logger.warning("Torrent %s not removed again: %s", torrent_hash, exc.detail)
 
 
 def _already_downloaded(owner: PipelineJob) -> AppException:

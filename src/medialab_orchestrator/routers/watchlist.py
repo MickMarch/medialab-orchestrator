@@ -131,7 +131,7 @@ async def remove_from_watchlist(
     "/movie/{tmdb_id}/follow",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Download a listed movie automatically, or change its options. Starts it if paused.",
+    summary="Download a listed movie automatically, or change its options without resuming it.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)

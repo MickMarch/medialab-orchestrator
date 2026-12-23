@@ -23,10 +23,9 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.media_files import (
-    WORTHLESS_ALONE,
     companions,
-    contents_of,
     folders_down_to,
+    holds_only,
     is_video,
     leads_outside,
     listing,
@@ -118,20 +117,6 @@ def remove_path(path: Path, root: Path) -> None:
         path.unlink()
 
 
-def _holds_only(folder: Path, going: set[Path]) -> bool:
-    """Nothing would be missed besides what goes anyway. An archive or music
-    next to a video would be, and so would what cannot be read."""
-    try:
-        contents = contents_of(folder)
-    except OSError:
-        return False
-    return not contents.has_links and all(
-        not going.isdisjoint([file, *file.parents])
-        or (file.suffix.lower() in WORTHLESS_ALONE and not is_video(file))
-        for file in contents.files
-    )
-
-
 def _placed_targets(placed: list[str], root: Path) -> list[Path]:
     """What goes with these files: the outermost folder that holds nothing else
     of use, or each video with its own subtitles, pictures and metadata."""
@@ -150,7 +135,7 @@ def _placed_targets(placed: list[str], root: Path) -> list[Path]:
             (
                 folder
                 for folder in folders_down_to(video, root)
-                if not leads_outside(folder, root) and _holds_only(folder, going)
+                if not leads_outside(folder, root) and holds_only(folder, going)
             ),
             None,
         )

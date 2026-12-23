@@ -11,13 +11,20 @@ from medialab_contracts import (
     BestDownloadResult,
     DownloadOffer,
     MediaType,
+    MovieAvailability,
 )
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
+from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
-from medialab_orchestrator.services.movies import movie_query, note_submitted
+from medialab_orchestrator.services.metadata import resolve_title_year
+from medialab_orchestrator.services.movies import is_not_out_yet, movie_query, note_submitted
+from medialab_orchestrator.services.numbering import (
+    fetch_numbering,
+    numbering_group,
+)
 from medialab_orchestrator.store import JobStore, WatchlistStore
 
 
@@ -26,6 +33,14 @@ def preferred_resolution(request: BestDownloadRequest, watchlist: WatchlistStore
     item = watchlist.get(request.media_type, request.tmdb_id)
     options = (item.movie or item.follow) if item is not None else None
     return options.resolution if options is not None else str(config.preferred_resolution)
+
+
+async def _availability(torrent: TorrentDownloaderClient, tmdb_id: int) -> MovieAvailability:
+    """No dates when TMDB cannot tell: the user asked, so that is no reason to refuse."""
+    try:
+        return await torrent.movie_availability(tmdb_id)
+    except AppException:
+        return MovieAvailability()
 
 
 async def download_best(
@@ -39,17 +54,36 @@ async def download_best(
     replaces = await copies.to_replace(request.media_type, request.tmdb_id, request.existing)
     resolution = preferred_resolution(request, watchlist)
 
+    year, season, episode, absolute = request.year, request.season, request.episode, None
+    if request.media_type is MediaType.MOVIE:
+        if is_not_out_yet(await _availability(torrent, request.tmdb_id)):
+            return BestDownloadResult(resolution=resolution, not_out_yet=True)
+        if year is None:
+            # Without it an older film of the same name would do too.
+            _, year = await resolve_title_year(torrent, request.media_type, request.tmdb_id)
+            if not year:
+                return BestDownloadResult(resolution=resolution)
+    elif season is not None and episode is not None:
+        item = watchlist.get(MediaType.SHOW, request.tmdb_id)
+        group = numbering_group(item.follow if item is not None else None)
+        numbering = await fetch_numbering(torrent, request.tmdb_id, group)
+        number = numbering.for_canonical(season, episode) if numbering is not None else None
+        if number is not None and numbering is not None and numbering.is_mapped:
+            absolute = number.absolute
+            season, episode = number.release_season, number.release_episode
+
     async def pick(*, fallback: bool) -> dict[str, Any] | None:
         is_movie = request.media_type is MediaType.MOVIE
-        query = movie_query(request.title, request.year) if is_movie else request.title
+        query = movie_query(request.title, year) if is_movie else request.title
         return await torrent.pick_torrent(
             query,
             media_type=request.media_type,
-            season=request.season,
-            episode=request.episode,
+            season=season,
+            episode=episode,
+            absolute=absolute,
             resolution=resolution,
             title=request.title,
-            year=request.year,
+            year=year,
             fallback=fallback,
         )
 
