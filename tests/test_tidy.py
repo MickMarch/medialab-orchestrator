@@ -54,7 +54,7 @@ class Jellyfin:
 
     async def library_files_of_all(self) -> LibraryListingResponse:
         titles = []
-        for folder in sorted(p for p in self.movies.iterdir() if p.is_dir()):
+        for folder in sorted(p for p in self.movies.glob("*") if p.is_dir()):
             videos = sorted(folder.glob("*.mkv"))
             name = re.split(r"[ .]", folder.name)[0]
             if not videos or name not in KNOWN or (self.blind and "tmdbid" in folder.name):
@@ -485,6 +485,77 @@ async def test_continuing_does_not_move_or_book_twice(media, service, jellyfin, 
         [path] = store.get_job_by_id(job_id).placed_paths
         assert Path(path).read_text() == name
     assert (await service.preview()).titles == []
+
+
+@pytest.mark.parametrize("then", ["resume", "undo"])
+@pytest.mark.parametrize("undoing", [False, True])
+@pytest.mark.parametrize("at", range(1, 4))
+async def test_a_crash_before_a_move_was_counted(
+    media, store, torrent_client, jellyfin, service, monkeypatch, at, undoing, then
+):
+    before = _library(media)
+    if undoing:
+        await _all(service)
+
+    class Crash(BaseException):
+        pass
+
+    calls, real = [], TidyStore.set_done
+
+    def set_done(self, row_id, done):
+        calls.append(done)
+        if len(calls) == at:
+            raise Crash
+        real(self, row_id, done)
+
+    monkeypatch.setattr(TidyStore, "set_done", set_done)
+    with pytest.raises(Crash):
+        if undoing:
+            await service.undo()
+            await service._task
+        else:
+            await _all(service)
+    monkeypatch.setattr(TidyStore, "set_done", real)
+    again = _service(store, torrent_client, jellyfin)
+    await getattr(again, then)()
+    await again._task
+    assert not again.last_run().stopped
+    if undoing or then == "undo":
+        assert _files(media) == before
+    else:
+        assert all("tmdbid" in name for name in _files(media))
+
+
+@pytest.mark.parametrize("empty", [True, False])
+async def test_undo_without_the_drive_changes_nothing(media, service, empty):
+    before = _library(media)
+    await _all(service)
+    away = (media / "Movies").rename(media / "away")
+    if empty:
+        (media / "Movies").mkdir()
+    await service.undo()
+    await service._task
+    assert TidyState.UNDONE not in _states(service) and service.last_run().stopped
+    if empty:
+        (media / "Movies").rmdir()
+    away.rename(media / "Movies")
+    await service.resume()
+    await service._task
+    assert _states(service) == [TidyState.UNDONE] * 2
+    assert _files(media) == before
+
+
+async def test_play_states_that_do_not_stick_are_reported(media, service, jellyfin):
+    _library(media)
+    jellyfin.states[jellyfin.item_id(media / "Movies/Dune.2021.1080p-GRP")] = [HALFWAY]
+
+    async def forget(item_id, states):
+        return PlayStatesRestoreResult(restored=len(states))
+
+    jellyfin.restore_play_states = forget
+    await _all(service)
+    run = service.last_run()
+    assert run.stopped == tidy_module.SOME_NOT_RESTORED and run.titles[0].detail
 
 
 @pytest.mark.parametrize("deleted", ["all", "one"])

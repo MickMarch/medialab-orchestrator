@@ -95,6 +95,7 @@ SOME_NOT_RESTORED = (
     "Not every watched mark or position could be put back. The titles are listed here. "
     "Continue goes on with the rest."
 )
+NO_MEDIA = "The media folder is empty or missing. Is its drive connected?"
 GONE = "No longer there: {names}"
 
 _PENDING = {
@@ -358,6 +359,7 @@ class TidyService:
     def _why_not(self, row: TidyRow, undoing: bool, in_torrents: set[str]) -> str | None:
         record = row.record
         root, target = Path(record.root), Path(record.target)
+        _check_media(root)
         folders = [Path(folder) for folder in record.folders]
         moves = _moves(record)
         if _in_torrent(in_torrents, root, [*folders, target], [*moves, *(m[::-1] for m in moves)]):
@@ -548,6 +550,7 @@ class TidyService:
                     found = await asyncio.to_thread(_found, row.record, listed, run.undoing)
                     if found is None:
                         continue
+                    await asyncio.to_thread(_check_media, Path(row.record.root))
                     left = await self._restore(row, found)
                     attempts[row.id] += 1
                     # Read back once more: Jellyfin may still be replacing the item.
@@ -572,7 +575,7 @@ class TidyService:
 
     async def _restore(self, row: TidyRow, found: dict[str, str]) -> int | None:
         """Puts play states back on the item each old one has become. None when
-        there was nothing left to put back, else how many are still missing."""
+        all of them were there already, else how many were not."""
         missing = restored = 0
         for item_id in dict.fromkeys(found.values()):
             items = [item for item in row.record.items if found.get(item.item_id) == item_id]
@@ -581,7 +584,13 @@ class TidyService:
                 result = await self._jellyfin.restore_play_states(item_id, states)
                 missing += len(result.missing)
                 restored += result.restored
-        return missing if missing or restored else None
+        return missing + restored or None
+
+
+def _check_media(root: Path) -> None:
+    """Without its drive, every title would look as if it had been deleted."""
+    if not root.is_dir() or not any(root.iterdir()):
+        raise _refuse(NO_MEDIA)
 
 
 def _fold(path: Path) -> str:

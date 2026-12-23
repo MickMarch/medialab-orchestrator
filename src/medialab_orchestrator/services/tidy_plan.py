@@ -61,7 +61,7 @@ KEPT_BEHIND = "{name} stays in the old folder: the new one has its own"
 _LABELS = {"4K": "2160p", "SD": ""}
 """Jellyfin's measured quality, for a name that does not tell."""
 _LABEL_SEPARATOR = " - "
-_GIVEN_LABEL = re.compile(r"\d{3,4}p( \(\d+\))?|Copy \d+", re.IGNORECASE)
+_GIVEN_LABEL = re.compile(r"\d{3,4}[pi]( \(\d+\))?|Copy \d+", re.IGNORECASE)
 """A label medialab gives an episode. Anything else there is an episode title."""
 _COMPANION_SEPARATORS = (".", "-")
 _TRICKPLAY = ".trickplay"

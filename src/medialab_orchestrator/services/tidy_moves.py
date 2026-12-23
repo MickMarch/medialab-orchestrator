@@ -43,6 +43,7 @@ def go(moves: Sequence[Move], done: int, end: int, on_move: OnMove) -> list[str]
     """From ``done`` moves made to ``end``. Returns the names of files that are
     not there any more, which is no reason to stop."""
     gone = []
+    done = _as_on_disk(moves, done, on_move)
     while done != end:
         forward = end > done
         old, new = moves[done] if forward else moves[done - 1][::-1]
@@ -50,10 +51,25 @@ def go(moves: Sequence[Move], done: int, end: int, on_move: OnMove) -> list[str]
             _move(old, new)
         elif not os.path.lexists(new):
             gone.append(old.name)
-        # Already at its new name: it was moved right before a crash.
         done += 1 if forward else -1
         on_move((old, new), done)
     return gone
+
+
+def _as_on_disk(moves: Sequence[Move], done: int, on_move: OnMove) -> int:
+    """A crash right after a move leaves the count one behind, in the direction
+    it went. Only the files tell which."""
+    if done < len(moves) and _is_at(moves[done][1], moves[done][0]):
+        on_move(moves[done], done + 1)
+        return done + 1
+    if done and _is_at(moves[done - 1][0], moves[done - 1][1]):
+        on_move(moves[done - 1][::-1], done - 1)
+        return done - 1
+    return done
+
+
+def _is_at(here: Path, not_here: Path) -> bool:
+    return os.path.lexists(here) and not os.path.lexists(not_here)
 
 
 def _move(old: Path, new: Path) -> None:
