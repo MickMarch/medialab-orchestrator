@@ -231,7 +231,7 @@ class MovieFollower:
         current = _job(self._store, jobs.job_id)
         if current is not None and current.status is JobStatus.DONE:
             # The service stopped between the two writes of a finished download.
-            note_finished(self._watchlist, self._copies.with_recordings(current))
+            note_finished(self._watchlist, self._copies.note_finished(current))
             jobs = self._watchlist.movie_jobs(item.tmdb_id)
             if jobs.cam_job_id is None:
                 return True

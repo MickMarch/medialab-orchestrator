@@ -340,6 +340,7 @@ async def _with_cam(movies, follow, disk, torrent_client, watchlist, store, file
     assert _stage(watchlist, store) is MovieStage.DOWNLOADING
     cam = store.list_jobs()[0]
     cam = store.update_job(cam.id, status=JobStatus.DONE, placed_paths=disk.add(file))
+    cam = movies._copies.note_finished(cam)
     note_finished(watchlist, cam)
     return cam
 
@@ -670,7 +671,7 @@ async def test_a_recording_finished_after_the_home_release_was_started_goes_too(
     placed = disk.add("Dune - 1080p.mkv")
     home = store.update_job(home.id, status=JobStatus.DONE, placed_paths=placed)
     copies = context.follow_poller.copies
-    home = copies.with_recordings(home)
+    home = copies.note_finished(home)
     assert _names(home) == ["Dune.mkv"]
     await copies.replace_old(home)
     assert disk.names() == ["Dune - 1080p.mkv"]
@@ -682,7 +683,7 @@ async def test_a_recording_never_replaces_another(disk, store, context):
     store.update_job(old.id, status=JobStatus.DONE, placed_paths=placed)
     new = store.create_job(release_name=CAM_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
     new = store.update_job(new.id, status=JobStatus.DONE, placed_paths=disk.add("Dune - 2.mkv"))
-    assert context.follow_poller.copies.with_recordings(new).replaces == []
+    assert context.follow_poller.copies.note_finished(new).replaces == []
 
 
 async def test_a_recording_jellyfin_does_not_list_yet_is_not_fetched_twice(
@@ -814,3 +815,30 @@ def test_recordings_are_known_by_name(tag):
 
 def test_a_tag_that_can_mean_something_else_does_not_delete():
     assert not is_certainly_cam("Dune (2021) TC")
+
+
+async def test_a_file_put_in_place_of_the_recording_is_the_users(
+    movies, follow, disk, torrent_client, watchlist, store, context
+):
+    await _with_cam(movies, follow, disk, torrent_client, watchlist, store, "Dune.mkv")
+    (disk.root / "Dune.mkv").write_text("my own better copy")
+    disk.listed()
+    torrent_client.movie_availability.return_value = AT_HOME
+    torrent_client.pick_torrent.return_value = _pick(HOME_NAME)
+    assert await movies.check(DUNE) == []
+    assert watchlist.get(MediaType.MOVIE, DUNE) is None
+
+    home = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
+    placed = disk.add("Dune - 1080p.mkv")
+    home = store.update_job(home.id, status=JobStatus.DONE, placed_paths=placed)
+    assert context.follow_poller.copies.note_finished(home).replaces == []
+
+
+def test_a_copy_that_cannot_be_replaced_says_so(app_client, disk, store, jellyfin_client):
+    (disk.root / "BDMV").mkdir()
+    files = jellyfin_client.library_title_files
+    disk.listed()
+    files.return_value.files.append(LibraryFile(path=f"{HOST}{FOLDER}\\BDMV", size_bytes=3))
+    response = app_client.post("/api/v1/download", json=DOWNLOAD | {"existing": "replace"})
+    assert (response.status_code, response.json()["code"]) == (409, "COPY_NOT_REPLACEABLE")
+    assert store.list_jobs() == []

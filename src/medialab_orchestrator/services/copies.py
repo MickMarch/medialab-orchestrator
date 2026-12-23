@@ -41,6 +41,10 @@ from medialab_orchestrator.store import (
 _BYTES_PER_GB = 1024**3
 _CAM_SUFFIX = f" - {CAM_LABEL}"
 """How medialab names a recording, also where the title has no year."""
+NOT_REPLACEABLE = (
+    "The copy in the library is a disc folder, or its file was not found, so it cannot be"
+    " replaced. Delete it on the Library page, or keep both."
+)
 IN_LIBRARY = "This movie is in the library already: {copies}."
 
 
@@ -109,7 +113,7 @@ class LibraryCopies:
             job = self._store.get_job_by_id(job_id)
         except JobNotFoundError:
             return set()
-        return {path_key(Path(path).parts) for path in job.placed_paths}
+        return {path_key(path.parts) for path in _recordings(job)}
 
     async def to_replace(
         self, media_type: MediaType, tmdb_id: int, existing: ExistingCopy | None
@@ -133,21 +137,31 @@ class LibraryCopies:
                 detail=IN_LIBRARY.format(copies=", ".join(map(str, real))),
             )
         going = copies if existing is ExistingCopy.REPLACE else [c for c in copies if c.is_cam]
-        return self.as_replaced(going)
+        files = self.as_replaced(going)
+        if existing is ExistingCopy.REPLACE and len(files) < len(going):
+            raise AppException(
+                status_code=fastapi_status.HTTP_409_CONFLICT,
+                code=ErrorCode.COPY_NOT_REPLACEABLE,
+                detail=NOT_REPLACEABLE,
+            )
+        return files
 
     @staticmethod
     def as_replaced(copies: list[Copy]) -> list[ReplacedFile]:
         found = (local_path(copy.file.path, MediaType.MOVIE) for copy in copies)
         return [ReplacedFile.of(path) for path in found if path is not None and path.is_file()]
 
-    def with_recordings(self, job: PipelineJob) -> PipelineJob:
-        """A finished movie also replaces the recordings medialab placed of it,
-        whether or not they were there, or listed, when it was submitted."""
+    def note_finished(self, job: PipelineJob) -> PipelineJob:
+        """A finished recording is noted as it was placed. Any other finished
+        movie also replaces the recordings medialab placed of it, whether or not
+        they were there, or listed, when it was submitted."""
         if job.media_type is not MediaType.MOVIE or job.tmdb_id == ORPHAN_TMDB_ID:
             return job
         cam_id = self._watchlist.movie_jobs(job.tmdb_id).cam_job_id
         if job.id == cam_id or is_cam_name(job.release_name):
-            return job
+            placed = [Path(path) for path in job.placed_paths]
+            videos = [ReplacedFile.of(p) for p in placed if is_video(p) and p.is_file()]
+            return self._store.update_job(job.id, recording=videos)
         known = {file.path for file in job.replaces} | set(job.placed_paths)
         found = [
             ReplacedFile.of(path)
@@ -155,8 +169,8 @@ class LibraryCopies:
             if other.status is JobStatus.DONE
             and other.id != job.id
             and (other.id == cam_id or is_certainly_cam(other.release_name))
-            for path in map(Path, other.placed_paths)
-            if str(path) not in known and is_video(path) and path.is_file()
+            for path in _recordings(other)
+            if str(path) not in known
         ]
         if not found:
             return job
@@ -214,6 +228,15 @@ class LibraryCopies:
             return False
         app_logger.info("Job %s: replaced the old copy.", job.id)
         return True
+
+
+def _recordings(job: PipelineJob) -> list[Path]:
+    """The videos the job placed that are still its own."""
+    return [
+        path
+        for path in map(Path, job.placed_paths)
+        if any(file.is_same_as(path) for file in job.recording)
+    ]
 
 
 def _reason(exc: Exception) -> str:

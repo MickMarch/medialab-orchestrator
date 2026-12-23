@@ -60,9 +60,15 @@ class ReplacedFile(BaseModel):
         stat = path.stat()
         return cls(path=str(path), size_bytes=stat.st_size, modified_ns=stat.st_mtime_ns)
 
+    def is_same_as(self, path: Path) -> bool:
+        """Whatever its name is now: a rename keeps both."""
+        if not path.is_file():
+            return False
+        other = ReplacedFile.of(path)
+        return (other.size_bytes, other.modified_ns) == (self.size_bytes, self.modified_ns)
+
     def is_still_there(self) -> bool:
-        path = Path(self.path)
-        return path.is_file() and ReplacedFile.of(path) == self
+        return self.is_same_as(Path(self.path))
 
 
 class PipelineJob(BaseModel):
@@ -102,8 +108,11 @@ class PipelineJob(BaseModel):
     redo_of: str | None = None
     """The id of the job this one replaces, set by ``POST /jobs/{id}/redo``."""
     replaces: list[ReplacedFile] = []
-    """Library files, as Jellyfin names them, that go once this download is in
-    the library. Emptied as they do."""
+    """Library files that go once this download is in the library. Emptied as
+    they do."""
+    recording: list[ReplacedFile] = []
+    """The videos of a finished cinema recording as they were placed, so that a
+    file the user puts in their place is not taken for the recording."""
     dismissed_at: str | None = None
     """When a human dismissed the job; set with ``DISMISSED``."""
     created_at: str
@@ -144,6 +153,7 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     deleted_hash   TEXT,
     redo_of        TEXT,
     replaces       TEXT,
+    recording      TEXT,
     dismissed_at   TEXT,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
@@ -172,6 +182,7 @@ _UPDATABLE_COLUMNS = frozenset(
         "deleted_at",
         "dismissed_at",
         "replaces",
+        "recording",
     }
 )
 
@@ -187,6 +198,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "episode": "INTEGER",
     "redo_of": "TEXT",
     "replaces": "TEXT",
+    "recording": "TEXT",
     "deleted_hash": "TEXT",
     "dismissed_at": "TEXT",
 }
@@ -227,7 +239,7 @@ class HashInUseError(Exception):
         self.job_id = job_id
 
 
-def _dump_replaces(files: Iterable[ReplacedFile]) -> str:
+def _dump_files(files: Iterable[ReplacedFile]) -> str:
     return json.dumps([file.model_dump() for file in files])
 
 
@@ -356,7 +368,7 @@ class JobStore:
                     season,
                     episode,
                     redo_of,
-                    _dump_replaces(replaces),
+                    _dump_files(replaces),
                     status.value,
                     now,
                     now,
@@ -491,8 +503,9 @@ class JobStore:
         normalised = {k: _unwrap(v) for k, v in fields.items()}
         if isinstance(placed := normalised.get("placed_paths"), list):
             normalised["placed_paths"] = json.dumps(placed)
-        if isinstance(replaces := normalised.get("replaces"), list):
-            normalised["replaces"] = _dump_replaces(replaces)
+        for column in ("replaces", "recording"):
+            if isinstance(files := normalised.get(column), list):
+                normalised[column] = _dump_files(files)
         assignments = ", ".join(f"{col} = ?" for col in normalised)
         if normalised.get("status") == JobStatus.DELETED.value:
             # Deletion releases the unique hash so the torrent can come back
@@ -538,6 +551,7 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         deleted_hash=row["deleted_hash"],
         redo_of=row["redo_of"],
         replaces=json.loads(row["replaces"]) if row["replaces"] else [],
+        recording=json.loads(row["recording"]) if row["recording"] else [],
         dismissed_at=row["dismissed_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],

@@ -25,6 +25,8 @@ class ErrorCode(str, Enum):
     RENAME_INCOMPLETE = "RENAME_INCOMPLETE"
     # POST /download: a copy of the movie is in the library; say what to do with it.
     COPY_IN_LIBRARY = "COPY_IN_LIBRARY"
+    # POST /download with ``replace``: an old copy that only the user can delete.
+    COPY_NOT_REPLACEABLE = "COPY_NOT_REPLACEABLE"
     # POST /download: another job has this very release, so it was not started.
     ALREADY_DOWNLOADED = "ALREADY_DOWNLOADED"
     # POST /jobs/{id}/redo: only a DONE job, or a flagged job that placed
