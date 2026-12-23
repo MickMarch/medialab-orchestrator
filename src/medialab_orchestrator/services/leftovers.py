@@ -9,10 +9,13 @@ finds everything again and deletes exactly the files that were shown.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import os
+import re
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,23 +41,27 @@ from medialab_orchestrator.services.deletion import (
     prune_empty_parents,
 )
 from medialab_orchestrator.services.media_files import (
-    COMPANION_EXTENSIONS,
     PREVIEW_IMAGES_SUFFIX,
+    PROGRAM_EXTENSIONS,
+    TEXT_EXTENSIONS,
+    WORTHLESS_ALONE,
+    Contents,
     companions,
+    contents_of,
     fold,
     is_video,
     leads_outside,
     media_root,
+    path_key,
 )
 from medialab_orchestrator.services.rename import (
-    AUDIO_EXTENSIONS,
     is_unfinished,
     load_plan,
     staging_root,
     usable_root_name,
 )
 from medialab_orchestrator.services.tidy import TidyService
-from medialab_orchestrator.store import JobStore, PipelineJob
+from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
 RECENT_SECONDS = 3600
 """Something changed this lately may still be on its way."""
@@ -63,19 +70,12 @@ SAMPLE_SHARE = 0.1
 TEXT_LIMIT_BYTES = 20_000
 """A longer text file is more likely a subtitle than an advertisement."""
 
-TEXT_EXTENSIONS = frozenset({".txt", ".url", ".htm", ".html"})
-PROGRAM_EXTENSIONS = frozenset({".exe", ".scr", ".bat", ".cmd", ".msi", ".lnk"})
-_CHECKSUM_EXTENSIONS = frozenset({".sfv", ".md5", ".srr"})
-_WORTHLESS_ALONE = (
-    (COMPANION_EXTENSIONS - AUDIO_EXTENSIONS)
-    | TEXT_EXTENSIONS
-    | PROGRAM_EXTENSIONS
-    | _CHECKSUM_EXTENSIONS
-)
-"""Of no use without a video. Music is."""
 _SUBTITLE_FOLDERS = frozenset({"sub", "subs", "subtitles"})
 _SAMPLE = "sample"
 _SAMPLE_ENDINGS = tuple(separator + _SAMPLE for separator in "-._")
+_EPISODE_CODE = re.compile(r"(?i)s\d{1,2}[ ._-]?e\d{1,3}|\b\d{1,2}x\d{2,3}\b")
+_YEAR_AND_REST = re.compile(r"[ .]*[\[(].*$")
+_NOT_A_WORD = re.compile(r"[\W_]+")
 _SYSTEM_PREFIXES = (".", "@", "#", "$")
 _PARTIAL_SUFFIX = ".!qb"
 _STILL_WORKING = frozenset(
@@ -85,6 +85,9 @@ _STILL_WORKING = frozenset(
     }
 )
 """qBittorrent states, lower case, of a torrent it is not done with."""
+_COMPLETE_ENDING = "up"
+_COMPLETE = "uploading"
+"""qBittorrent names every state of a complete torrent this way."""
 
 EMPTY_FOLDER = "This folder is empty."
 NO_VIDEO = "No video in this folder, only pictures, subtitles or information files."
@@ -92,12 +95,14 @@ NO_VIDEO_OTHER_FILES = "No video in this folder, but it holds files medialab doe
 ONLY_SAMPLE = "The only video in this folder is named as a sample."
 TEXT = "Text or link files that belong to no video."
 SAMPLE = "A short sample next to the full video."
+SAMPLE_OR_EPISODE = "Named as a sample, but also as an episode. Look before you delete it."
 PROGRAM = "A program or shortcut. No video needs one."
 IN_LIBRARY = "The library has its own copy of every video in this download."
-ONLY_COPY = "The library has no copy of this. It may be the only one."
+ONLY_COPY = "medialab found no copy of this in the library. It may be the only one."
 DOWNLOAD_NO_VIDEO = "A download without a video."
 DOWNLOAD_OTHER_FILES = "A download that also holds files medialab does not know."
 TORRENT_OVER = "Its download is over. Only the entry in qBittorrent goes; files stay."
+TORRENT_INCOMPLETE = "It never finished, but its job was dismissed. Only the entry goes."
 TORRENT_UNKNOWN = "medialab did not add it. Only the entry in qBittorrent goes; files stay."
 
 TIDY_BUSY = "Tidy names is still working on the library. Finish or undo that first."
@@ -117,28 +122,16 @@ class _Found:
 
 
 @dataclass(frozen=True)
-class _Contents:
-    folder: Path
-    files: list[Path]
-    folders: list[Path]
-    has_links: bool
-
-    @property
-    def videos(self) -> list[Path]:
-        return [path for path in self.files if _is_video(path)]
-
-
-@dataclass(frozen=True)
 class _InUse:
     """What jobs and torrents still need."""
 
     paths: list[Path]
 
     def __call__(self, path: Path) -> bool:
-        path = _finished_name(path)
-        return any(
-            path == used or used in path.parents or path in used.parents for used in self.paths
-        )
+        """The same path, or either inside the other. The host ignores case."""
+        own = path_key(_finished_name(path).parts)
+        used = [path_key(other.parts) for other in self.paths]
+        return any(own[: len(other)] == other[: len(own)] for other in used)
 
 
 def _finished_name(path: Path) -> Path:
@@ -150,28 +143,7 @@ def _is_video(path: Path) -> bool:
     return is_video(_finished_name(path))
 
 
-def _contents(folder: Path) -> _Contents:
-    """Raises when a part cannot be read: it could hold the video."""
-
-    def unreadable(error: OSError) -> None:
-        raise error
-
-    files, folders, has_links = [], [folder], False
-    for parent, below, names in os.walk(folder, onerror=unreadable):
-        for name in below:
-            path = Path(parent, name)
-            has_links |= path.is_symlink()
-            folders.append(path)
-        for name in names:
-            path = Path(parent, name)
-            if path.is_symlink():
-                has_links = True
-            else:
-                files.append(path)
-    return _Contents(folder, files, folders, has_links)
-
-
-def _title_folders(root: Path) -> Iterator[_Contents]:
+def _title_folders(root: Path) -> Iterator[Contents]:
     if not root.is_dir():
         return
     for folder in sorted(root.iterdir()):
@@ -182,9 +154,18 @@ def _title_folders(root: Path) -> Iterator[_Contents]:
         ):
             continue
         try:
-            yield _contents(folder)
+            yield contents_of(folder)
         except OSError as error:
             app_logger.info("Leftovers passes over a folder: %s", error.strerror)
+
+
+@contextmanager
+def _passing_over_changes() -> Iterator[None]:
+    """What changes while it is looked at is not left over."""
+    try:
+        yield
+    except OSError as error:
+        app_logger.info("Leftovers passes over a folder: %s", error.strerror)
 
 
 def _is_recent(paths: Iterable[Path]) -> bool:
@@ -244,6 +225,10 @@ def _is_named_sample(video: Path) -> bool:
     return stem == _SAMPLE or stem.endswith(_SAMPLE_ENDINGS)
 
 
+def _videos(files: list[Path]) -> list[Path]:
+    return [path for path in files if _is_video(path)]
+
+
 def _samples(videos: list[Path]) -> list[Path]:
     largest = max((video.stat().st_size for video in videos), default=0)
     return [
@@ -257,30 +242,26 @@ def _is_stray_text(file: Path, title: Path, videos: list[Path]) -> bool:
     folders = file.relative_to(title).parts[:-1]
     return (
         file.suffix.lower() in TEXT_EXTENSIONS
-        and file.stat().st_size <= TEXT_LIMIT_BYTES
+        and file.stat().st_size < TEXT_LIMIT_BYTES
         and not any(fold(folder) in _SUBTITLE_FOLDERS for folder in folders)
         and not any(fold(file.name).startswith(fold(video.stem)) for video in videos)
     )
 
 
-def _with_companions(videos: list[Path]) -> list[Path]:
-    files = []
-    for video in videos:
-        files.append(video)
-        for entry in companions(video, set(videos)):
-            files += [p for p in entry.rglob("*") if p.is_file()] if entry.is_dir() else [entry]
-    return files
+def _with_companions(videos: list[Path], files: list[Path]) -> list[Path]:
+    going = {*videos, *(entry for video in videos for entry in companions(video, set(videos)))}
+    return [file for file in files if not going.isdisjoint([file, *file.parents])]
 
 
-def _in_title(contents: _Contents, root: Path) -> Iterator[_Found]:
+def _in_title(contents: Contents, root: Path) -> Iterator[_Found]:
     """What is left over within one title's folder of the library."""
-    folder, files, videos = contents.folder, contents.files, contents.videos
-    if any(is_unfinished(file) for file in files):
+    folder, files, videos = contents.folder, contents.files, _videos(contents.files)
+    if contents.has_links or any(is_unfinished(file) for file in files):
         return
     if all(_is_named_sample(video) for video in videos):
-        if contents.has_links or _is_recent([*files, *contents.folders]):
+        if _is_recent([*files, *contents.folders]):
             return
-        known = all(file.suffix.lower() in _WORTHLESS_ALONE for file in files)
+        known = all(file.suffix.lower() in WORTHLESS_ALONE for file in files)
         if videos:
             reason = ONLY_SAMPLE
         elif files:
@@ -289,9 +270,16 @@ def _in_title(contents: _Contents, root: Path) -> Iterator[_Found]:
             reason = EMPTY_FOLDER
         yield _found(LeftoverKind.FOLDER, folder, root, files, reason, suggested=known, whole=True)
         return
-    samples = _with_companions(_samples(videos))
+    named = _samples(videos)
+    sure = [video for video in named if not _EPISODE_CODE.search(video.stem)]
+    samples = _with_companions(named, files)
     groups = (
-        (LeftoverKind.SAMPLE, SAMPLE, samples),
+        (LeftoverKind.SAMPLE, SAMPLE, _with_companions(sure, files)),
+        (
+            LeftoverKind.SAMPLE,
+            SAMPLE_OR_EPISODE,
+            _with_companions([video for video in named if video not in sure], files),
+        ),
         (
             LeftoverKind.TEXT,
             TEXT,
@@ -305,17 +293,18 @@ def _in_title(contents: _Contents, root: Path) -> Iterator[_Found]:
     )
     for kind, reason, group in groups:
         if group and not _is_recent(group):
-            yield _found(kind, folder, root, group, reason)
+            suggested = reason != SAMPLE_OR_EPISODE
+            yield _found(kind, folder, root, group, reason, suggested=suggested)
 
 
-def _in_staging(contents: _Contents, root: Path, library_sizes: set[int]) -> _Found | None:
-    files, videos = contents.files, contents.videos
+def _in_staging(contents: Contents, root: Path, library_sizes: set[int]) -> _Found | None:
+    files, videos = contents.files, _videos(contents.files)
     if contents.has_links or _is_recent([*files, *contents.folders]):
         return None
     samples = _samples(videos)
-    needed = [video for video in videos if video not in samples]
-    known = all(file.suffix.lower() in _WORTHLESS_ALONE or file in videos for file in files)
-    # The size, not the title: the same title can be another version.
+    needed = [v for v in videos if v not in samples or _EPISODE_CODE.search(v.stem)]
+    known = all(file.suffix.lower() in WORTHLESS_ALONE or file in videos for file in files)
+    # The size as well as the title: the same title can be another version.
     copied = all(video.stat().st_size in library_sizes for video in needed)
     if not copied:
         reason = ONLY_COPY
@@ -334,14 +323,14 @@ def _in_staging(contents: _Contents, root: Path, library_sizes: set[int]) -> _Fo
     )
 
 
-def _downloads(root: Path) -> Iterator[_Contents]:
+def _downloads(root: Path) -> Iterator[Contents]:
     yield from _title_folders(root)
     if root.is_dir():
         for path in sorted(root.iterdir()):
             if path.name.startswith(_SYSTEM_PREFIXES) or path.is_symlink():
                 continue
             if path.is_file():
-                yield _Contents(path, [path], [], has_links=False)
+                yield Contents(path, [path], [], has_links=False)
 
 
 def _job_paths(job: PipelineJob) -> Iterator[Path]:
@@ -372,15 +361,55 @@ def _torrents(transfers: list[dict[str, Any]], jobs: list[PipelineJob]) -> Itera
             continue
         if job and (job.status not in SETTLED_STATUSES or _changed_recently(job)):
             continue
+        complete = state == _COMPLETE or state.endswith(_COMPLETE_ENDING)
         reason = TORRENT_OVER if job else TORRENT_UNKNOWN
+        if job and job.status is JobStatus.DISMISSED and not complete:
+            reason = TORRENT_INCOMPLETE
         view = Leftover(
             kind=LeftoverKind.TORRENT,
             name=str(transfer["name"]),
             reason=reason,
-            suggested=job is not None,
+            suggested=reason == TORRENT_OVER,
             fingerprint=_fingerprint(LeftoverKind.TORRENT, torrent_hash, [reason]),
         )
         yield _Found(view=view, torrent_hash=torrent_hash)
+
+
+def _words(name: str) -> str:
+    return _NOT_A_WORD.sub(" ", fold(name)).strip() + " "
+
+
+class _Library:
+    """The sizes of the videos that stay, by the title's folder."""
+
+    def __init__(self, jobs: list[PipelineJob]) -> None:
+        self._sizes: dict[Path, set[int]] = {}
+        self._folders = [
+            (name, path_key(Path(job.dest_path).parts))
+            for job in jobs
+            if job.dest_path
+            for name in (job.source_path, job.release_name)
+            if name
+        ]
+
+    def add(self, contents: Contents, going: set[Path]) -> None:
+        self._sizes[contents.folder] = {
+            file.stat().st_size
+            for file in contents.files
+            if is_video(file) and not is_unfinished(file) and file not in going
+        } - {0}
+
+    def sizes_for(self, download: str) -> set[int]:
+        """Of the titles this download is named after, or was placed in."""
+        placed = {folder for name, folder in self._folders if name == download}
+        found: set[int] = set()
+        for folder, sizes in self._sizes.items():
+            title = _words(_YEAR_AND_REST.sub("", folder.name))
+            if path_key(folder.parts) in placed or (
+                title.strip() and _words(download).startswith(title)
+            ):
+                found |= sizes
+        return found
 
 
 def _refuse(detail: str) -> AppException:
@@ -428,17 +457,21 @@ class LeftoversService:
             ]
         )
         found: list[_Found] = []
-        sizes: set[int] = set()
+        library = _Library(jobs)
         for root in roots:
             for contents in _title_folders(root):
-                sizes.update(video.stat().st_size for video in contents.videos)
-                if not in_use(contents.folder):
-                    found += _in_title(contents, root)
-        sizes.discard(0)
+                with _passing_over_changes():
+                    here = [] if in_use(contents.folder) else list(_in_title(contents, root))
+                    found += here
+                    library.add(contents, {file for item in here for file in item.files})
         for root in map(staging_root, roots):
             for contents in _downloads(root):
-                if not in_use(contents.folder) and (item := _in_staging(contents, root, sizes)):
-                    found.append(item)
+                if in_use(contents.folder):
+                    continue
+                with _passing_over_changes():
+                    sizes = library.sizes_for(contents.folder.name)
+                    if item := _in_staging(contents, root, sizes):
+                        found.append(item)
         return [*found, *_torrents(transfers, jobs)]
 
     async def remove(self, request: LeftoversRemoveRequest) -> LeftoversRemoveResult:
@@ -486,6 +519,8 @@ def _delete(item: _Found) -> tuple[int, int]:
     freed = failed = 0
     for file in item.files:
         try:
+            if leads_outside(file, item.root):
+                raise OSError(errno.EXDEV, "it is a link, or behind one")
             size = file.stat().st_size
             file.unlink()
             freed += size

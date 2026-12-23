@@ -23,10 +23,13 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.media_files import (
+    WORTHLESS_ALONE,
+    companions,
+    contents_of,
+    folders_down_to,
     is_video,
     leads_outside,
     listing,
-    removal_targets,
     within_any,
 )
 from medialab_orchestrator.services.rename import (
@@ -115,17 +118,65 @@ def remove_path(path: Path, root: Path) -> None:
         path.unlink()
 
 
+def _holds_only(folder: Path, going: set[Path]) -> bool:
+    """Nothing would be missed besides what goes anyway. An archive or music
+    next to a video would be, and so would what cannot be read."""
+    try:
+        contents = contents_of(folder)
+    except OSError:
+        return False
+    return not contents.has_links and all(
+        not going.isdisjoint([file, *file.parents])
+        or (file.suffix.lower() in WORTHLESS_ALONE and not is_video(file))
+        for file in contents.files
+    )
+
+
 def _placed_targets(placed: list[str], root: Path) -> list[Path]:
-    """What goes with these files: the title's folder once no other video is in
-    it, else each video with its own subtitles, pictures and metadata."""
+    """What goes with these files: the outermost folder that holds nothing else
+    of use, or each video with its own subtitles, pictures and metadata."""
     paths = [Path(path) for path in placed]
     videos = [path for path in paths if path.is_file() and is_video(path) and root in path.parents]
-    targets = [
-        target
-        for target in removal_targets(videos, root=root, kept=set(), only_known_videos=True)
-        if not leads_outside(target, root)
-    ]
+    own = {
+        video: [c for c in companions(video, set(videos)) if not leads_outside(c, root)]
+        for video in videos
+    }
+    going = {*paths, *(entry for entries in own.values() for entry in entries)}
+    targets: list[Path] = []
+    for video in videos:
+        if within_any(video, targets):
+            continue
+        folder = next(
+            (
+                folder
+                for folder in folders_down_to(video, root)
+                if not leads_outside(folder, root) and _holds_only(folder, going)
+            ),
+            None,
+        )
+        targets += [folder] if folder else [video, *own[video]]
     return [*targets, *(path for path in paths if not within_any(path, targets))]
+
+
+def _delete_targets(targets: list[Path], root: Path) -> None:
+    """Videos first: when one is in use, nothing that belongs to it is gone yet."""
+    videos = [
+        file
+        for target in targets
+        for file in ([target] if target.is_file() else target.rglob("*"))
+        if file.is_file() and is_video(file) and not file.is_symlink()
+    ]
+    for path in [*videos, *targets]:
+        try:
+            remove_path(path, root)
+        except OSError as error:
+            raise AppException(
+                status_code=fastapi_status.HTTP_409_CONFLICT,
+                code=ErrorCode.PERMISSION_DENIED,
+                detail=f"Could not delete {path.name}; it may be playing. Try again later.",
+            ) from error
+    for target in targets:
+        prune_empty_parents(target, root)
 
 
 def with_every_file(plan: DeletionPlan, media_type: MediaType) -> DeletionPlan:
@@ -194,19 +245,19 @@ class DeletionService:
             await self._torrent.remove_transfer(job.torrent_hash, delete_files=True)
         if plan.download_folder and not self._used_by_another(job, Path(plan.download_folder).name):
             await asyncio.to_thread(remove_path, Path(plan.download_folder), staging_root(root))
-        not_placed: set[str] = set()
+        copies: dict[str, Path] = {}
         if job.rename_plan:
             moves = load_plan(job.rename_plan)
-            for (_, dest), copy in zip(moves.moves, unfinished_copies(moves, job.id), strict=True):
-                if copy.exists():
-                    # Recorded, but stopped short of its name; what has it now is not ours.
-                    not_placed.add(str(dest))
-                    await asyncio.to_thread(remove_path, copy, root)
-                    await asyncio.to_thread(prune_empty_parents, copy, root)
-        mine = [placed for placed in plan.placed_paths if placed not in not_placed]
-        for path in await asyncio.to_thread(_placed_targets, mine, root):
-            await asyncio.to_thread(remove_path, path, root)
-            await asyncio.to_thread(prune_empty_parents, path, root)
+            pairs = zip(moves.moves, unfinished_copies(moves, job.id), strict=True)
+            copies = {str(dest): copy for (_, dest), copy in pairs if copy.exists()}
+        # Recorded, but stopped short of its name; what has it now is not ours.
+        mine = [placed for placed in plan.placed_paths if placed not in copies]
+        # Before the copies go: without them a whole folder could go that was not shown.
+        targets = await asyncio.to_thread(_placed_targets, mine, root)
+        for copy in copies.values():
+            await asyncio.to_thread(remove_path, copy, root)
+            await asyncio.to_thread(prune_empty_parents, copy, root)
+        await asyncio.to_thread(_delete_targets, targets, root)
         if plan.scan_path:
             await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
         app_logger.info("Deleted job %s: %s", job.id, plan)

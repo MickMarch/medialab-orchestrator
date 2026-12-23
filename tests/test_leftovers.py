@@ -22,7 +22,7 @@ from medialab_orchestrator.store import JobStatus
 HASH = "a" * 40
 LONG_AGO = time.time() - 10 * module.RECENT_SECONDS
 MOVIE = "Movies/Dune (2021)/Dune (2021).mkv"
-STAGED = "_incoming/Movies/Heat.1995-GRP"
+STAGED = "_incoming/Movies/Dune.2021.1080p-GRP"
 
 
 class Media:
@@ -77,7 +77,7 @@ def _torrent(state="stoppedUP", content="/elsewhere/x", torrent_hash=HASH) -> di
 def _job(store, status, torrent_hash=HASH, updated_at="2026-01-01T00:00:00+00:00", **fields):
     job = store.create_job(
         torrent_hash=torrent_hash,
-        release_name="Heat.1995-GRP",
+        release_name="Dune.2021.1080p-GRP",
         media_type=MediaType.MOVIE,
         tmdb_id=1,
     )
@@ -202,7 +202,7 @@ async def test_a_download_left_in_staging(service, media, files, reason, suggest
     for name, size in files.items():
         media.write(f"{STAGED}/{name}", size)
     assert await _listed(service) == [
-        (LeftoverKind.DOWNLOAD, "Heat.1995-GRP", getattr(module, reason), suggested)
+        (LeftoverKind.DOWNLOAD, "Dune.2021.1080p-GRP", getattr(module, reason), suggested)
     ]
     await _remove(service)
     assert not (media.root / STAGED).exists() and (media.root / STAGED).parent.is_dir()
@@ -245,6 +245,95 @@ async def test_what_changed_lately_is_not_listed(service, media):
     media.write(f"{STAGED}/setup.exe", recent=True)
     media.write("Movies/Dune (2021)/RARBG.txt", recent=True)
     assert await _listed(service) == []
+
+
+@pytest.mark.parametrize("name", ["Heat.1995-GRP", "Dunes.2021-GRP", "GRP-Dune"])
+async def test_the_same_size_in_another_title_is_no_copy(service, media, name):
+    media.write(f"_incoming/Movies/{name}/a.mkv", 1000)
+    assert [(item[1], item[3]) for item in await _listed(service)] == [(name, False)]
+
+
+async def test_a_copy_is_found_through_the_job_that_placed_it(service, media, store):
+    media.write("_incoming/Movies/Dune.2021.1080p-GRP/a.mkv", 7)
+    media.write("Movies/Other name/a.mkv", 7)
+    assert [item[3] for item in await _listed(service)] == [False]
+    _job(store, JobStatus.DONE, dest_path=str(media.root / "Movies/Other name"))
+    assert [item[3] for item in await _listed(service)] == [True]
+
+
+@pytest.mark.parametrize("name", ["Dune.mkv.!qB", ".medialab-1-Dune.mkv"])
+async def test_an_unfinished_file_is_no_copy(service, media, name):
+    media.write(f"Movies/Dune (2021)/{name}", 77)
+    media.write(f"{STAGED}/a.mkv", 77)
+    assert [item[3] for item in await _listed(service)] == [False]
+
+
+async def test_what_is_listed_itself_is_no_copy(service, media):
+    media.write("Movies/Heat (1995)/Sample.mkv", 77)
+    media.write("_incoming/Movies/Heat.1995/heat.mkv", 77)
+    assert [item[3] for item in await _listed(service)] == [False, False]
+
+
+async def test_an_episode_named_as_a_sample_is_not_suggested(service, media):
+    media.write("Shows/S/Season 01/S.S01E04.mkv", 1000)
+    media.write("Shows/S/Season 01/S.S01E05.The.Free.Sample.mkv", 9)
+    media.write("_incoming/Shows/S.S01/S.S01E05.Sample.mkv", 8)
+    media.write("_incoming/Shows/S.S01/S.S01E04.mkv", 1000)
+    assert [(item[2], item[3]) for item in await _listed(service)] == [
+        (module.SAMPLE_OR_EPISODE, False),
+        (module.ONLY_COPY, False),
+    ]
+
+
+async def test_paths_in_use_are_compared_as_the_host_does(service, media, store):
+    media.write("Movies/heat (1995)/movie.nfo")
+    _job(store, JobStatus.NEEDS_ATTENTION, dest_path=str(media.root / "Movies/HEAT (1995)"))
+    assert await _listed(service) == []
+
+
+async def test_a_title_with_a_link_in_it_is_passed_over(service, media, mocker):
+    media.write("Movies/Dune (2021)/RARBG.txt")
+    media.write("Movies/Dune (2021)/Sample.mkv", 5)
+    linked = mocker.patch.object(Path, "is_symlink", lambda self: self.name == "RARBG.txt")
+    assert await _listed(service) == []
+    del linked
+
+
+async def test_deleting_never_follows_a_link_out(service, media, mocker):
+    media.write("Movies/Old/movie.nfo")
+    leads = module.leads_outside
+    mocker.patch.object(
+        module, "leads_outside", lambda p, root: p.name == "movie.nfo" or leads(p, root)
+    )
+    assert (await _remove(service)).removed == 0
+    assert "Movies/Old/movie.nfo" in media.left()
+
+
+async def test_a_file_that_vanishes_while_looking(service, media, mocker):
+    media.write("Movies/Old/movie.nfo")
+    media.write("Movies/Older/movie.nfo")
+    found = module._found
+
+    def vanished(kind, owner, *args, **kwargs):
+        if owner.name == "Old":
+            raise FileNotFoundError(2, "gone")
+        return found(kind, owner, *args, **kwargs)
+
+    mocker.patch.object(module, "_found", vanished)
+    assert [item[1] for item in await _listed(service)] == ["Older"]
+
+
+@pytest.mark.parametrize("state", ["stoppedDL", "pausedDL", "error", "missingFiles"])
+async def test_an_unfinished_torrent_of_a_dismissed_job(service, store, transfers, state):
+    transfers.append(_torrent(state=state))
+    job = _job(store, JobStatus.DISMISSED)
+    assert await _listed(service) == [
+        (LeftoverKind.TORRENT, "Heat", module.TORRENT_INCOMPLETE, False)
+    ]
+    store.update_job(job.id, status=JobStatus.DONE)
+    with store._cursor() as cur:
+        cur.execute("UPDATE pipeline_job SET updated_at = '2026-01-01T00:00:00+00:00'")
+    assert [item[3] for item in await _listed(service)] == [True]
 
 
 @pytest.mark.parametrize("status", sorted(module.SETTLED_STATUSES))
@@ -449,6 +538,40 @@ class TestDeletingADownload:
         assert f"{season}/a.nfo" not in media.left()
         delete(MediaType.SHOW, f"{season}/b.mkv")
         assert "Shows/Lost" not in media.left() and "Shows" in media.left()
+
+    @pytest.mark.parametrize("other", ["Heat 2/heat2.rar", "Score/score.flac", "notes.pdf"])
+    def test_files_medialab_does_not_know_stay(self, delete, media, other):
+        for path in ("Heat/Heat.mkv", "Heat/Heat.srt", "Heat/folder.jpg", other):
+            media.write(f"Movies/Box/{path}")
+        shown = delete(MediaType.MOVIE, "Movies/Box/Heat/Heat.mkv")
+        assert shown == [f"Movies/Box/Heat/{n}" for n in ("Heat.mkv", "Heat.srt", "folder.jpg")]
+        assert f"Movies/Box/{other}" in media.left()
+        assert not (media.root / "Movies/Box/Heat").exists()
+
+    def test_an_archive_next_to_the_video(self, delete, media):
+        for name in ("Heat.mkv", "Heat.srt", "Heat2.rar", "folder.jpg"):
+            media.write(f"Movies/Heat/{name}")
+        shown = delete(MediaType.MOVIE, "Movies/Heat/Heat.mkv")
+        assert shown == ["Movies/Heat/Heat.mkv", "Movies/Heat/Heat.srt"]
+        assert {p.name for p in (media.root / "Movies/Heat").iterdir()} == {
+            *("Heat2.rar", "folder.jpg")
+        }
+
+    def test_a_video_in_use_keeps_all_that_is_its(self, media, store, app_client, mocker):
+        for name in ("Heat.mkv", "Heat.srt", "movie.nfo"):
+            media.write(f"Movies/Heat/{name}")
+        job = store.create_job(
+            torrent_hash=None, release_name="x", media_type=MediaType.MOVIE, tmdb_id=1
+        )
+        placed = json.dumps([str(media.root / "Movies/Heat/Heat.mkv")])
+        store.update_job(job.id, status=JobStatus.DONE, placed_paths=placed)
+        mocker.patch.object(Path, "unlink", side_effect=PermissionError(13, "in use"))
+        response = app_client.delete(f"/api/v1/jobs/{job.id}")
+        assert response.status_code == 409 and "playing" in response.text
+        assert {p.name for p in (media.root / "Movies/Heat").iterdir()} == {
+            *("Heat.mkv", "Heat.srt", "movie.nfo")
+        }
+        assert store.get_job_by_id(job.id).status is JobStatus.DONE
 
     def test_files_that_are_gone_already(self, delete, media):
         media.write("Movies/Heat/movie.nfo")

@@ -3,8 +3,10 @@ what can be removed along with it."""
 
 from __future__ import annotations
 
+import os
 import unicodedata
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from medialab_contracts import MEDIA_TYPE_SUBDIRS, MediaType
@@ -12,6 +14,7 @@ from medialab_contracts import MEDIA_TYPE_SUBDIRS, MediaType
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services.rename import (
     ANY_VIDEO_EXTENSIONS,
+    AUDIO_EXTENSIONS,
     TRACK_EXTENSIONS,
     is_unfinished,
 )
@@ -23,6 +26,46 @@ COMPANION_EXTENSIONS = TRACK_EXTENSIONS | frozenset(
         *(".nfo", ".xml", ".txt", ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".bif"),
     }
 )
+
+TEXT_EXTENSIONS = frozenset({".txt", ".url", ".htm", ".html"})
+PROGRAM_EXTENSIONS = frozenset({".exe", ".scr", ".bat", ".cmd", ".msi", ".lnk"})
+CHECKSUM_EXTENSIONS = frozenset({".sfv", ".md5", ".srr"})
+WORTHLESS_ALONE = (
+    (COMPANION_EXTENSIONS - AUDIO_EXTENSIONS)
+    | TEXT_EXTENSIONS
+    | PROGRAM_EXTENSIONS
+    | CHECKSUM_EXTENSIONS
+)
+"""Of no use without a video. Music is."""
+
+
+@dataclass(frozen=True)
+class Contents:
+    folder: Path
+    files: list[Path]
+    folders: list[Path]
+    has_links: bool
+
+
+def contents_of(folder: Path) -> Contents:
+    """Raises when a part cannot be read: it could hold the video."""
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    files, folders, has_links = [], [folder], False
+    for parent, below, names in os.walk(folder, onerror=unreadable):
+        for name in below:
+            path = Path(parent, name)
+            has_links |= path.is_symlink()
+            folders.append(path)
+        for name in names:
+            path = Path(parent, name)
+            if path.is_symlink():
+                has_links = True
+            else:
+                files.append(path)
+    return Contents(folder, files, folders, has_links)
 
 
 def media_root(media_type: MediaType) -> Path:
@@ -50,7 +93,7 @@ def covers(folder: PathKey, path: PathKey) -> bool:
     return path[: len(folder)] == folder
 
 
-def _folders_down_to(file: Path, root: Path) -> list[Path]:
+def folders_down_to(file: Path, root: Path) -> list[Path]:
     """Every folder between the root and the file, outermost first. A title
     that is itself a folder (a disc rip) counts as one."""
     folders = [parent for parent in file.parents if root in parent.parents]
@@ -102,7 +145,7 @@ def removal_targets(
         folder = next(
             (
                 f
-                for f in _folders_down_to(video, root)
+                for f in folders_down_to(video, root)
                 if keeps_nothing(f)
                 and not any(is_unfinished(p) for p in f.rglob("*"))
                 and not (only_known_videos and other_videos(f, selected))
