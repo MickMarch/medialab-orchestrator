@@ -87,6 +87,13 @@ def test_approving_turns_messages_on_and_the_hello_says_so(
     assert notices.recipient_count() == 0, "turned off by the person, so it stays off"
 
 
+def test_the_list_says_who_gets_messages(bot_people: BotPeopleStore, notices: NoticeStore) -> None:
+    assert bot_people.seen(MICK, "mick", "Mick").messages_on is False
+    assert bot_people.approve(MICK).messages_on is True
+    notices.remove_recipient(MICK)
+    assert [p.messages_on for p in bot_people.list_people()] == [False]
+
+
 def test_messages_off_before_the_hello_keeps_the_hello(
     bot_people: BotPeopleStore, notices: NoticeStore
 ) -> None:

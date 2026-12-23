@@ -16,6 +16,8 @@ from medialab_contracts import (
     ReleaseQuality,
     SeriesEpisodesResponse,
     ShowNumbering,
+    SuggestionsResponse,
+    SuggestKind,
     TitleDetail,
     TorrentSearchScope,
     VideosResponse,
@@ -130,6 +132,14 @@ class TorrentDownloaderClient(DownstreamClient):
     async def person_detail(self, person_id: int) -> PersonDetail:
         body = await self.get(f"{API_PREFIX}/search/tmdb/person/{person_id}", relay=_LOOKUP_RELAYED)
         return PersonDetail.model_validate(body)
+
+    async def suggest(self, query: str, kind: SuggestKind) -> SuggestionsResponse:
+        body = await self.get(
+            f"{API_PREFIX}/search/tmdb/suggest",
+            params={"query": query, "kind": kind.value},
+            relay=_DISCOVER_RELAYED,
+        )
+        return SuggestionsResponse.model_validate(body)
 
     async def search_people(self, query: str, page: int) -> PeopleSearchResponse:
         body = await self.get(
