@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.11.1] - 2026-12-23
+
 ### Fixed
 
 - An update no longer stops to ask for the optional `WEB_ADDRESS` (MickMarch/medialab#210).
