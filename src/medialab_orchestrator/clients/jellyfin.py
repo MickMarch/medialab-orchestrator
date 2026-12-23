@@ -8,9 +8,14 @@ from medialab_contracts import (
     API_PREFIX,
     LibraryEpisodesResponse,
     LibraryFilesResponse,
+    LibraryListingResponse,
     LibraryTitlesResponse,
     LibraryTmdbIdsResponse,
     MediaType,
+    PlayState,
+    PlayStatesResponse,
+    PlayStatesRestoreRequest,
+    PlayStatesRestoreResult,
 )
 
 from medialab_orchestrator.clients.base import DownstreamClient
@@ -65,6 +70,20 @@ class JellyfinClient(DownstreamClient):
     async def library_title_files(self, item_id: str) -> LibraryFilesResponse:
         body = await self.get(f"{API_PREFIX}/library/titles/{item_id}/files", relay=_RELAYED)
         return LibraryFilesResponse.model_validate(body)
+
+    async def library_files_of_all(self) -> LibraryListingResponse:
+        return LibraryListingResponse.model_validate(await self.get(f"{API_PREFIX}/library/files"))
+
+    async def play_states(self, item_id: str) -> PlayStatesResponse:
+        path = f"{API_PREFIX}/library/titles/{item_id}/play-states"
+        return PlayStatesResponse.model_validate(await self.get(path, relay=_RELAYED))
+
+    async def restore_play_states(
+        self, item_id: str, states: list[PlayState]
+    ) -> PlayStatesRestoreResult:
+        path = f"{API_PREFIX}/library/titles/{item_id}/play-states"
+        body = PlayStatesRestoreRequest(states=states).model_dump(mode="json")
+        return PlayStatesRestoreResult.model_validate(await self.post(path, json=body))
 
     async def library_poster(self, item_id: str) -> tuple[bytes, str]:
         """The image and its content type."""

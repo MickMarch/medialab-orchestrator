@@ -82,6 +82,7 @@ _UNFINISHED_TEMPLATE = _UNFINISHED_PREFIX + "{tag}-{index}.part"
 _TMDB_ID_TEMPLATE = " [tmdbid-{tmdb_id}]"
 _DISC_SUFFIX = re.compile(r"(?i)-cd\d\b")
 _DISC = re.compile(r"(?i)[ ._-]*\b(?:cd|dvd|disc|disk)[ ._-]?(?P<number>[1-9])\b")
+DISC_FOLDERS = frozenset({"video_ts", "bdmv"})
 EXTRAS_DIR = "extras"
 """Jellyfin lists videos in this subfolder as extras: not as versions of a
 movie, not as episodes of a series."""
@@ -236,10 +237,10 @@ def free_beside(reserved: Collection[Path]) -> IsFree:
     return is_free
 
 
-class _Names:
+class VersionNames:
     """Hands out one name per video, numbering a label that is taken."""
 
-    def __init__(self, is_free: IsFree) -> None:
+    def __init__(self, is_free: IsFree = _anywhere) -> None:
         self._is_free = is_free
         self._given: set[tuple[Path, str]] = set()
 
@@ -347,6 +348,14 @@ def _episode_from_fallback(
     return None
 
 
+def season_dir(season: int) -> str:
+    return _SEASON_DIR_TEMPLATE.format(season=season)
+
+
+def is_disc_part(stem: str) -> bool:
+    return _DISC.search(stem) is not None
+
+
 def episode_stem(title: str, season: int, episodes: Sequence[int]) -> str:
     clean = sanitize_title(title)
     if len(episodes) == 1:
@@ -426,7 +435,7 @@ def _resolve_episodes(
 def _plan_show(
     *,
     series_dir: Path,
-    names: _Names,
+    names: VersionNames,
     title: str,
     files: Sequence[MediaFile],
     source: Path,
@@ -448,12 +457,12 @@ def _plan_show(
             moves.append((video.path, series_dir / EXTRAS_DIR / f"{name}{video.path.suffix}"))
             continue
         season, episodes = code
-        season_dir = series_dir / _SEASON_DIR_TEMPLATE.format(season=season)
+        folder = series_dir / season_dir(season)
         label = quality_label(MediaType.SHOW, video.path.stem, release_name)
-        stem = names.versioned(season_dir, episode_stem(title, season, episodes), label)
-        moves.append((video.path, season_dir / f"{stem}{video.path.suffix.lower()}"))
+        stem = names.versioned(folder, episode_stem(title, season, episodes), label)
+        moves.append((video.path, folder / f"{stem}{video.path.suffix.lower()}"))
         for companion, extra in _companions(video, files):
-            moves.append((companion.path, season_dir / f"{stem}{extra}{companion.path.suffix}"))
+            moves.append((companion.path, folder / f"{stem}{extra}{companion.path.suffix}"))
     if extras and len(extras) == len(moves):
         raise AppException(
             status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -487,7 +496,7 @@ def _disc_set(main: MediaFile, videos: Sequence[MediaFile]) -> list[tuple[MediaF
 
 
 def _plan_movie(
-    *, movie_dir: Path, names: _Names, release_name: str, files: Sequence[MediaFile]
+    *, movie_dir: Path, names: VersionNames, release_name: str, files: Sequence[MediaFile]
 ) -> tuple[Path, list[tuple[Path, Path]]]:
     videos = sorted(filter(_is_video, files), key=lambda f: f.size, reverse=True)
     if not videos:
@@ -535,7 +544,7 @@ def plan_rename(
     source = source if source is not None else staging_root(media_root) / release_name
     extras: list[Path] = []
     title_folder = folder or media_root / title_dir(title, year, tmdb_id)
-    names = _Names(is_free)
+    names = VersionNames(is_free)
     if media_type is MediaType.MOVIE:
         scan_dir, moves = _plan_movie(
             movie_dir=title_folder, names=names, release_name=release_name, files=files

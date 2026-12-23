@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Tidy names: `GET /library/tidy` previews giving every title already in the library Jellyfin's documented names, and `POST /library/tidy` renames the chosen ones in the background. Copies of one movie are joined as versions, play positions are carried over, jobs follow their files, and nothing is ever replaced. A run that stops can be continued or undone (`/library/tidy/run`, MickMarch/medialab#216).
+
 ## [2.6.1] - 2026-12-22
 
 ### Fixed

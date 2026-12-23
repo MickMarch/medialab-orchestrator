@@ -32,6 +32,7 @@ from medialab_orchestrator.routers import (
     settings,
     shows,
     system,
+    tidy,
     watchlist,
     webhooks,
 )
@@ -55,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await context.tidy.stop()
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -135,6 +137,7 @@ app.include_router(system.router, prefix=API_PREFIX)
 app.include_router(search.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(discover.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+app.include_router(tidy.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(library.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(shows.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(watchlist.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
