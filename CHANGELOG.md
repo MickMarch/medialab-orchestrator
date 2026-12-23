@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-22
+
 ### Added
 
 - A download of a release that another job already has is refused with `409 ALREADY_DOWNLOADED` instead of being fetched a second time (MickMarch/medialab#205).
