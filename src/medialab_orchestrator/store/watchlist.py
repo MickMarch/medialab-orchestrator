@@ -141,12 +141,17 @@ ON CONFLICT (media_type, tmdb_id) DO UPDATE SET
 
 _SELECT_ITEM = f"SELECT * FROM {WATCHLIST_TABLE} WHERE media_type = ? AND tmdb_id = ?"
 
+# Changing the options of a followed show keeps it paused, and keeps the day it
+# started: "new episodes only" would otherwise skip what aired in between.
 _FOLLOW = f"""
 UPDATE {WATCHLIST_TABLE} SET
-    kind = ?, follow_mode = ?, follow_season = ?, follow_episode = ?,
-    follow_resolution = ?, follow_numbering = ?, follow_episode_group = ?,
-    follow_prefer_multi_audio = ?, follow_paused = 0, followed_at = ?
-WHERE media_type = ? AND tmdb_id = ?
+    follow_paused = CASE WHEN kind = :kind THEN follow_paused ELSE 0 END,
+    followed_at = CASE WHEN kind = :kind AND follow_mode = :mode
+        THEN COALESCE(followed_at, :now) ELSE :now END,
+    kind = :kind, follow_mode = :mode, follow_season = :season, follow_episode = :episode,
+    follow_resolution = :resolution, follow_numbering = :numbering,
+    follow_episode_group = :episode_group, follow_prefer_multi_audio = :multi_audio
+WHERE media_type = :media_type AND tmdb_id = :tmdb_id
 """
 
 # Changing the options of a listed movie checks it again soon, but keeps its
@@ -323,9 +328,11 @@ class WatchlistStore:
 
     def follow(self, tmdb_id: int, request: FollowRequest) -> WatchlistItem:
         """Turn the saved show into a follow: stores the start, resolution,
-        numbering and audio preference, stamps ``followed_at`` now and unpauses.
-        Repeatable; the row must exist. A changed numbering clears the show's
-        season states, whose season numbers then mean other episodes."""
+        numbering and audio preference, and stamps ``followed_at`` now. For a
+        show that is followed already it changes the options: a paused one stays
+        paused, and the same kind of start keeps its day. The row must exist. A
+        changed numbering clears the show's season states, whose season numbers
+        then mean other episodes."""
         with self._cursor() as cur:
             previous = cur.execute(_SELECT_ITEM, (MediaType.SHOW.value, tmdb_id)).fetchone()
             if previous is not None and (
@@ -335,19 +342,19 @@ class WatchlistStore:
                 cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
             cur.execute(
                 _FOLLOW,
-                (
-                    WatchlistKind.FOLLOWING.value,
-                    request.start.mode.value,
-                    request.start.season,
-                    request.start.episode,
-                    request.resolution,
-                    request.numbering.value,
-                    request.episode_group_id,
-                    int(request.prefer_multi_audio),
-                    _now(),
-                    MediaType.SHOW.value,
-                    tmdb_id,
-                ),
+                {
+                    "kind": WatchlistKind.FOLLOWING.value,
+                    "mode": request.start.mode.value,
+                    "season": request.start.season,
+                    "episode": request.start.episode,
+                    "resolution": request.resolution,
+                    "numbering": request.numbering.value,
+                    "episode_group": request.episode_group_id,
+                    "multi_audio": int(request.prefer_multi_audio),
+                    "now": _now(),
+                    "media_type": MediaType.SHOW.value,
+                    "tmdb_id": tmdb_id,
+                },
             )
             row = _require_row(cur, tmdb_id, MediaType.SHOW)
         return _row_to_item(row)
