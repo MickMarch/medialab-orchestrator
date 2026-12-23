@@ -83,6 +83,46 @@ class TestEngine:
             rt.set("web_address", " ")
         assert rt.reset("web_address").value == ""
 
+    @pytest.mark.parametrize(
+        ("typed", "stored"),
+        [
+            ("192.168.1.20", "http://192.168.1.20:8081"),
+            ("http://192.168.1.20", "http://192.168.1.20:8081"),
+            ("192.168.1.20:9000", "http://192.168.1.20:9000"),
+            ("HTTP://192.168.1.20:8081/", "http://192.168.1.20:8081"),
+            ("GamingPC.local", "http://gamingpc.local:8081"),
+            ("https://media.example.org", "https://media.example.org"),
+        ],
+    )
+    def test_a_web_address_is_completed(self, tmp_path: Path, typed: str, stored: str) -> None:
+        _, rt, _ = _runtime(tmp_path)
+        assert rt.set("web_address", typed).value == stored
+        cfg, _, _ = _runtime(tmp_path / "env", web_address=typed)
+        assert cfg.web_address == stored
+
+    @pytest.mark.parametrize(
+        "typed",
+        [
+            "localhost:8081",
+            "127.0.0.1",
+            "192.168.1",
+            "192.168.1.999",
+            "192.168.1.20:0",
+            "192.168.1.20:99999",
+            "javascript:alert(1)",
+            "http://a@b.example",
+            "http://192.168.1.20/path",
+            "on the fridge",
+        ],
+    )
+    def test_an_unusable_web_address_is_refused(self, tmp_path: Path, typed: str) -> None:
+        cfg, rt, path = _runtime(tmp_path)
+        with pytest.raises(ValueError):
+            rt.set("web_address", typed)
+        assert cfg.web_address == "" and not path.exists()
+        cfg, _, _ = _runtime(tmp_path / "env", web_address=typed)
+        assert cfg.web_address == ""
+
     def test_bounds(self, tmp_path: Path) -> None:
         _, rt, _ = _runtime(tmp_path)
         with pytest.raises(ValueError, match="at most"):
