@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-23
+
 ### Added
 
 - `GET /search/suggest`: names offered while typing, with its own rate limit; the list of bot people says who gets messages (MickMarch/medialab#237).
