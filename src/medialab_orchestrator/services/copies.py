@@ -30,7 +30,6 @@ from medialab_orchestrator.services.media_files import is_video, media_root, pat
 from medialab_orchestrator.services.metadata import ORPHAN_TMDB_ID
 from medialab_orchestrator.services.rename import CAM_LABEL, is_certainly_cam, quality_label
 from medialab_orchestrator.store import (
-    JobNotFoundError,
     JobStatus,
     JobStore,
     PipelineJob,
@@ -86,15 +85,16 @@ class LibraryCopies:
         no answer is not the same as no copy."""
         if tmdb_id == ORPHAN_TMDB_ID:
             return []
-        cams = self._known_cams(tmdb_id)
+        noted = self._noted_recordings(tmdb_id)
 
         def is_cam(file: LibraryFile) -> bool:
+            local = local_path(file.path, MediaType.MOVIE) if noted else None
+            known = noted.get(path_key(local.parts)) if local is not None else None
+            if known is not None:
+                return known
             # Without its extension, which may be .TS.
             stem = PureWindowsPath(file.path).stem
-            if stem.endswith(_CAM_SUFFIX) or is_certainly_cam(stem):
-                return True
-            local = local_path(file.path, MediaType.MOVIE) if cams else None
-            return local is not None and path_key(local.parts) in cams
+            return stem.endswith(_CAM_SUFFIX) or is_certainly_cam(stem)
 
         return [
             Copy(item_id=title.item_id, file=file, is_cam=is_cam(file))
@@ -103,17 +103,16 @@ class LibraryCopies:
             for file in (await self._library.files(title.item_id)).files
         ]
 
-    def _known_cams(self, tmdb_id: int) -> set[tuple[str, ...]]:
-        """Files of a download that was searched as a recording, whatever their
-        name says."""
-        job_id = self._watchlist.movie_jobs(tmdb_id).cam_job_id
-        if job_id is None:
-            return set()
-        try:
-            job = self._store.get_job_by_id(job_id)
-        except JobNotFoundError:
-            return set()
-        return {path_key(path.parts) for path in _recordings(job)}
+    def _noted_recordings(self, tmdb_id: int) -> dict[tuple[str, ...], bool]:
+        """Where medialab placed a recording, and whether that is still the file
+        there, whatever its name says."""
+        return {
+            path_key(Path(path).parts): Path(path) in own
+            for job in self._store.list_jobs_for_title(MediaType.MOVIE, tmdb_id)
+            if job.recording
+            for own in [_recordings(job)]
+            for path in job.placed_paths
+        }
 
     async def to_replace(
         self, media_type: MediaType, tmdb_id: int, existing: ExistingCopy | None

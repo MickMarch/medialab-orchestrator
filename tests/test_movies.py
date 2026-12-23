@@ -817,11 +817,12 @@ def test_a_tag_that_can_mean_something_else_does_not_delete():
     assert not is_certainly_cam("Dune (2021) TC")
 
 
+@pytest.mark.parametrize("name", ["Dune.mkv", "Dune - CAM.mkv"])
 async def test_a_file_put_in_place_of_the_recording_is_the_users(
-    movies, follow, disk, torrent_client, watchlist, store, context
+    movies, follow, disk, torrent_client, watchlist, store, context, name
 ):
-    await _with_cam(movies, follow, disk, torrent_client, watchlist, store, "Dune.mkv")
-    (disk.root / "Dune.mkv").write_text("my own better copy")
+    await _with_cam(movies, follow, disk, torrent_client, watchlist, store, name)
+    (disk.root / name).write_text("my own better copy")
     disk.listed()
     torrent_client.movie_availability.return_value = AT_HOME
     torrent_client.pick_torrent.return_value = _pick(HOME_NAME)
