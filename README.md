@@ -162,7 +162,7 @@ the plan of the Library page, once the new files are in the library
 
 ## Media-ready messages
 
-When a job reaches `DONE`, a message for everyone who ran `/notifications on`
+When a job reaches `DONE`, a message for everyone who turned messages on in the bot
 is stored in the same database step. medialab-bot collects waiting messages,
 sends them privately and reports what Discord said. A message is `waiting`
 until Discord accepts it (`sent`) or refuses it for good (`failed`, with the
