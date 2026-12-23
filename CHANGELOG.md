@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-23
+
 ### Added
 
 - The list of people who may use the Discord bot, under `/bot/people`: the bot notes who wrote to it, the web UI approves or removes them, and an approved person gets a hello (MickMarch/medialab#213).
