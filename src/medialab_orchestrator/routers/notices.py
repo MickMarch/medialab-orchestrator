@@ -11,7 +11,11 @@ from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.limiter import RATE_LIMIT_DEFAULT, limiter
 from medialab_orchestrator.services.notices import notice_warnings
-from medialab_orchestrator.store.notices import NoticeNotFailedError, NoticeNotFoundError
+from medialab_orchestrator.store.notices import (
+    NoticeNotFailedError,
+    NoticeNotFoundError,
+    RecipientNotApprovedError,
+)
 
 _DISCORD_ID_PATTERN = r"^[0-9]{1,20}$"
 DiscordUserId = Annotated[str, Path(pattern=_DISCORD_ID_PATTERN)]
@@ -70,7 +74,7 @@ async def send_test(request: Request, ctx: AppContext = Depends(get_context)) ->
         raise AppException(
             status_code=fastapi_status.HTTP_409_CONFLICT,
             code=ErrorCode.INVALID_INPUT,
-            detail="Nobody has turned messages on yet. Run /notifications on in Discord.",
+            detail="Nobody has messages on yet. In Discord, write menu to the bot, then Messages.",
         )
 
 
@@ -108,7 +112,14 @@ async def retry_notice(
 async def add_recipient(
     request: Request, discord_user_id: DiscordUserId, ctx: AppContext = Depends(get_context)
 ) -> None:
-    ctx.notices.add_recipient(discord_user_id)
+    try:
+        ctx.notices.add_recipient(discord_user_id)
+    except RecipientNotApprovedError as exc:
+        raise AppException(
+            status_code=fastapi_status.HTTP_403_FORBIDDEN,
+            code=ErrorCode.INVALID_INPUT,
+            detail="Only a person who may use the bot gets messages.",
+        ) from exc
 
 
 @router.delete(

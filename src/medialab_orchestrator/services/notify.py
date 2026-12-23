@@ -18,6 +18,7 @@ _CONTENT_KEY = "content"
 MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
 TEST_MESSAGE = "Test message: media notices reach you here"
+WELCOME_MESSAGE = "Fine, you may talk to me. Write a title to search for it, or use the menu."
 
 
 def media_notice(job: PipelineJob) -> str:

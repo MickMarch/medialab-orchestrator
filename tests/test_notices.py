@@ -19,6 +19,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.services.notices import STARTUP_GRACE, notice_warnings
 from medialab_orchestrator.services.notify import MESSAGE_MAX_LENGTH, TEST_MESSAGE, media_message
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
+from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import (
     SENT_RETENTION,
     NoticeNotFailedError,
@@ -38,6 +39,19 @@ PENDING = "/api/v1/notices/pending"
 def _settings(mocker) -> None:
     mocker.patch.object(config, "media_notice_detail", NoticeDetail.FULL)
     mocker.patch.object(config, "notice_overdue_minutes", OVERDUE_MINUTES)
+
+
+def _approve(people: BotPeopleStore, notices: NoticeStore) -> None:
+    """MICK and FRIEND may use the bot, with their hello already gone."""
+    for person in (MICK, FRIEND):
+        people.seen(person, f"user{person}", "User")
+        people.approve(person)
+        notices.remove_recipient(person)
+
+
+@pytest.fixture(autouse=True)
+def _approved(bot_people: BotPeopleStore, notices: NoticeStore) -> None:
+    _approve(bot_people, notices)
 
 
 def _job(
@@ -146,6 +160,7 @@ class TestStoring:
         db = str(tmp_path / "jobs.db")
         store = JobStore(db_path=db)
         notices = NoticeStore(store)
+        _approve(BotPeopleStore(store, notices), notices)
         notices.add_recipient(MICK)
         _finish(store, notices)
         before = notices.hand_out(NoticeDetail.FULL)

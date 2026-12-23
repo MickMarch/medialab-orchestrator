@@ -21,6 +21,7 @@ from medialab_orchestrator.services import worker as worker_module
 from medialab_orchestrator.services.rename import RenamePlan, dump_plan
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
+from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
 
 HASH = "a" * 40
@@ -488,9 +489,16 @@ class TestNumberingAtRename:
 
 
 async def test_a_finished_job_leaves_a_message(
-    worker: PipelineWorker, store: JobStore, notices: NoticeStore, mocker
+    worker: PipelineWorker,
+    store: JobStore,
+    notices: NoticeStore,
+    bot_people: BotPeopleStore,
+    mocker,
 ) -> None:
     mocker.patch.object(worker_module.config, "media_notice_detail", NoticeDetail.FULL)
+    bot_people.seen("1", "mick", "Mick")
+    bot_people.approve("1")
+    notices.remove_recipient("1")
     notices.add_recipient("1")
     job = store.create_job(
         torrent_hash=HASH, release_name=TV_RELEASE, media_type=MediaType.SHOW, tmdb_id=1, season=1
