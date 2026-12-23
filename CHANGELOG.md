@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Setting `web_address`: the address of the web UI at home, which the Discord bot gives to approved people (MickMarch/medialab#210).
+
 ## [2.10.0] - 2026-12-23
 
 ### Added

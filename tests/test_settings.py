@@ -45,6 +45,7 @@ class TestEngine:
             "follow_pack_retry_minimum_seeders",
             "media_notice_detail",
             "notice_overdue_minutes",
+            "web_address",
         ]
         follow_interval = rt.view("follow_poll_interval_seconds")
         assert (follow_interval.value, follow_interval.min, follow_interval.max) == (
@@ -72,6 +73,15 @@ class TestEngine:
         assert json.loads(path.read_text()) == {"health_poll_interval_seconds": 120}
         rt.reset("health_poll_interval_seconds")
         assert cfg.health_poll_interval_seconds == 300.0
+
+    def test_web_address_is_empty_until_it_is_written_down(self, tmp_path: Path) -> None:
+        cfg, rt, _ = _runtime(tmp_path)
+        assert rt.view("web_address").value == ""
+        rt.set("web_address", " http://192.0.2.7:8081 ")
+        assert cfg.web_address == "http://192.0.2.7:8081"
+        with pytest.raises(ValueError, match="must not be empty"):
+            rt.set("web_address", " ")
+        assert rt.reset("web_address").value == ""
 
     def test_bounds(self, tmp_path: Path) -> None:
         _, rt, _ = _runtime(tmp_path)
