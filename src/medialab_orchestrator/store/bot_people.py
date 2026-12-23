@@ -29,6 +29,12 @@ CREATE TABLE bot_person (
 )
 """
 
+_SELECT = (
+    "SELECT bot_person.*, EXISTS (SELECT 1 FROM notice_recipient"
+    " WHERE notice_recipient.discord_user_id = bot_person.discord_user_id) AS messages_on"
+    " FROM bot_person"
+)
+
 
 class BotPersonNotFoundError(Exception):
     """Nobody with this id is on the list."""
@@ -45,6 +51,7 @@ def _person(row: sqlite3.Row) -> BotPerson:
         display_name=row["display_name"],
         state=BotPersonState(row["state"]),
         last_seen_at=row["last_seen_at"],
+        messages_on=bool(row["messages_on"]),
     )
 
 
@@ -68,7 +75,7 @@ class BotPeopleStore:
         """Approved people first, then those waiting, newest first."""
         with self._jobs.transaction() as cur:
             rows = cur.execute(
-                "SELECT * FROM bot_person ORDER BY state = ? DESC,"
+                f"{_SELECT} ORDER BY state = ? DESC,"
                 " CASE WHEN state = ? THEN username END, last_seen_at DESC, rowid DESC",
                 (BotPersonState.APPROVED.value, BotPersonState.APPROVED.value),
             ).fetchall()
@@ -115,9 +122,7 @@ class BotPeopleStore:
 
     @staticmethod
     def _get(cur: sqlite3.Cursor, discord_user_id: str) -> BotPerson:
-        row = cur.execute(
-            "SELECT * FROM bot_person WHERE discord_user_id = ?", (discord_user_id,)
-        ).fetchone()
+        row = cur.execute(f"{_SELECT} WHERE discord_user_id = ?", (discord_user_id,)).fetchone()
         if row is None:
             raise BotPersonNotFoundError(discord_user_id)
         return _person(row)

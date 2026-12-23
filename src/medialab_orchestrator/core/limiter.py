@@ -5,6 +5,8 @@ from slowapi.util import get_remote_address
 
 RATE_LIMIT_DEFAULT = "60/minute"
 RATE_LIMIT_SEARCH = "20/minute"
+# Asked while someone types, a few times for one name.
+RATE_LIMIT_SUGGEST = "240/minute"
 # The library page asks for one poster per title.
 RATE_LIMIT_POSTER = "1200/minute"
 

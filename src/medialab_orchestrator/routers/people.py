@@ -8,17 +8,21 @@ from fastapi import status as fastapi_status
 from medialab_contracts import (
     DEFAULT_CREDITS_PAGE_SIZE,
     PEOPLE_PAGE_SIZES,
+    SUGGEST_QUERY_MAX_LENGTH,
+    SUGGEST_QUERY_MIN_LENGTH,
     CreditKind,
     CreditSort,
     MediaType,
     PeopleSearchResponse,
     PersonCreditsPage,
+    SuggestionsResponse,
+    SuggestKind,
     TitleDetail,
 )
 
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.errors import AppException, ErrorCode
-from medialab_orchestrator.core.limiter import RATE_LIMIT_SEARCH, limiter
+from medialab_orchestrator.core.limiter import RATE_LIMIT_SEARCH, RATE_LIMIT_SUGGEST, limiter
 from medialab_orchestrator.schemas.errors import ErrorResponse
 from medialab_orchestrator.services.discover import library_tmdb_ids
 from medialab_orchestrator.services.people import annotate_title, credits_page
@@ -36,6 +40,23 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     502: {"model": ErrorResponse, "description": "Downstream worker unavailable."},
     503: {"model": ErrorResponse, "description": "TMDB unavailable (TMDB_UNAVAILABLE)."},
 }
+
+
+@router.get(
+    "/search/suggest",
+    response_model=SuggestionsResponse,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="The best few names for a half-typed title or person.",
+    responses=_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_SUGGEST)
+async def suggest(
+    request: Request,
+    query: str = Query(min_length=SUGGEST_QUERY_MIN_LENGTH, max_length=SUGGEST_QUERY_MAX_LENGTH),
+    kind: SuggestKind = SuggestKind.TITLES,
+    ctx: AppContext = Depends(get_context),
+) -> SuggestionsResponse:
+    return await ctx.torrent.suggest(query, kind)
 
 
 @router.get(
