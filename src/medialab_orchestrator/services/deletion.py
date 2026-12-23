@@ -159,24 +159,28 @@ def _placed_targets(placed: list[str], root: Path) -> list[Path]:
 
 
 def _delete_targets(targets: list[Path], root: Path) -> None:
-    """Videos first: when one is in use, nothing that belongs to it is gone yet."""
-    videos = [
-        file
-        for target in targets
-        for file in ([target] if target.is_file() else target.rglob("*"))
-        if file.is_file() and is_video(file) and not file.is_symlink()
-    ]
-    for path in [*videos, *targets]:
-        try:
-            remove_path(path, root)
-        except OSError as error:
-            raise AppException(
-                status_code=fastapi_status.HTTP_409_CONFLICT,
-                code=ErrorCode.PERMISSION_DENIED,
-                detail=f"Could not delete {path.name}; it may be playing. Try again later.",
-            ) from error
+    """One by one, each video before what belongs to it: when one is in use, a
+    later try still finds the rest."""
+    link = next((target for target in targets if target.is_symlink()), None)
+    if link is not None:
+        raise _cannot_delete(link, "it is a link to something else.")
     for target in targets:
+        inside = target.rglob("*") if target.is_dir() else ()
+        videos = [f for f in inside if is_video(f) and f.is_file() and not f.is_symlink()]
+        for path in [*videos, target]:
+            try:
+                remove_path(path, root)
+            except OSError as error:
+                raise _cannot_delete(path, "it may be playing. Try again later.") from error
         prune_empty_parents(target, root)
+
+
+def _cannot_delete(path: Path, why: str) -> AppException:
+    return AppException(
+        status_code=fastapi_status.HTTP_409_CONFLICT,
+        code=ErrorCode.PERMISSION_DENIED,
+        detail=f"Could not delete {path.name}; {why}",
+    )
 
 
 def with_every_file(plan: DeletionPlan, media_type: MediaType) -> DeletionPlan:

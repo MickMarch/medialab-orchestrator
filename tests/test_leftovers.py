@@ -15,6 +15,7 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services import deletion
 from medialab_orchestrator.services import leftovers as module
 from medialab_orchestrator.services.leftovers import LeftoversService
 from medialab_orchestrator.store import JobStatus
@@ -247,7 +248,9 @@ async def test_what_changed_lately_is_not_listed(service, media):
     assert await _listed(service) == []
 
 
-@pytest.mark.parametrize("name", ["Heat.1995-GRP", "Dunes.2021-GRP", "GRP-Dune"])
+@pytest.mark.parametrize(
+    "name", ["Heat.1995-GRP", "Dunes.2021-GRP", "GRP-Dune", "Dune.Part.Two.2024"]
+)
 async def test_the_same_size_in_another_title_is_no_copy(service, media, name):
     media.write(f"_incoming/Movies/{name}/a.mkv", 1000)
     assert [(item[1], item[3]) for item in await _listed(service)] == [(name, False)]
@@ -294,9 +297,8 @@ async def test_paths_in_use_are_compared_as_the_host_does(service, media, store)
 async def test_a_title_with_a_link_in_it_is_passed_over(service, media, mocker):
     media.write("Movies/Dune (2021)/RARBG.txt")
     media.write("Movies/Dune (2021)/Sample.mkv", 5)
-    linked = mocker.patch.object(Path, "is_symlink", lambda self: self.name == "RARBG.txt")
+    mocker.patch.object(Path, "is_symlink", lambda self: self.name == "RARBG.txt")
     assert await _listed(service) == []
-    del linked
 
 
 async def test_deleting_never_follows_a_link_out(service, media, mocker):
@@ -572,6 +574,34 @@ class TestDeletingADownload:
             *("Heat.mkv", "Heat.srt", "movie.nfo")
         }
         assert store.get_job_by_id(job.id).status is JobStatus.DONE
+
+    def test_a_recorded_path_that_is_a_link(self, media, mocker):
+        media.write("Movies/Heat/Heat.mkv")
+        mocker.patch.object(Path, "is_symlink", lambda self: self.name == "Heat")
+        with pytest.raises(AppException) as refused:
+            deletion._delete_targets([media.root / "Movies/Heat"], media.root / "Movies")
+        assert "link" in refused.value.detail
+        assert "Movies/Heat/Heat.mkv" in media.left()
+
+    def test_a_pack_that_fails_halfway_can_be_finished(self, media, mocker):
+        season = "Shows/Lost/Season 01"
+        for name in ("a.mkv", "a.srt", "b.mkv", "b.srt", "z.mkv"):
+            media.write(f"{season}/{name}")
+        targets = deletion._placed_targets(
+            [str(media.root / season / name) for name in ("a.mkv", "b.mkv")], media.root / "Shows"
+        )
+        unlink = Path.unlink
+
+        def locked(self, *args, **kwargs):
+            if self.name == "b.mkv":
+                raise PermissionError(13, "in use")
+            unlink(self, *args, **kwargs)
+
+        mocker.patch.object(Path, "unlink", locked)
+        with pytest.raises(AppException):
+            deletion._delete_targets(targets, media.root / "Shows")
+        left = {p.name for p in (media.root / season).iterdir()}
+        assert left == {"b.mkv", "b.srt", "z.mkv"}
 
     def test_files_that_are_gone_already(self, delete, media):
         media.write("Movies/Heat/movie.nfo")

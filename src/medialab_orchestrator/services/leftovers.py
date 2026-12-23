@@ -75,6 +75,8 @@ _SAMPLE = "sample"
 _SAMPLE_ENDINGS = tuple(separator + _SAMPLE for separator in "-._")
 _EPISODE_CODE = re.compile(r"(?i)s\d{1,2}[ ._-]?e\d{1,3}|\b\d{1,2}x\d{2,3}\b")
 _YEAR_AND_REST = re.compile(r"[ .]*[\[(].*$")
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_FOLDER_YEAR = re.compile(r"\(((?:19|20)\d{2})\)")
 _NOT_A_WORD = re.compile(r"[\W_]+")
 _SYSTEM_PREFIXES = (".", "@", "#", "$")
 _PARTIAL_SUFFIX = ".!qb"
@@ -375,6 +377,16 @@ def _torrents(transfers: list[dict[str, Any]], jobs: list[PipelineJob]) -> Itera
         yield _Found(view=view, torrent_hash=torrent_hash)
 
 
+def _is_named_after(download: str, folder: str) -> bool:
+    """The title comes first in a release name. A year in both has to agree:
+    one title can be the start of another."""
+    title = _words(_YEAR_AND_REST.sub("", folder))
+    if not title.strip() or not _words(download).startswith(title):
+        return False
+    year, years = _FOLDER_YEAR.search(folder), _YEAR.findall(download)
+    return year is None or not years or year[1] in years
+
+
 def _words(name: str) -> str:
     return _NOT_A_WORD.sub(" ", fold(name)).strip() + " "
 
@@ -404,10 +416,7 @@ class _Library:
         placed = {folder for name, folder in self._folders if name == download}
         found: set[int] = set()
         for folder, sizes in self._sizes.items():
-            title = _words(_YEAR_AND_REST.sub("", folder.name))
-            if path_key(folder.parts) in placed or (
-                title.strip() and _words(download).startswith(title)
-            ):
+            if path_key(folder.parts) in placed or _is_named_after(download, folder.name):
                 found |= sizes
         return found
 
