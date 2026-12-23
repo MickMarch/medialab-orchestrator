@@ -7,6 +7,7 @@ poll reads ``config`` on every tick, so a change applies at the next tick.
 """
 
 import json
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.config import AppConfig, config
 from medialab_orchestrator.core.logger import app_logger
+from medialab_orchestrator.core.web_address import complete_web_address
 
 SERVICE_NAME = "medialab-orchestrator"
 _APPLIES_NEXT_TICK = "next health-poll tick"
@@ -180,13 +182,16 @@ SETTINGS: tuple[SettingSpec, ...] = (
         type=SettingType.STR,
         description=(
             "Address of this web page at home, which the Discord bot gives to approved people, "
-            "for example http://192.168.1.20:8081."
+            "for example http://192.168.1.20:8081. Reserve the computer's address in your router "
+            "(DHCP reservation), so that it stays the same."
         ),
         applies="immediately",
     ),
 )
 
 _SPECS: dict[str, SettingSpec] = {spec.key: spec for spec in SETTINGS}
+# What the type of a setting does not say. Raises ``ValueError`` with the reason.
+_COMPLETE: dict[str, Callable[[str], str]] = {"web_address": complete_web_address}
 
 
 class UnknownSettingError(KeyError):
@@ -206,6 +211,12 @@ def _typed(key: str, value: SettingValue) -> Any:
     if isinstance(annotation, type) and issubclass(annotation, Enum):
         return annotation(value)
     return value
+
+
+def _checked(spec: SettingSpec, raw: Any) -> SettingValue:
+    value = spec.coerce(raw)
+    complete = _COMPLETE.get(spec.key)
+    return value if complete is None else complete(str(value))
 
 
 class SettingsStore:
@@ -235,6 +246,8 @@ class RuntimeSettings:
     def __init__(self, cfg: AppConfig, store: SettingsStore) -> None:
         self._config = cfg
         self._store = store
+        for key in _COMPLETE:
+            self._check_env(key)
         self._env_values: dict[str, SettingValue] = {
             key: _wire(getattr(cfg, key)) for key in _SPECS
         }
@@ -244,11 +257,23 @@ class RuntimeSettings:
             if spec is None:
                 continue
             try:
-                self._overrides[key] = spec.coerce(raw)
+                self._overrides[key] = _checked(spec, raw)
             except ValueError as error:
                 app_logger.warning("Stored setting ignored: %s", error)
         for key, value in self._overrides.items():
             setattr(cfg, key, _typed(key, value))
+
+    def _check_env(self, key: str) -> None:
+        """An unusable value in the .env counts as not set."""
+        default = AppConfig.model_fields[key].default
+        value = getattr(self._config, key)
+        if value == default:
+            return
+        try:
+            setattr(self._config, key, _checked(_SPECS[key], value))
+        except ValueError as error:
+            app_logger.warning("%s in the .env ignored: %s", key.upper(), error)
+            setattr(self._config, key, default)
 
     def spec(self, key: str) -> SettingSpec:
         try:
@@ -283,7 +308,7 @@ class RuntimeSettings:
 
     def set(self, key: str, raw: Any) -> SettingView:
         """Validate, persist, apply. ``ValueError`` carries the reason."""
-        value = self.spec(key).coerce(raw)
+        value = _checked(self.spec(key), raw)
         self._overrides[key] = value
         self._store.save(self._overrides)
         setattr(self._config, key, _typed(key, value))

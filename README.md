@@ -124,7 +124,7 @@ tick of the loop it tunes.
 | `follow_pack_retry_minimum_seeders` | 0 to 1000 | 5 | Seeder floor when the user retries a missing pack with fewer seeders. |
 | `media_notice_detail` | `off`, `discreet`, `full` | `discreet` | What the Discord message says when new media is ready. |
 | `notice_overdue_minutes` | 5 to 1440 | 60 | Minutes an undelivered message or a silent bot is allowed before a warning. |
-| `web_address` | text | empty | Address of the web UI at home, which the Discord bot gives to approved people. |
+| `web_address` | text | empty | Address of the web UI at home, which the Discord bot gives to approved people. A bare address gets `http://` and port 8081. |
 
 ## Follow poll and the Discord notice
 
