@@ -160,6 +160,7 @@ src/medialab_orchestrator/
 ├── clients/     base (httpx + X-API-Key), torrent_downloader, jellyfin
 ├── store/       jobs (JobStatus, PipelineJob, JobStore over sqlite3),
 │                notices (messages and their delivery, written through JobStore's transaction),
+│                bot_people (who may use the bot; removing one drops their messages in the same step),
 │                tidy (runs of Tidy names: the moves, items and play states of each title,
 │                written before its first file moves),
 │                watchlist (WatchlistStore, same DB file: watchlist_item, renamed from

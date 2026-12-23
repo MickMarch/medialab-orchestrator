@@ -41,6 +41,9 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `GET` | `/notices` | Undelivered and recent messages, and any warnings. |
 | `POST` | `/notices/{id}/retry`, `/notices/test` | Send a failed message again; queue a test message. |
 | `PUT`, `DELETE` | `/notices/recipients/{discord_user_id}` | Turn messages on or off for one person. |
+| `GET` | `/bot/people` | Who may use the Discord bot, then the latest people who wrote to it and may not. |
+| `PUT` | `/bot/people/{discord_user_id}` | The bot notes who wrote to it; answers whether they are approved. |
+| `POST`, `DELETE` | `/bot/people/{discord_user_id}/approve`, `/bot/people/{discord_user_id}` | Approve; remove or forget. Removing stops their messages too. |
 | `POST` | `/credentials/{name}` | The bot reports its Discord login result as a `CredentialState`; worker-owned names are refused with 422. |
 | `GET` | `/search/tmdb?query=` | Proxy to torrent-downloader; each result gains `on_watchlist`, `watchlist_kind` and best-effort `in_library` (TMDB `tv` matches `show`). No job created. |
 | `GET` | `/search/tmdb/{movie|show}/{tmdb_id}` | Proxy. Show detail carries the season list. |

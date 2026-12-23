@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 
 from medialab_contracts import (
+    BotPersonState,
     NoticeDetail,
     NoticeOutcome,
     NoticeResult,
@@ -25,7 +26,12 @@ from medialab_contracts import (
     PendingNotice,
 )
 
-from medialab_orchestrator.services.notify import TEST_MESSAGE, media_message, media_notice
+from medialab_orchestrator.services.notify import (
+    TEST_MESSAGE,
+    WELCOME_MESSAGE,
+    media_message,
+    media_notice,
+)
 from medialab_orchestrator.store.jobs import JobStore, PipelineJob
 
 SENT_RETENTION = timedelta(days=30)
@@ -72,6 +78,11 @@ CREATE TABLE IF NOT EXISTS notice_poll (
 class NoticeKind(str, Enum):
     MEDIA = "media"
     TEST = "test"
+    WELCOME = "welcome"
+
+
+class RecipientNotApprovedError(Exception):
+    """Only a person who may use the bot gets messages."""
 
 
 class NoticeNotFoundError(Exception):
@@ -104,6 +115,12 @@ class NoticeStore:
 
     def add_recipient(self, discord_user_id: str) -> None:
         with self._jobs.transaction() as cur:
+            approved = cur.execute(
+                "SELECT 1 FROM bot_person WHERE discord_user_id = ? AND state = ?",
+                (discord_user_id, BotPersonState.APPROVED.value),
+            ).fetchone()
+            if approved is None:
+                raise RecipientNotApprovedError(discord_user_id)
             cur.execute(
                 "INSERT OR IGNORE INTO notice_recipient (discord_user_id, enabled_at)"
                 " VALUES (?, ?)",
@@ -113,13 +130,15 @@ class NoticeStore:
     def remove_recipient(self, discord_user_id: str) -> None:
         """Stop messaging this person, including what has not reached them yet."""
         with self._jobs.transaction() as cur:
-            cur.execute(
-                "DELETE FROM notice_recipient WHERE discord_user_id = ?", (discord_user_id,)
-            )
-            cur.execute(
-                "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?",
-                (discord_user_id, NoticeState.SENT.value),
-            )
+            self.drop_recipient(cur, discord_user_id)
+
+    @staticmethod
+    def drop_recipient(cur: sqlite3.Cursor, discord_user_id: str) -> None:
+        cur.execute("DELETE FROM notice_recipient WHERE discord_user_id = ?", (discord_user_id,))
+        cur.execute(
+            "DELETE FROM notice_message WHERE recipient_id = ? AND state != ?",
+            (discord_user_id, NoticeState.SENT.value),
+        )
 
     def recipient_count(self) -> int:
         with self._jobs.transaction() as cur:
@@ -173,6 +192,10 @@ class NoticeStore:
                 self._create(cur, recipient["discord_user_id"], NoticeKind.TEST)
         return len(recipients)
 
+    def add_welcome(self, cur: sqlite3.Cursor, discord_user_id: str) -> None:
+        """Queue the hello to a person who was just approved."""
+        self._create(cur, discord_user_id, NoticeKind.WELCOME)
+
     @staticmethod
     def _create(cur: sqlite3.Cursor, recipient_id: str, kind: NoticeKind) -> int:
         now = _stamp(_now())
@@ -189,8 +212,7 @@ class NoticeStore:
         """Every waiting message, worded for ``detail``, oldest first.
 
         Also records that the bot asked, and drops sent messages past their
-        retention. While messages are off only test messages are handed out;
-        the rest keep waiting.
+        retention. While messages are off, the ones about media keep waiting.
         """
         now = _now()
         pending: list[PendingNotice] = []
@@ -220,6 +242,7 @@ class NoticeStore:
                         recipient_id=row["recipient_id"],
                         content=content,
                         nonce=nonce,
+                        show_menu=row["kind"] == NoticeKind.WELCOME.value,
                     )
                 )
         return pending
@@ -228,6 +251,8 @@ class NoticeStore:
     def _content(cur: sqlite3.Cursor, row: sqlite3.Row, detail: NoticeDetail) -> str:
         if row["kind"] == NoticeKind.TEST.value:
             return TEST_MESSAGE
+        if row["kind"] == NoticeKind.WELCOME.value:
+            return WELCOME_MESSAGE
         lines = cur.execute(
             "SELECT text FROM notice_line WHERE notice_id = ? ORDER BY id", (row["id"],)
         ).fetchall()
@@ -317,8 +342,8 @@ class NoticeStore:
         query = "SELECT MIN(waiting_since) FROM notice_message WHERE state = ?"
         params = [NoticeState.WAITING.value]
         if detail is NoticeDetail.OFF:
-            query += " AND kind = ?"
-            params.append(NoticeKind.TEST.value)
+            query += " AND kind != ?"
+            params.append(NoticeKind.MEDIA.value)
         with self._jobs.transaction() as cur:
             value = cur.execute(query, params).fetchone()[0]
         return datetime.fromisoformat(value) if value else None

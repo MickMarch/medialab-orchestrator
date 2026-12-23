@@ -22,6 +22,7 @@ from medialab_orchestrator.services.health_poll import HealthPoller
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
 from medialab_orchestrator.store.tidy import TidyStore
 
@@ -31,6 +32,7 @@ class AppContext:
     store: JobStore
     watchlist: WatchlistStore
     notices: NoticeStore
+    bot_people: BotPeopleStore
     torrent: TorrentDownloaderClient
     jellyfin: JellyfinClient
     worker: PipelineWorker
@@ -68,6 +70,7 @@ def build_context() -> AppContext:
         store=store,
         watchlist=watchlist,
         notices=notices,
+        bot_people=BotPeopleStore(store, notices),
         torrent=torrent,
         jellyfin=jellyfin,
         worker=worker,

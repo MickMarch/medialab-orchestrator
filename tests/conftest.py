@@ -20,6 +20,7 @@ from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
 from medialab_orchestrator.store.tidy import TidyStore
 
@@ -45,6 +46,11 @@ def notices(store: JobStore) -> NoticeStore:
 
 
 @pytest.fixture
+def bot_people(store: JobStore, notices: NoticeStore) -> BotPeopleStore:
+    return BotPeopleStore(store, notices)
+
+
+@pytest.fixture
 def torrent_client() -> AsyncMock:
     """Numbering defaults to unmapped (TMDB numbering) so only numbering tests see a map."""
     client = AsyncMock(spec=TorrentDownloaderClient)
@@ -63,6 +69,7 @@ def jellyfin_client() -> AsyncMock:
 def context(
     store: JobStore,
     notices: NoticeStore,
+    bot_people: BotPeopleStore,
     watchlist: WatchlistStore,
     torrent_client: AsyncMock,
     jellyfin_client: AsyncMock,
@@ -84,6 +91,7 @@ def context(
         store=store,
         watchlist=watchlist,
         notices=notices,
+        bot_people=bot_people,
         torrent=torrent_client,
         jellyfin=jellyfin_client,
         worker=worker,
