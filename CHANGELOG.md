@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- `web_address` is checked, and a bare address is completed: `192.168.1.20` becomes `http://192.168.1.20:8081` (MickMarch/medialab#230).
+- `web_address` is checked, and a bare address is completed: `192.168.1.20` becomes `http://192.168.1.20:8081`. An address with a path is no longer taken (MickMarch/medialab#230).
 
 ## [2.11.1] - 2026-12-23
 
