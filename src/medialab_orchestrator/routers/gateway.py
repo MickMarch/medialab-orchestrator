@@ -1,5 +1,6 @@
 """Gateway router: the stateful surface. Every endpoint here binds a job."""
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -28,9 +29,11 @@ from medialab_orchestrator.schemas.jobs import (
 )
 from medialab_orchestrator.services.deletion import (
     UNKNOWN_JOB_REFUSAL,
+    DeletionPlan,
     DeletionService,
     plan_deletion,
     refused_plan,
+    with_every_file,
 )
 from medialab_orchestrator.services.dismiss import dismiss_job
 from medialab_orchestrator.services.download import create_submitted_job, submit_job
@@ -152,6 +155,10 @@ def _deletion_service(ctx: AppContext) -> DeletionService:
     )
 
 
+async def _shown_plan(job: PipelineJob) -> DeletionPlan:
+    return await asyncio.to_thread(with_every_file, plan_deletion(job), job.media_type)
+
+
 async def _delete_job(ctx: AppContext, job: PipelineJob) -> PipelineJob:
     """The one delete path: execute the plan, then keep a follow from
     re-queueing the episode."""
@@ -181,7 +188,7 @@ async def bulk_deletion_plan(
                 JobDeletionPlanView(job=None, plan=DeletionPlanView(job_id=job_id, **plan.__dict__))
             )
             continue
-        plan = plan_deletion(job)
+        plan = await _shown_plan(job)
         plans.append(
             JobDeletionPlanView(
                 job=JobView.from_job(job), plan=DeletionPlanView(job_id=job_id, **plan.__dict__)
@@ -284,7 +291,7 @@ async def dismiss(request: Request, job_id: str, ctx: AppContext = Depends(get_c
 async def deletion_plan(
     request: Request, job_id: str, ctx: AppContext = Depends(get_context)
 ) -> DeletionPlanView:
-    plan = plan_deletion(_job_or_404(ctx, job_id))
+    plan = await _shown_plan(_job_or_404(ctx, job_id))
     return DeletionPlanView(job_id=job_id, **plan.__dict__)
 
 

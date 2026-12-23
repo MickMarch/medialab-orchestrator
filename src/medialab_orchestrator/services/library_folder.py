@@ -7,7 +7,8 @@ from pathlib import Path
 
 from medialab_contracts import LibraryTitle, MediaType
 
-from medialab_orchestrator.services.library import is_video, local_path
+from medialab_orchestrator.services.library import local_path
+from medialab_orchestrator.services.media_files import is_video
 from medialab_orchestrator.services.rename import DISC_FOLDERS, is_unfinished, title_dir
 
 _LABEL_STARTS = ("-", "[")

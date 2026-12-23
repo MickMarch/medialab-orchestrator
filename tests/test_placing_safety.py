@@ -845,7 +845,7 @@ async def test_library_failed_delete_gives_folder_to_released_job(media, store, 
     jobs = [
         j
         for j in store.list_jobs()
-        if any(library_module._within_any(p, [folder]) for p in library_module._placed_paths(j))
+        if any(library_module.within_any(p, [folder]) for p in library_module._placed_paths(j))
     ]
     view = LibraryDeletionPlan(
         item_id="1" * 32, title="Dune", media_type=MediaType.MOVIE, tmdb_id=ID

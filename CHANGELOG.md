@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /library/leftovers` lists what belongs to nothing anymore: folders without a video, text files from torrent sites, samples, programs, forgotten downloads and dead torrents. `POST /library/leftovers/remove` deletes the picked ones. What may be the only copy is never suggested (MickMarch/medialab#219).
+
+### Fixed
+
+- Deleting a download also removes the subtitles, pictures and metadata that belong to its videos, and the title's folder once no video is left in it. The deletion plan lists them (MickMarch/medialab#219).
+
 ## [2.7.0] - 2026-12-22
 
 ### Added
