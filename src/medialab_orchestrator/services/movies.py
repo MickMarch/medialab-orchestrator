@@ -52,14 +52,18 @@ def _has_stopped(job: PipelineJob) -> bool:
     )
 
 
-def is_out_at_home(availability: MovieAvailability, today: date, fallback_days: int) -> bool:
+def first_day_at_home(availability: MovieAvailability, fallback_days: int) -> date | None:
     """TMDB lists no home release for many older films, so those count as out
     some time after the cinema."""
     home, cinema = availability.home_date, availability.cinema_date
-    if home is not None and home <= today:
-        return True
     wait = LONG_OUT_DAYS if home is not None else fallback_days
-    return cinema is not None and cinema + timedelta(days=wait) <= today
+    assumed = cinema + timedelta(days=wait) if cinema is not None else None
+    return min((day for day in (home, assumed) if day is not None), default=None)
+
+
+def is_out_at_home(availability: MovieAvailability, today: date, fallback_days: int) -> bool:
+    first = first_day_at_home(availability, fallback_days)
+    return first is not None and first <= today
 
 
 def is_not_out_yet(availability: MovieAvailability) -> bool:

@@ -73,7 +73,7 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `POST` | `/watchlist/{movie\|show}/{tmdb_id}/follow/pause`, `/resume` | Updates only, and back to downloading (`paused`); the same as `level` on the follow. `200` with the item, `404` unless the title is on the list. |
 | `POST` | `/watchlist/{movie\|show}/{tmdb_id}/follow/check` | Check now: runs one check for this title and returns `{"submitted": ["S02E05", ...]}`. `404` unless followed; `503` `TMDB_UNAVAILABLE` when the show view cannot be fetched. |
 | `PUT` | `/watchlist/movie/{tmdb_id}/follow` | Body `MovieFollowRequest` (`quality` `home` or `cam_first`, `resolution`, defaults `home` and `1080p`, and `level`: `download` or `updates`). Follows it, or changes its options; without `level` it keeps its own. `404` unless the movie is on the list. |
-| `POST` | `/watchlist/movie/resume-all` | Start every paused movie; the movies. |
+| `POST` | `/watchlist/movie/resume-all` | Download every movie with updates only; the movies. |
 | `POST` | `/watchlist/movie/{tmdb_id}/retry` | Search again for a movie whose download failed or was deleted. |
 | `GET` | `/shows/{tmdb_id}/episode-groups` | The show's TMDB episode groups of type TV and `auto_group_id` (`EpisodeGroupsResponse`), proxied to torrent-downloader for the follow form's numbering choice. No job created. |
 | `GET` | `/watchlist/show/{tmdb_id}/episodes` | `GET /shows/{tmdb_id}` plus, per episode, `submitted` (`submitted`, `ignored` or `null`) and `wanted` (the next tick will fetch it), and `seasons_follow`: one `SeasonFollowState` (`season`, `mode`, `attempts`, `last_tried_at`, `job_id`) per season that has one. `404` unless followed. |

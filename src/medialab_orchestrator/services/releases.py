@@ -2,6 +2,7 @@
 ones ahead. See ``docs/specs/following.md``."""
 
 import asyncio
+from dataclasses import replace
 from datetime import date, datetime
 
 from medialab_contracts import (
@@ -23,7 +24,7 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.movies import release_state
+from medialab_orchestrator.services.movies import first_day_at_home, release_state
 from medialab_orchestrator.services.release_news import Release, level_of
 from medialab_orchestrator.store import WatchlistStore
 from medialab_orchestrator.store.releases import KnownTitle, Reading, ReleaseStore, TitleKey
@@ -117,8 +118,8 @@ class ReleaseReader:
                 continue
             try:
                 readings.append(await self._read(item, today))
-            except AppException as exc:
-                app_logger.warning("Release dates of %s not read: %s", item.title, exc.detail)
+            except Exception as exc:  # one bad title must not stop the others
+                app_logger.warning("Release dates of %s not read: %s", item.title, exc)
         if readings:
             # Someone may have stopped following, or changed the level, meanwhile.
             current = {
@@ -126,7 +127,7 @@ class ReleaseReader:
             }
             self._store.record(
                 [
-                    Reading(current[_key(r.item)], r.releases, r.ending)
+                    replace(r, item=current[_key(r.item)])
                     for r in readings
                     if _key(r.item) in current
                 ],
@@ -145,7 +146,12 @@ class ReleaseReader:
             if availability.is_cancelled:
                 # Its dates no longer count.
                 return Reading(item, [], TitleEnding.CANCELLED)
-            return Reading(item, movie_releases(availability))
+            first = first_day_at_home(availability, int(config.movie_home_fallback_days))
+            return Reading(
+                item,
+                movie_releases(availability),
+                out_since=first if first is not None and first <= today else None,
+            )
         show = await self._torrent.series_episodes(item.tmdb_id)
         return Reading(item, show_releases(show, today), _ENDINGS.get(show.status))
 

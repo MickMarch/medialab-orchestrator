@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A show that is switched to updates only, or no longer followed, while it is
+  being searched is not downloaded any more (MickMarch/medialab#242).
+- With messages switched off, one about media that still waited no longer counts
+  as overdue (MickMarch/medialab#242).
+
 ### Added
 
 - Following has two levels: `level` on the follow routes, `follow_level` on every

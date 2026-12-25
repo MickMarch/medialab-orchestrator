@@ -287,15 +287,22 @@ class FollowPoller:
         """One pass over every unpaused follow, and the old copies that could
         not be replaced before. Never raises."""
         for item in self._watchlist.list(MediaType.SHOW, WatchlistKind.FOLLOWING):
-            if item.follow is None or item.follow.paused:
+            # An earlier show can take long; this one may have changed meanwhile.
+            current = self._watchlist.get(MediaType.SHOW, item.tmdb_id)
+            if current is None or not self._is_downloaded(item.tmdb_id):
                 continue
             try:
-                await self.check_show(item)
+                await self.check_show(current)
             except Exception as exc:  # one bad show must not stop the sweep
                 app_logger.warning("Follow poll: show %d raised: %s", item.tmdb_id, exc)
         await self.movies.tick()
         for job in self._store.list_jobs(status=JobStatus.DONE):
             await self.copies.replace_old(job)
+
+    def _is_downloaded(self, tmdb_id: int) -> bool:
+        """Whether the show is followed, and not for updates only, right now."""
+        item = self._watchlist.get(MediaType.SHOW, tmdb_id)
+        return item is not None and item.follow is not None and not item.follow.paused
 
     async def check_show(self, item: WatchlistItem) -> list[str]:
         """Fetch the wanted episodes of one follow, up to the per-tick cap, and
@@ -355,7 +362,7 @@ class FollowPoller:
         states = self._watchlist.season_states(browse.tmdb_id)
         try:
             for season in _seasons_in_order(wanted):
-                if len(submitted) >= cap:
+                if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
                     return
                 state = states.get(season)
                 mode = state.mode if state is not None else SeasonFollowMode.PACK
@@ -369,7 +376,7 @@ class FollowPoller:
                 for episode in wanted:
                     if pack_season(episode) != season:
                         continue
-                    if len(submitted) >= cap:
+                    if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
                         return
                     await self._try_episode(browse, follow, episode, submitted, numbering)
         except AppException as exc:
@@ -403,6 +410,8 @@ class FollowPoller:
         # The job keeps the canonical scope, like a manual download, so the
         # browse view and the next tick see the episode as queued.
         job = await self._submit(browse, result, season=episode.season, episode=episode.episode)
+        if job.status is JobStatus.DISMISSED:
+            return
         self._watchlist.record_submission(browse.tmdb_id, episode.season, episode.episode, job.id)
         self._log_submission(browse, code, job)
         submitted.append(code)
@@ -429,6 +438,8 @@ class FollowPoller:
             timeout_seconds=profile.timeout_seconds,
             prefer_multi_audio=follow.prefer_multi_audio,
         )
+        if result is None and not self._is_downloaded(browse.tmdb_id):
+            return
         if result is None:
             self._watchlist.set_season_mode(
                 browse.tmdb_id, season, SeasonFollowMode.PACK_NOT_FOUND, tried=True
@@ -440,6 +451,8 @@ class FollowPoller:
                 )
             return
         job = await self._submit(browse, result, season=season, episode=None)
+        if job.status is JobStatus.DISMISSED:
+            return
         for episode in season_episodes(browse, season):
             self._watchlist.record_submission(
                 browse.tmdb_id, episode.season, episode.episode, job.id
@@ -466,7 +479,13 @@ class FollowPoller:
             episode=episode,
         )
         job = create_submitted_job(self._store, request)
-        return await submit_job(job, request, store=self._store, torrent=self._torrent)
+        return await submit_job(
+            job,
+            request,
+            store=self._store,
+            torrent=self._torrent,
+            is_wanted=lambda: self._is_downloaded(browse.tmdb_id),
+        )
 
     def _log_submission(self, browse: ShowBrowseResponse, code: str, job: PipelineJob) -> None:
         app_logger.info("Follow poll: %s %s submitted as job %s", browse.title, code, job.id)

@@ -369,6 +369,54 @@ class TestTick:
         notice.assert_not_awaited()
 
 
+class TestChangedMeanwhile:
+    """The user can switch to updates only while a search runs."""
+
+    @pytest.fixture(params=["paused", "removed"])
+    def change(self, request, watchlist: WatchlistStore):
+        def act() -> None:
+            if request.param == "paused":
+                watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
+            else:
+                watchlist.remove(MediaType.SHOW, SHOW_ID)
+
+        return act
+
+    async def test_an_episode_found_too_late_is_not_downloaded(
+        self, poller: FollowPoller, followed, watchlist: WatchlistStore, torrent_client, change
+    ):
+        async def pick(*_, season, episode, **__):
+            change()
+            return _pick(season, episode)
+
+        torrent_client.pick_torrent.side_effect = pick
+        await poller.tick()
+        torrent_client.download.assert_not_awaited()
+        assert torrent_client.pick_torrent.await_count == 1
+        assert watchlist.submissions(SHOW_ID) == {}
+
+    @pytest.mark.parametrize("is_found", [True, False])
+    async def test_a_pack_found_too_late_is_not_downloaded(
+        self,
+        poller: FollowPoller,
+        pack_followed,
+        watchlist: WatchlistStore,
+        torrent_client,
+        change,
+        is_found,
+    ):
+        async def pick(*_, season, **__):
+            change()
+            return _pack(season) if is_found else None
+
+        torrent_client.pick_torrent.side_effect = pick
+        await poller.tick()
+        torrent_client.download.assert_not_awaited()
+        assert torrent_client.pick_torrent.await_count == 1
+        assert watchlist.submissions(SHOW_ID) == {}
+        assert watchlist.season_states(SHOW_ID) == {}
+
+
 class TestRunLoop:
     async def test_run_rereads_the_interval_each_sleep(self, poller: FollowPoller, mocker) -> None:
         sleeps: list[float] = []

@@ -34,6 +34,8 @@ class Release:
 @dataclass(frozen=True)
 class KnownRelease(Release):
     is_listed: bool = True
+    was_out: bool = False
+    """It was out when it was last listed."""
 
 
 @dataclass(frozen=True)
@@ -53,15 +55,14 @@ def news_of(
     releases: Sequence[Release],
     known: Mapping[ReleaseKey, KnownRelease],
     *,
-    read_on: date,
     today: date,
 ) -> list[News]:
-    """``known`` is what the reading of the day ``read_on`` found."""
+    """``known`` is what the readings before this one found."""
     found = []
     for release in releases:
         if release.kind not in _TOLD_KINDS:
             continue
-        text = _change(item, release, known.get(release.key), read_on=read_on, today=today)
+        text = _change(item, release, known.get(release.key), today=today)
         if text is not None:
             number = release.season or ""
             key = f"news:{item.media_type.value}:{item.tmdb_id}:{release.kind.value}:{number}"
@@ -70,10 +71,20 @@ def news_of(
     return found
 
 
+def movie_out_news(
+    item: WatchlistItem, out_since: date | None, *, was_out: bool, today: date
+) -> list[News]:
+    """Apart from its dates: a movie also counts as out some time after the cinema."""
+    if out_since is None or was_out or not _is_told_when_out(item, out_since, today):
+        return []
+    key = f"news:{item.media_type.value}:{item.tmdb_id}:out:{out_since}:{today}"
+    return [News(key=key, text=f"{item.title} is out at home.")]
+
+
 def ending_news(
     item: WatchlistItem, ending: TitleEnding | None, before: TitleEnding | None, *, today: date
 ) -> list[News]:
-    if ending is None or ending is before:
+    if ending is None or ending is before or before is TitleEnding.CANCELLED:
         return []
     key = f"news:{item.media_type.value}:{item.tmdb_id}:{ending.value}:{today}"
     return [News(key=key, text=_ENDING_TEXT[ending].format(title=item.title))]
@@ -84,15 +95,13 @@ def _change(
     release: Release,
     before: KnownRelease | None,
     *,
-    read_on: date,
     today: date,
 ) -> str | None:
     if release.day <= today:
-        was_out = before is not None and before.day <= read_on
-        is_told = level_of(item) is FollowLevel.UPDATES and release.kind is not ReleaseKind.CINEMA
-        if was_out or not is_told or release.day < today - LATE_NEWS:
+        was_out = before is not None and before.was_out
+        if release.kind is not ReleaseKind.SEASON_START or was_out:
             return None
-        return _out(item.title, release, today)
+        return _season_started(item, release, today)
     day = _day(release.day, today)
     if before is None:
         return _announced(item.title, release, day)
@@ -113,11 +122,17 @@ def _announced(title: str, release: Release, day: str) -> str:
     return f"{title} is out at home from {day}."
 
 
-def _out(title: str, release: Release, today: date) -> str:
-    if release.kind is ReleaseKind.HOME:
-        return f"{title} is out at home."
-    when = "starts today" if release.day == today else "has started"
-    return f"{title}: season {release.season} {when}."
+def _season_started(item: WatchlistItem, release: Release, today: date) -> str | None:
+    if not _is_told_when_out(item, release.day, today):
+        return None
+    # With the day: the message may be delivered later.
+    when = f"starts today, {_day(today, today)}" if release.day == today else "has started"
+    return f"{item.title}: season {release.season} {when}."
+
+
+def _is_told_when_out(item: WatchlistItem, day: date, today: date) -> bool:
+    """A downloaded title has its own message."""
+    return level_of(item) is FollowLevel.UPDATES and day >= today - LATE_NEWS
 
 
 def _day(day: date, today: date) -> str:

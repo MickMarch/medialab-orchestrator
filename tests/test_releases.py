@@ -161,7 +161,7 @@ async def test_a_moved_season(world):
 @pytest.mark.parametrize(
     ("level", "told"),
     [
-        (FollowLevel.UPDATES, ["Dune is out at home.\nSilo: season 4 starts today."]),
+        (FollowLevel.UPDATES, ["Dune is out at home.\nSilo: season 4 starts today, 3 March."]),
         (FollowLevel.DOWNLOAD, []),
     ],
 )
@@ -180,6 +180,53 @@ async def test_out_is_told_after_the_service_was_off_for_days(world):
     world.show((4, 1, on(3, 3)), level=FollowLevel.UPDATES)
     await world.read()
     assert await world.next_day(5) == ["Silo: season 4 has started."]
+
+
+@pytest.mark.parametrize("gone", ["vanished", "cancelled"])
+async def test_a_movie_whose_date_was_gone_on_the_day_is_still_told_once(world, gone):
+    world.movie(FollowLevel.UPDATES, home=on(3, 3))
+    await world.read()
+    world.torrent.movie_availability.return_value = MovieAvailability(
+        is_cancelled=gone == "cancelled"
+    )
+    before = await world.next_day(3)
+    world.dates(home=on(3, 3))
+    told = await world.next_day()
+    assert told == [*before, "Dune is out at home."]
+    world.dates()
+    await world.next_day()
+    world.dates(home=on(3, 3))
+    assert await world.next_day() == told
+
+
+async def test_a_season_whose_date_was_gone_on_the_day_is_still_told_once(world):
+    world.show((4, 1, on(3, 3)), level=FollowLevel.UPDATES)
+    await world.read()
+    world.episodes()
+    assert await world.next_day(3) == []
+    for _ in range(2):
+        world.episodes((4, 1, on(3, 3)))
+        assert await world.next_day() == ["Silo: season 4 has started."]
+        world.episodes()
+        await world.next_day()
+
+
+async def test_a_movie_without_a_home_date_is_told_when_it_counts_as_out(world, mocker):
+    mocker.patch.object(config, "movie_home_fallback_days", 30)
+    world.movie(FollowLevel.UPDATES, cinema=on(2, 1))
+    await world.read()
+    assert await world.next_day() == []
+    assert await world.next_day() == ["Dune is out at home."]
+    assert world.reader.upcoming().undated == []
+
+
+async def test_a_release_that_is_postponed_is_told_again(world):
+    world.movie(FollowLevel.UPDATES, home=on(3, 1))
+    await world.read()
+    world.dates(home=on(3, 4))
+    moved = ["Dune moved from 1 March to 4 March (at home)."]
+    assert await world.next_day() == moved
+    assert await world.next_day(2) == [*moved, "Dune is out at home."]
 
 
 async def test_an_old_date_added_late_is_no_news(world):
@@ -247,6 +294,30 @@ async def test_one_title_that_fails_does_not_stop_the_others(world):
     await world.reader.tick()
     assert world.torrent.series_episodes.await_count == 2
     assert world.torrent.movie_availability.await_count == 1
+
+
+async def test_an_answer_that_makes_no_sense_does_not_stop_the_others(world):
+    world.movie(cinema=on(5, 1))
+    world.show()
+    world.torrent.series_episodes.side_effect = ValueError("not json")
+    await world.read()
+    assert [r.title for r in world.reader.upcoming().releases] == ["Dune"]
+
+
+async def test_an_episode_numbered_zero(world):
+    world.show((5, 0, on(4, 1)), (5, 1, on(5, 1)))
+    await world.read()
+    first = world.reader.upcoming().releases[0]
+    assert (first.season, first.episode) == (5, 0)
+
+
+async def test_news_held_back_is_not_overdue(world):
+    world.movie()
+    await world.read()
+    world.dates(cinema=on(5, 1))
+    await world.next_day()
+    assert world.notices.oldest_waiting(NoticeDetail.OFF) is None
+    assert world.notices.oldest_waiting(NoticeDetail.FULL) is not None
 
 
 async def test_a_title_nobody_follows_is_forgotten(world):
@@ -328,6 +399,15 @@ async def test_a_show_that_was_over_when_followed_is_no_news(world):
     world.show()
     world.episodes((1, 1, on(1, 1)), status="Canceled")
     assert await world.read() == [] and await world.next_day() == []
+
+
+async def test_a_cancelled_show_that_is_called_ended_later_is_no_news(world):
+    world.show()
+    await world.read()
+    world.episodes((1, 1, on(1, 1)), status="Canceled")
+    told = await world.next_day()
+    world.episodes((1, 1, on(1, 1)), status="Ended")
+    assert await world.next_day() == told == ["Silo was cancelled."]
 
 
 async def test_a_show_that_comes_back_can_end_again(world):

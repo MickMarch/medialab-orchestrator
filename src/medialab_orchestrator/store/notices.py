@@ -380,8 +380,8 @@ class NoticeStore:
         query = "SELECT MIN(waiting_since) FROM notice_message WHERE state = ?"
         params = [NoticeState.WAITING.value]
         if detail is NoticeDetail.OFF:
-            query += " AND kind != ?"
-            params.append(NoticeKind.MEDIA.value)
+            query += f" AND kind NOT IN ({', '.join('?' * len(_SILENCED_BY_OFF))})"
+            params += sorted(_SILENCED_BY_OFF)
         with self._jobs.transaction() as cur:
             value = cur.execute(query, params).fetchone()[0]
         return datetime.fromisoformat(value) if value else None
