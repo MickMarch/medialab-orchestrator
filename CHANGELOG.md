@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.18.0] - 2026-12-25
+
 ### Added
 
 - `imdb_id` on `GET /titles/{media_type}/{tmdb_id}` (MickMarch/medialab#252).
