@@ -10,10 +10,12 @@ from medialab_contracts import (
     FollowedTitle,
     MediaType,
     MovieAvailability,
+    MovieInCinemas,
     MovieReleaseState,
     ReleaseKind,
     SeriesEpisodesResponse,
     TitleEnding,
+    UndatedTitle,
     UpcomingRelease,
     UpcomingResponse,
     WatchlistItem,
@@ -27,7 +29,13 @@ from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.movies import first_day_at_home, release_state
 from medialab_orchestrator.services.release_news import Release, level_of
 from medialab_orchestrator.store import WatchlistStore
-from medialab_orchestrator.store.releases import KnownTitle, Reading, ReleaseStore, TitleKey
+from medialab_orchestrator.store.releases import (
+    Awaited,
+    KnownTitle,
+    Reading,
+    ReleaseStore,
+    TitleKey,
+)
 
 RECHECK_SECONDS = 1800.0
 # The daily reading sends messages, so it waits for the morning.
@@ -67,6 +75,27 @@ def show_releases(show: SeriesEpisodesResponse, today: date) -> list[Release]:
     ]
 
 
+def awaited_of(show: SeriesEpisodesResponse) -> Awaited:
+    """What comes after the last date TMDB has: the rest of that season, else the
+    next one it lists. Shown once every date has passed, so all count as past."""
+    dated = [(e.season, e.episode) for e in show.episodes if e.air_date is not None]
+    last_on = max((e.air_date for e in show.episodes if e.air_date is not None), default=None)
+    current = max(
+        [season for season, _ in dated]
+        + [s.season for s in show.seasons if s.air_date is not None],
+        default=0,
+    )
+    last_number = max((number for season, number in dated if season == current), default=None)
+    has_rest = last_number is None or any(
+        e.season == current and e.episode > last_number for e in show.episodes
+    )
+    if current and has_rest:
+        return Awaited(season=current, is_rest=True, last_episode_on=last_on)
+    listed = {s.season for s in show.seasons} | {e.season for e in show.episodes}
+    following = min((season for season in listed if season > current), default=None)
+    return Awaited(season=following, last_episode_on=last_on)
+
+
 def _key(item: WatchlistItem) -> TitleKey:
     return item.media_type, item.tmdb_id
 
@@ -104,7 +133,9 @@ class ReleaseReader:
 
     async def tick(self) -> None:
         """Read what is due and store it in one step, so its news is one
-        message. A title that could not be read is due again next round."""
+        message. A title that could not be read is due again next round.
+
+        A reading of an older version is completed at once, which is no news."""
         now = local_now()
         today = now.date()
         followed = self._watchlist.list(kind=WatchlistKind.FOLLOWING)
@@ -114,10 +145,14 @@ class ReleaseReader:
         for item in followed:
             before = known.get(_key(item))
             is_due = before is None or (before.read_on != today and now.hour >= DAILY_READING_HOUR)
-            if not is_due:
+            if not is_due and before is not None and before.is_complete:
                 continue
             try:
-                readings.append(await self._read(item, today))
+                reading = await self._read(item, today)
+                if is_due:
+                    readings.append(reading)
+                else:
+                    self._store.complete(reading)
             except Exception as exc:  # one bad title must not stop the others
                 app_logger.warning("Release dates of %s not read: %s", item.title, exc)
         if readings:
@@ -153,7 +188,12 @@ class ReleaseReader:
                 out_since=first if first is not None and first <= today else None,
             )
         show = await self._torrent.series_episodes(item.tmdb_id)
-        return Reading(item, show_releases(show, today), _ENDINGS.get(show.status))
+        return Reading(
+            item,
+            show_releases(show, today),
+            _ENDINGS.get(show.status),
+            awaited=awaited_of(show),
+        )
 
     def with_release(self, items: list[WatchlistItem]) -> list[WatchlistItem]:
         """Each movie with whether it is in cinemas or out at home."""
@@ -172,13 +212,14 @@ class ReleaseReader:
         ]
 
     def upcoming(self) -> UpcomingResponse:
-        """The dates ahead: both of a movie, the starts of a show's seasons and
-        its next episode. What was cancelled or has ended is listed as such; a
-        movie that is out is not listed."""
+        """What is in cinemas, and the dates ahead: both of a movie, the starts of
+        a show's seasons and its next episode. What was cancelled or has ended is
+        listed as such; a movie that is out is not listed."""
         today = local_now().date()
         known = self._store.known()
         releases: list[UpcomingRelease] = []
-        undated: list[FollowedTitle] = []
+        in_cinemas: list[MovieInCinemas] = []
+        undated: list[UndatedTitle] = []
         ended: list[EndedTitle] = []
         for item in self._watchlist.list(kind=WatchlistKind.FOLLOWING):
             reading = known.get(_key(item))
@@ -192,6 +233,9 @@ class ReleaseReader:
                 level=level_of(item),
                 in_cinemas=state is not None and state.in_cinemas,
             )
+            is_playing = state is not None and state.in_cinemas
+            if state is not None and is_playing:
+                in_cinemas.append(MovieInCinemas(**title.model_dump(), home_date=state.home_date))
             ahead = _ahead(reading, today) if reading is not None else []
             releases += [
                 UpcomingRelease(
@@ -202,16 +246,29 @@ class ReleaseReader:
                     episode=release.episode,
                 )
                 for release in ahead
+                if not (is_playing and release.kind is ReleaseKind.CINEMA)
             ]
-            if ahead:
+            if ahead or is_playing:
                 continue
             if reading is not None and reading.ending is not None:
                 ended.append(EndedTitle(**title.model_dump(), ending=reading.ending))
             elif state is None or not state.out_at_home:
-                undated.append(title)
+                awaited = reading.awaited if reading is not None else Awaited()
+                undated.append(
+                    UndatedTitle(
+                        **title.model_dump(),
+                        is_read=reading is not None and reading.is_complete,
+                        awaited_season=awaited.season,
+                        is_rest_of_season=awaited.is_rest,
+                        last_episode_on=awaited.last_episode_on,
+                    )
+                )
         return UpcomingResponse(
             releases=sorted(releases, key=lambda r: (r.day, r.title.casefold())),
-            undated=sorted(undated, key=lambda t: t.title.casefold()),
+            in_cinemas=sorted(
+                in_cinemas, key=lambda m: (m.home_date or date.max, m.title.casefold())
+            ),
+            undated=sorted(undated, key=lambda t: (t.awaited_season is None, t.title.casefold())),
             ended=sorted(
                 ended, key=lambda t: (t.ending is not TitleEnding.CANCELLED, t.title.casefold())
             ),
