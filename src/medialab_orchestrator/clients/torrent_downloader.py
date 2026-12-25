@@ -6,6 +6,7 @@ from typing import Any
 
 from medialab_contracts import (
     API_PREFIX,
+    DiscoverList,
     DiscoverResponse,
     EpisodeGroupsResponse,
     GenresResponse,
@@ -154,10 +155,13 @@ class TorrentDownloaderClient(DownstreamClient):
         media_type: MediaType,
         *,
         genre: int | None = None,
+        listing: DiscoverList | None = None,
         page: int | None = None,
     ) -> DiscoverResponse:
-        """Trending or genre titles."""
+        """Trending titles, a list, or a genre."""
         params: dict[str, Any] = {}
+        if listing is not None:
+            params["list"] = listing.value
         if genre is not None:
             params["genre"] = genre
         if page is not None:

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from medialab_contracts import (
     DEFAULT_FOLLOW_RESOLUTION,
     DiscoverItem,
+    DiscoverList,
     DiscoverResponse,
     FollowRequest,
     FollowStart,
@@ -68,7 +69,9 @@ class TestDiscover:
         jellyfin_client.library_tmdb_ids.return_value = _library(MediaType.MOVIE)
         resp = app_client.get("/api/v1/discover/movie?genre=28&page=2")
         assert resp.status_code == 200
-        torrent_client.discover.assert_awaited_once_with(MediaType.MOVIE, genre=28, page=2)
+        torrent_client.discover.assert_awaited_once_with(
+            MediaType.MOVIE, genre=28, listing=None, page=2
+        )
         assert resp.json()["total_pages"] == 5
 
     def test_on_watchlist_only_for_matching_media_type_and_id(
@@ -117,6 +120,13 @@ class TestDiscover:
     def test_invalid_media_type_is_422(self, app_client):
         assert app_client.get("/api/v1/discover/podcast").status_code == 422
 
+    def test_a_list_is_passed_on(self, app_client, torrent_client):
+        torrent_client.discover.return_value = _discover()
+        assert app_client.get("/api/v1/discover/movie?list=christmas").status_code == 200
+        torrent_client.discover.assert_awaited_once_with(
+            MediaType.MOVIE, genre=None, listing=DiscoverList.CHRISTMAS, page=1
+        )
+
     def test_requires_api_key(self, unauthed_client):
         assert unauthed_client.get("/api/v1/discover/movie").status_code == 403
 
@@ -124,11 +134,14 @@ class TestDiscover:
 class TestGenres:
     def test_proxies(self, app_client, torrent_client: AsyncMock):
         torrent_client.discover_genres.return_value = GenresResponse(
-            genres=[Genre(id=28, name="Action")]
+            genres=[Genre(id=28, name="Action")], lists=[DiscoverList.TRENDING, DiscoverList.KIDS]
         )
         resp = app_client.get("/api/v1/discover/show/genres")
         assert resp.status_code == 200
-        assert resp.json() == {"genres": [{"id": 28, "name": "Action"}]}
+        assert resp.json() == {
+            "genres": [{"id": 28, "name": "Action"}],
+            "lists": ["trending", "kids"],
+        }
         torrent_client.discover_genres.assert_awaited_once_with(MediaType.SHOW)
 
     def test_tmdb_unavailable_propagates_as_503(self, app_client, torrent_client: AsyncMock):
