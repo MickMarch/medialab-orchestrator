@@ -482,6 +482,22 @@ def test_a_followed_title_carries_its_level(world, app_client, jellyfin_client):
     assert (result["watchlist_kind"], result["follow_level"]) == ("following", "updates")
 
 
+async def test_the_list_says_whether_a_movie_is_out(world, app_client, jellyfin_client):
+    jellyfin_client.library_tmdb_ids.return_value = LibraryTmdbIdsResponse(
+        media_type=MediaType.MOVIE, tmdb_ids=[]
+    )
+    world.movie(FollowLevel.UPDATES, cinema=on(2, 1), home=on(4, 1))
+
+    def release():
+        return app_client.get("/api/v1/watchlist").json()["items"][0]["movie"]["release"]
+
+    assert release() is None
+    await world.read()
+    assert (release()["in_cinemas"], release()["out_at_home"]) == (True, False)
+    world.clock(on(4, 1))
+    assert (release()["in_cinemas"], release()["out_at_home"]) == (False, True)
+
+
 async def test_upcoming_says_which_movies_are_in_cinemas(world):
     world.movie(cinema=on(2, 1), home=on(7, 1))
     await world.read()

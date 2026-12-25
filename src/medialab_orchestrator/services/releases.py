@@ -155,6 +155,22 @@ class ReleaseReader:
         show = await self._torrent.series_episodes(item.tmdb_id)
         return Reading(item, show_releases(show, today), _ENDINGS.get(show.status))
 
+    def with_release(self, items: list[WatchlistItem]) -> list[WatchlistItem]:
+        """Each movie with whether it is in cinemas or out at home."""
+        known = self._store.known()
+        return [
+            item
+            if item.movie is None
+            else item.model_copy(
+                update={
+                    "movie": item.movie.model_copy(
+                        update={"release": _movie_state(item, known.get(_key(item)))}
+                    )
+                }
+            )
+            for item in items
+        ]
+
     def upcoming(self) -> UpcomingResponse:
         """The dates ahead: both of a movie, the starts of a show's seasons and
         its next episode. What was cancelled or has ended is listed as such; a

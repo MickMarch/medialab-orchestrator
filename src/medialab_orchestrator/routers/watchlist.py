@@ -90,10 +90,7 @@ async def list_watchlist(
     kind: WatchlistKind | None = None,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistResponse:
-    items = [
-        with_stage(item, ctx.watchlist, ctx.store) for item in ctx.watchlist.list(media_type, kind)
-    ]
-    return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
+    return WatchlistResponse(items=await _all_shown(ctx, ctx.watchlist.list(media_type, kind)))
 
 
 @router.get(
@@ -224,7 +221,7 @@ async def unfollow(
     "/movie/resume-all",
     response_model=WatchlistResponse,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Start every paused movie.",
+    summary="Download every movie with updates only.",
     responses=_WATCHLIST_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -233,8 +230,7 @@ async def resume_all_movies(
 ) -> WatchlistResponse:
     ctx.watchlist.resume_movies()
     ctx.follow_poller.movies.wake()
-    items = [with_stage(i, ctx.watchlist, ctx.store) for i in ctx.watchlist.list(MediaType.MOVIE)]
-    return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
+    return WatchlistResponse(items=await _all_shown(ctx, ctx.watchlist.list(MediaType.MOVIE)))
 
 
 @router.post(
@@ -297,8 +293,13 @@ async def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
 
 async def _shown(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
     """The item as the list shows it: a card is drawn again from this."""
-    [shown] = await annotate_watchlist([with_stage(item, ctx.watchlist, ctx.store)], ctx.jellyfin)
+    [shown] = await _all_shown(ctx, [item])
     return shown
+
+
+async def _all_shown(ctx: AppContext, items: list[WatchlistItem]) -> list[WatchlistItem]:
+    staged = [with_stage(item, ctx.watchlist, ctx.store) for item in items]
+    return await annotate_watchlist(ctx.releases.with_release(staged), ctx.jellyfin)
 
 
 def _set_paused(
