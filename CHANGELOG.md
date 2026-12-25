@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-25
+
 ### Added
 
 - `list` on `GET /discover/{movie|show}`, and `lists` on its genres: seasonal lists
