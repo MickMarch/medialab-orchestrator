@@ -154,6 +154,23 @@ class ReleaseStore:
             titles[MediaType(row["media_type"]), row["tmdb_id"]].releases[release.key] = release
         return titles
 
+    def complete(self, reading: Reading) -> None:
+        """Add only what a reading of an older version lacks. Its dates stay, so
+        a change in them is told by the next daily reading."""
+        awaited = reading.awaited
+        with self._jobs.transaction() as cur:
+            cur.execute(
+                "UPDATE release_reading SET awaited_season = ?, is_rest = ?, last_episode_on = ?,"
+                " is_complete = 1 WHERE media_type = ? AND tmdb_id = ?",
+                (
+                    awaited.season,
+                    awaited.is_rest,
+                    awaited.last_episode_on and awaited.last_episode_on.isoformat(),
+                    reading.item.media_type.value,
+                    reading.item.tmdb_id,
+                ),
+            )
+
     def record(self, readings: Sequence[Reading], *, today: date, detail: NoticeDetail) -> None:
         """Remember the readings and store the news in them, or do neither. The
         first reading of a title has no news."""
@@ -172,7 +189,9 @@ class ReleaseStore:
                     )
                     news += ending_news(item, reading.ending, known.ending, today=today)
                 cur.execute(
-                    "INSERT OR REPLACE INTO release_reading VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    "INSERT OR REPLACE INTO release_reading (media_type, tmdb_id, read_at, read_on,"
+                    " ending, is_out, awaited_season, is_rest, last_episode_on, is_complete)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
                         *title,
                         now,

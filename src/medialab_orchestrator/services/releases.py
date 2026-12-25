@@ -75,12 +75,21 @@ def show_releases(show: SeriesEpisodesResponse, today: date) -> list[Release]:
     ]
 
 
-def awaited_of(show: SeriesEpisodesResponse, today: date) -> Awaited:
-    """The rest of the season that is under way, else the next one TMDB lists."""
-    aired = [e for e in show.episodes if e.air_date is not None and e.air_date <= today]
-    last_on = max((e.air_date for e in aired if e.air_date is not None), default=None)
-    current = max((e.season for e in aired), default=0)
-    if any(e.season == current and e.air_date is None for e in show.episodes):
+def awaited_of(show: SeriesEpisodesResponse) -> Awaited:
+    """What comes after the last date TMDB has: the rest of that season, else the
+    next one it lists. Shown once every date has passed, so all count as past."""
+    dated = [(e.season, e.episode) for e in show.episodes if e.air_date is not None]
+    last_on = max((e.air_date for e in show.episodes if e.air_date is not None), default=None)
+    current = max(
+        [season for season, _ in dated]
+        + [s.season for s in show.seasons if s.air_date is not None],
+        default=0,
+    )
+    last_number = max((number for season, number in dated if season == current), default=None)
+    has_rest = last_number is None or any(
+        e.season == current and e.episode > last_number for e in show.episodes
+    )
+    if current and has_rest:
         return Awaited(season=current, is_rest=True, last_episode_on=last_on)
     listed = {s.season for s in show.seasons} | {e.season for e in show.episodes}
     following = min((season for season in listed if season > current), default=None)
@@ -124,7 +133,9 @@ class ReleaseReader:
 
     async def tick(self) -> None:
         """Read what is due and store it in one step, so its news is one
-        message. A title that could not be read is due again next round."""
+        message. A title that could not be read is due again next round.
+
+        A reading of an older version is completed at once, which is no news."""
         now = local_now()
         today = now.date()
         followed = self._watchlist.list(kind=WatchlistKind.FOLLOWING)
@@ -133,15 +144,15 @@ class ReleaseReader:
         readings = []
         for item in followed:
             before = known.get(_key(item))
-            is_due = (
-                before is None
-                or not before.is_complete
-                or (before.read_on != today and now.hour >= DAILY_READING_HOUR)
-            )
-            if not is_due:
+            is_due = before is None or (before.read_on != today and now.hour >= DAILY_READING_HOUR)
+            if not is_due and before is not None and before.is_complete:
                 continue
             try:
-                readings.append(await self._read(item, today))
+                reading = await self._read(item, today)
+                if is_due:
+                    readings.append(reading)
+                else:
+                    self._store.complete(reading)
             except Exception as exc:  # one bad title must not stop the others
                 app_logger.warning("Release dates of %s not read: %s", item.title, exc)
         if readings:
@@ -181,7 +192,7 @@ class ReleaseReader:
             item,
             show_releases(show, today),
             _ENDINGS.get(show.status),
-            awaited=awaited_of(show, today),
+            awaited=awaited_of(show),
         )
 
     def with_release(self, items: list[WatchlistItem]) -> list[WatchlistItem]:
@@ -235,6 +246,7 @@ class ReleaseReader:
                     episode=release.episode,
                 )
                 for release in ahead
+                if not (is_playing and release.kind is ReleaseKind.CINEMA)
             ]
             if ahead or is_playing:
                 continue
@@ -245,6 +257,7 @@ class ReleaseReader:
                 undated.append(
                     UndatedTitle(
                         **title.model_dump(),
+                        is_read=reading is not None and reading.is_complete,
                         awaited_season=awaited.season,
                         is_rest_of_season=awaited.is_rest,
                         last_episode_on=awaited.last_episode_on,
