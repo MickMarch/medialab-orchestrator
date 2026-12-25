@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /watchlist/upcoming` lists the movies in cinemas now, and says what a title without a date waits for (MickMarch/medialab#247).
+
 ## [2.16.0] - 2026-12-25
 
 ### Fixed

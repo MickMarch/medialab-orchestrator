@@ -25,6 +25,7 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import releases as service
 from medialab_orchestrator.services.releases import DAILY_READING_HOUR
+from medialab_orchestrator.store.releases import ReleaseStore
 
 MICK = "100000000000000001"
 DUNE, SILO = 438631, 125988
@@ -304,6 +305,52 @@ async def test_an_answer_that_makes_no_sense_does_not_stop_the_others(world):
     assert [r.title for r in world.reader.upcoming().releases] == ["Dune"]
 
 
+async def test_what_is_playing_is_listed_beside_its_home_date(world):
+    world.movie(cinema=on(2, 1), home=on(3, 4))
+    await world.read()
+    ahead = world.reader.upcoming()
+    assert [(m.title, m.home_date) for m in ahead.in_cinemas] == [("Dune", on(3, 4))]
+    assert [r.day for r in ahead.releases] == [on(3, 4)]
+    world.clock(on(3, 4))
+    assert world.reader.upcoming().in_cinemas == []
+
+
+@pytest.mark.parametrize(
+    ("seasons", "episodes", "awaited"),
+    [
+        ([1, 2, 3], [(1, 1, on(1, 1)), (2, 1, on(2, 1))], (3, False, on(2, 1))),
+        ([1], [(1, 1, on(1, 1)), (1, 2, None)], (1, True, on(1, 1))),
+        ([1], [(1, 1, on(1, 1))], (None, False, on(1, 1))),
+        ([1], [], (1, False, None)),
+        ([], [], (None, False, None)),
+    ],
+)
+async def test_a_show_says_what_it_waits_for(world, seasons, episodes, awaited):
+    world.show()
+    world.torrent.series_episodes.return_value = SeriesEpisodesResponse(
+        tmdb_id=SILO,
+        seasons=[Season(season=season) for season in seasons],
+        episodes=[Episode(season=s, episode=e, air_date=day) for s, e, day in episodes],
+        status="Returning Series",
+    )
+    await world.read()
+    [show] = world.reader.upcoming().undated
+    assert (show.awaited_season, show.is_rest_of_season, show.last_episode_on) == awaited
+
+
+async def test_a_reading_of_an_older_version_is_completed_without_news(world, store):
+    world.show((1, 1, on(1, 1)))
+    await world.read()
+    with store.transaction() as cur:
+        for column in ("awaited_season", "is_rest", "last_episode_on", "is_complete"):
+            cur.execute(f"ALTER TABLE release_reading DROP COLUMN {column}")
+    world.reader._store = ReleaseStore(store, world.notices)
+    assert world.reader.upcoming().undated[0].last_episode_on is None
+    world.clock(DAY, hour=2)
+    assert await world.read() == []
+    assert world.reader.upcoming().undated[0].last_episode_on == on(1, 1)
+
+
 async def test_an_episode_numbered_zero(world):
     world.show((5, 0, on(4, 1)), (5, 1, on(5, 1)))
     await world.read()
@@ -507,4 +554,5 @@ async def test_upcoming_says_which_movies_are_in_cinemas(world):
     world.dates(cinema=on(2, 1))
     await world.next_day()
     ahead = world.reader.upcoming()
-    assert ahead.releases == [] and [t.in_cinemas for t in ahead.undated] == [True]
+    assert ahead.releases == [] and ahead.undated == []
+    assert [m.home_date for m in ahead.in_cinemas] == [None]

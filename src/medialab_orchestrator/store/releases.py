@@ -48,7 +48,24 @@ CREATE TABLE IF NOT EXISTS release_date (
 );
 """
 
+# Columns added after the first release, applied at startup.
+_ADDED_COLUMNS: dict[str, str] = {
+    "awaited_season": "INTEGER",
+    "is_rest": "INTEGER NOT NULL DEFAULT 0",
+    "last_episode_on": "TEXT",
+    "is_complete": "INTEGER NOT NULL DEFAULT 0",
+}
+
 TitleKey = tuple[MediaType, int]
+
+
+@dataclass(frozen=True)
+class Awaited:
+    """What a show without a date waits for; see ``UndatedTitle``."""
+
+    season: int | None = None
+    is_rest: bool = False
+    last_episode_on: date | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +78,7 @@ class Reading:
     """Set when nothing more is to come."""
     out_since: date | None = None
     """Set for a movie that is out at home."""
+    awaited: Awaited = Awaited()
 
 
 @dataclass(frozen=True)
@@ -72,6 +90,9 @@ class KnownTitle:
     is_out: bool
     """A movie that was out at home at some reading, and has no later date since."""
     releases: dict[ReleaseKey, KnownRelease]
+    awaited: Awaited
+    is_complete: bool
+    """False for a reading of an older version, which lacks ``awaited``."""
 
 
 def _number(stored: int) -> int | None:
@@ -92,6 +113,10 @@ class ReleaseStore:
         self._notices = notices
         with jobs.transaction() as cur:
             cur.executescript(_SCHEMA)
+            present = {row["name"] for row in cur.execute("PRAGMA table_info(release_reading)")}
+            for column, definition in _ADDED_COLUMNS.items():
+                if column not in present:
+                    cur.execute(f"ALTER TABLE release_reading ADD COLUMN {column} {definition}")
 
     def known(self) -> dict[TitleKey, KnownTitle]:
         with self._jobs.transaction() as cur:
@@ -104,6 +129,16 @@ class ReleaseStore:
                 ending=TitleEnding(row["ending"]) if row["ending"] else None,
                 is_out=bool(row["is_out"]),
                 releases={},
+                awaited=Awaited(
+                    season=row["awaited_season"],
+                    is_rest=bool(row["is_rest"]),
+                    last_episode_on=(
+                        date.fromisoformat(row["last_episode_on"])
+                        if row["last_episode_on"]
+                        else None
+                    ),
+                ),
+                is_complete=bool(row["is_complete"]),
             )
             for row in readings
         }
@@ -127,7 +162,7 @@ class ReleaseStore:
         news = []
         with self._jobs.transaction() as cur:
             for reading in readings:
-                item = reading.item
+                item, awaited = reading.item, reading.awaited
                 title = (item.media_type.value, item.tmdb_id)
                 known = before.get((item.media_type, item.tmdb_id))
                 if known is not None:
@@ -137,13 +172,16 @@ class ReleaseStore:
                     )
                     news += ending_news(item, reading.ending, known.ending, today=today)
                 cur.execute(
-                    "INSERT OR REPLACE INTO release_reading VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO release_reading VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
                         *title,
                         now,
                         today.isoformat(),
                         reading.ending.value if reading.ending else None,
                         _is_out(reading, known, today),
+                        awaited.season,
+                        awaited.is_rest,
+                        awaited.last_episode_on and awaited.last_episode_on.isoformat(),
                     ),
                 )
                 cur.execute(
