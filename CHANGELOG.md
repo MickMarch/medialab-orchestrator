@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `list` on `GET /discover/{movie|show}`, and `lists` on its genres: seasonal lists
+  and Kids (MickMarch/medialab#241).
+
+### Fixed
+
+- Pausing, resuming, retrying or following a title answers with `in_library`, as
+  the list does (MickMarch/medialab#241).
+
 ## [2.14.0] - 2026-12-23
 
 ### Added

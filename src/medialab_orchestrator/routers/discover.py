@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import status as fastapi_status
-from medialab_contracts import DiscoverResponse, GenresResponse, MediaType
+from medialab_contracts import DiscoverList, DiscoverResponse, GenresResponse, MediaType
 
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.limiter import RATE_LIMIT_SEARCH, limiter
@@ -29,7 +29,7 @@ _DISCOVER_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     "/{media_type}",
     response_model=DiscoverResponse,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Trending titles, or the most popular in a genre, with watchlist and library flags.",
+    summary="Trending, a list or a genre, with watchlist and library flags.",
     responses=_DISCOVER_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_SEARCH)
@@ -37,10 +37,11 @@ async def discover(
     request: Request,
     media_type: MediaType,
     genre: int | None = None,
+    listing: DiscoverList | None = Query(default=None, alias="list"),
     page: int = Query(default=_FIRST_PAGE, ge=_FIRST_PAGE),
     ctx: AppContext = Depends(get_context),
 ) -> DiscoverResponse:
-    response = await ctx.torrent.discover(media_type, genre=genre, page=page)
+    response = await ctx.torrent.discover(media_type, genre=genre, listing=listing, page=page)
     return annotate_discover(
         response,
         media_type=media_type,
