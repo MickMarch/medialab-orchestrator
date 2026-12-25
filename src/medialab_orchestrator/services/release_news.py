@@ -1,16 +1,20 @@
 """What is worth telling about the dates of a followed title: a first date, a
-moved one, and for a title with updates only, that it is out."""
+moved one, that it was cancelled or has ended, and for a title with updates only, that it is out."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from medialab_contracts import FollowLevel, ReleaseKind, WatchlistItem
+from medialab_contracts import FollowLevel, ReleaseKind, TitleEnding, WatchlistItem
 
 # A weekly show would drown the announcements in episodes.
 _TOLD_KINDS = frozenset({ReleaseKind.CINEMA, ReleaseKind.HOME, ReleaseKind.SEASON_START})
 # An older date that TMDB adds late is a correction, not news.
 LATE_NEWS = timedelta(days=30)
+_ENDING_TEXT = {
+    TitleEnding.CANCELLED: "{title} was cancelled.",
+    TitleEnding.ENDED: "{title} has ended.",
+}
 
 ReleaseKey = tuple[ReleaseKind, int | None, int | None]
 
@@ -64,6 +68,15 @@ def news_of(
             state = "out" if release.day <= today else "due"
             found.append(News(key=f"{key}:{state}:{release.day}:{today}", text=text))
     return found
+
+
+def ending_news(
+    item: WatchlistItem, ending: TitleEnding | None, before: TitleEnding | None, *, today: date
+) -> list[News]:
+    if ending is None or ending is before:
+        return []
+    key = f"news:{item.media_type.value}:{item.tmdb_id}:{ending.value}:{today}"
+    return [News(key=key, text=_ENDING_TEXT[ending].format(title=item.title))]
 
 
 def _change(

@@ -17,6 +17,7 @@ from medialab_contracts import (
     ReleaseKind,
     Season,
     SeriesEpisodesResponse,
+    TitleEnding,
     WatchlistAddRequest,
 )
 
@@ -287,7 +288,57 @@ async def test_undated_leaves_out_what_is_out_or_over(world):
     world.episodes((1, 1, on(1, 1)), status="Ended")
     world.movie(home=on(1, 1))
     await world.read()
-    assert world.reader.upcoming().undated == []
+    ahead = world.reader.upcoming()
+    assert ahead.undated == [] and [t.ending for t in ahead.ended] == [TitleEnding.ENDED]
+
+
+async def test_a_cancelled_show_with_a_date_ahead_is_listed_by_its_date(world):
+    world.show()
+    world.episodes((1, 1, on(3, 9)), status="Canceled")
+    await world.read()
+    ahead = world.reader.upcoming()
+    assert len(ahead.releases) == 1 and ahead.ended == []
+
+
+@pytest.mark.parametrize("level", list(FollowLevel))
+@pytest.mark.parametrize(
+    ("status", "text"), [("Canceled", "Silo was cancelled."), ("Ended", "Silo has ended.")]
+)
+async def test_the_end_of_a_show_is_told_once(world, level, status, text):
+    world.show((1, 1, on(1, 1)), level=level)
+    assert await world.read() == []
+    world.episodes((1, 1, on(1, 1)), status=status)
+    assert await world.next_day() == [text]
+    assert await world.next_day() == [text], "still the one message"
+
+
+async def test_a_cancelled_movie_is_told_and_loses_its_dates(world):
+    world.movie(home=on(5, 1))
+    await world.read()
+    world.torrent.movie_availability.return_value = MovieAvailability(
+        home_date=on(5, 1), is_cancelled=True
+    )
+    assert await world.next_day() == ["Dune was cancelled."]
+    ahead = world.reader.upcoming()
+    assert ahead.releases == [] and ahead.undated == []
+    assert [t.title for t in ahead.ended] == ["Dune"]
+
+
+async def test_a_show_that_was_over_when_followed_is_no_news(world):
+    world.show()
+    world.episodes((1, 1, on(1, 1)), status="Canceled")
+    assert await world.read() == [] and await world.next_day() == []
+
+
+async def test_a_show_that_comes_back_can_end_again(world):
+    world.show()
+    world.episodes((1, 1, on(1, 1)), status="Canceled")
+    await world.read()
+    world.episodes((1, 1, on(1, 1)))
+    assert await world.next_day() == []
+    assert [t.title for t in world.reader.upcoming().undated] == ["Silo"]
+    world.episodes((1, 1, on(1, 1)), status="Canceled")
+    assert len(await world.next_day()) == 1
 
 
 async def test_the_first_episode_is_the_start_of_its_season(world):
@@ -349,3 +400,15 @@ def test_a_followed_title_carries_its_level(world, app_client, jellyfin_client):
     world.torrent.search_tmdb.return_value = {"status": "success", "data": [found]}
     [result] = app_client.get("/api/v1/search/tmdb?query=dune").json()["data"]
     assert (result["watchlist_kind"], result["follow_level"]) == ("following", "updates")
+
+
+async def test_upcoming_says_which_movies_are_in_cinemas(world):
+    world.movie(cinema=on(2, 1), home=on(7, 1))
+    await world.read()
+    assert [(r.kind, r.in_cinemas) for r in world.reader.upcoming().releases] == [
+        (ReleaseKind.HOME, True)
+    ]
+    world.dates(cinema=on(2, 1))
+    await world.next_day()
+    ahead = world.reader.upcoming()
+    assert ahead.releases == [] and [t.in_cinemas for t in ahead.undated] == [True]

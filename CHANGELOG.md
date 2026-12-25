@@ -13,7 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (MickMarch/medialab#242).
 - `GET /watchlist/upcoming`: release dates of everything followed, read once a
   day; a first or moved date is a Discord message, and so is a release of a title
-  with updates only (MickMarch/medialab#242).
+  with updates only. Cancelled titles and ended shows are listed apart,
+  and the day it happens is a message (MickMarch/medialab#242).
 - `GET /watchlist/movie/{tmdb_id}/release`: whether a movie is in cinemas or out
   at home (MickMarch/medialab#242).
 

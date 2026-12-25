@@ -69,8 +69,10 @@ def is_not_out_yet(availability: MovieAvailability) -> bool:
     )
 
 
-def release_state(availability: MovieAvailability) -> MovieReleaseState:
-    today = datetime.now().astimezone().date()
+def release_state(
+    availability: MovieAvailability, *, today: date | None = None
+) -> MovieReleaseState:
+    today = today or datetime.now().astimezone().date()
     out = is_out_at_home(availability, today, int(config.movie_home_fallback_days))
     cinema = availability.cinema_date
     return MovieReleaseState(

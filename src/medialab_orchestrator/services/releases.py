@@ -5,11 +5,14 @@ import asyncio
 from datetime import date, datetime
 
 from medialab_contracts import (
+    EndedTitle,
     FollowedTitle,
     MediaType,
     MovieAvailability,
+    MovieReleaseState,
     ReleaseKind,
     SeriesEpisodesResponse,
+    TitleEnding,
     UpcomingRelease,
     UpcomingResponse,
     WatchlistItem,
@@ -20,7 +23,7 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.movies import is_out_at_home
+from medialab_orchestrator.services.movies import release_state
 from medialab_orchestrator.services.release_news import Release, level_of
 from medialab_orchestrator.store import WatchlistStore
 from medialab_orchestrator.store.releases import KnownTitle, Reading, ReleaseStore, TitleKey
@@ -29,7 +32,7 @@ RECHECK_SECONDS = 1800.0
 # The daily reading sends messages, so it waits for the morning.
 DAILY_READING_HOUR = 9
 # TMDB's words for a show that is over.
-_ENDED_STATUSES = frozenset({"Ended", "Canceled"})
+_ENDINGS = {"Canceled": TitleEnding.CANCELLED, "Ended": TitleEnding.ENDED}
 _FIRST_EPISODE = 1
 
 
@@ -123,7 +126,7 @@ class ReleaseReader:
             }
             self._store.record(
                 [
-                    Reading(current[_key(r.item)], r.releases, r.is_over)
+                    Reading(current[_key(r.item)], r.releases, r.ending)
                     for r in readings
                     if _key(r.item) in current
                 ],
@@ -139,18 +142,25 @@ class ReleaseReader:
                 if exc.code is not ErrorCode.TMDB_NOT_FOUND:
                     raise
                 availability = MovieAvailability()
+            if availability.is_cancelled:
+                # Its dates no longer count.
+                return Reading(item, [], TitleEnding.CANCELLED)
             return Reading(item, movie_releases(availability))
         show = await self._torrent.series_episodes(item.tmdb_id)
-        return Reading(item, show_releases(show, today), show.status in _ENDED_STATUSES)
+        return Reading(item, show_releases(show, today), _ENDINGS.get(show.status))
 
     def upcoming(self) -> UpcomingResponse:
         """The dates ahead: both of a movie, the starts of a show's seasons and
-        its next episode. A title that is out or over is in neither list."""
+        its next episode. What was cancelled or has ended is listed as such; a
+        movie that is out is not listed."""
         today = local_now().date()
         known = self._store.known()
         releases: list[UpcomingRelease] = []
         undated: list[FollowedTitle] = []
+        ended: list[EndedTitle] = []
         for item in self._watchlist.list(kind=WatchlistKind.FOLLOWING):
+            reading = known.get(_key(item))
+            state = _movie_state(item, reading)
             title = FollowedTitle(
                 tmdb_id=item.tmdb_id,
                 media_type=item.media_type,
@@ -158,8 +168,8 @@ class ReleaseReader:
                 year=item.year,
                 poster_path=item.poster_path,
                 level=level_of(item),
+                in_cinemas=state is not None and state.in_cinemas,
             )
-            reading = known.get(_key(item))
             ahead = _ahead(reading, today) if reading is not None else []
             releases += [
                 UpcomingRelease(
@@ -171,11 +181,18 @@ class ReleaseReader:
                 )
                 for release in ahead
             ]
-            if not ahead and not (reading is not None and _is_out(item, reading, today)):
+            if ahead:
+                continue
+            if reading is not None and reading.ending is not None:
+                ended.append(EndedTitle(**title.model_dump(), ending=reading.ending))
+            elif state is None or not state.out_at_home:
                 undated.append(title)
         return UpcomingResponse(
             releases=sorted(releases, key=lambda r: (r.day, r.title.casefold())),
             undated=sorted(undated, key=lambda t: t.title.casefold()),
+            ended=sorted(
+                ended, key=lambda t: (t.ending is not TitleEnding.CANCELLED, t.title.casefold())
+            ),
             read_at=max((reading.read_at for reading in known.values()), default=None),
         )
 
@@ -194,11 +211,13 @@ def _ahead(reading: KnownTitle, today: date) -> list[Release]:
     return list(dated)
 
 
-def _is_out(item: WatchlistItem, reading: KnownTitle, today: date) -> bool:
-    if item.media_type is MediaType.SHOW:
-        return reading.is_over
+def _movie_state(item: WatchlistItem, reading: KnownTitle | None) -> MovieReleaseState | None:
+    if item.media_type is not MediaType.MOVIE or reading is None:
+        return None
     days = {r.kind: r.day for r in reading.releases.values() if r.is_listed}
-    availability = MovieAvailability(
-        cinema_date=days.get(ReleaseKind.CINEMA), home_date=days.get(ReleaseKind.HOME)
+    return release_state(
+        MovieAvailability(
+            cinema_date=days.get(ReleaseKind.CINEMA), home_date=days.get(ReleaseKind.HOME)
+        ),
+        today=local_now().date(),
     )
-    return is_out_at_home(availability, today, int(config.movie_home_fallback_days))

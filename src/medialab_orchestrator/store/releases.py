@@ -9,9 +9,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from medialab_contracts import MediaType, NoticeDetail, ReleaseKind, WatchlistItem
+from medialab_contracts import MediaType, NoticeDetail, ReleaseKind, TitleEnding, WatchlistItem
 
-from medialab_orchestrator.services.release_news import KnownRelease, Release, ReleaseKey, news_of
+from medialab_orchestrator.services.release_news import (
+    KnownRelease,
+    Release,
+    ReleaseKey,
+    ending_news,
+    news_of,
+)
 from medialab_orchestrator.store.jobs import JobStore
 from medialab_orchestrator.store.notices import NoticeStore
 
@@ -23,7 +29,7 @@ CREATE TABLE IF NOT EXISTS release_reading (
     tmdb_id    INTEGER NOT NULL,
     read_at    TEXT    NOT NULL,
     read_on    TEXT    NOT NULL,
-    is_over    INTEGER NOT NULL,
+    ending     TEXT,
     PRIMARY KEY (media_type, tmdb_id)
 );
 CREATE TABLE IF NOT EXISTS release_date (
@@ -47,8 +53,8 @@ class Reading:
 
     item: WatchlistItem
     releases: Sequence[Release]
-    is_over: bool = False
-    """An ended show: nothing more is to come."""
+    ending: TitleEnding | None = None
+    """Set for a show with nothing more to come."""
 
 
 @dataclass(frozen=True)
@@ -56,7 +62,7 @@ class KnownTitle:
     read_at: datetime
     read_on: date
     """The day at home of the reading."""
-    is_over: bool
+    ending: TitleEnding | None
     releases: dict[ReleaseKey, KnownRelease]
 
 
@@ -75,7 +81,7 @@ class ReleaseStore:
             (MediaType(row["media_type"]), row["tmdb_id"]): KnownTitle(
                 read_at=datetime.fromisoformat(row["read_at"]),
                 read_on=date.fromisoformat(row["read_on"]),
-                is_over=bool(row["is_over"]),
+                ending=TitleEnding(row["ending"]) if row["ending"] else None,
                 releases={},
             )
             for row in readings
@@ -106,9 +112,15 @@ class ReleaseStore:
                     news += news_of(
                         item, reading.releases, known.releases, read_on=known.read_on, today=today
                     )
+                    news += ending_news(item, reading.ending, known.ending, today=today)
                 cur.execute(
                     "INSERT OR REPLACE INTO release_reading VALUES (?, ?, ?, ?, ?)",
-                    (*title, now, today.isoformat(), int(reading.is_over)),
+                    (
+                        *title,
+                        now,
+                        today.isoformat(),
+                        reading.ending.value if reading.ending else None,
+                    ),
                 )
                 cur.execute(
                     "DELETE FROM release_date WHERE media_type = ? AND tmdb_id = ? AND kind = ?",

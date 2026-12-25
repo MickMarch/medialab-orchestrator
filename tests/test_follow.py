@@ -536,7 +536,7 @@ class TestPacks:
         assert notice.await_args_list[0].args == (
             WEBHOOK_URL,
             f"Following {TITLE}: no season pack found for S01; "
-            "choose how to continue on the Watchlist",
+            "choose how to continue on the Following page",
         )
         # Next tick: season 1 is left alone, nothing else is wanted.
         torrent_client.pick_torrent.reset_mock()
