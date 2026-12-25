@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-25
+
 ### Fixed
 
 - A show that is switched to updates only, or no longer followed, while it is
