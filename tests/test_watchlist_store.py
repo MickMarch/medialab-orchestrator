@@ -135,8 +135,10 @@ class TestRemove:
         watchlist.add(MediaType.MOVIE, DUNE_ID, _request())
         watchlist.add(MediaType.SHOW, DUNE_ID, _request())
         watchlist.remove(MediaType.MOVIE, DUNE_ID)
-        assert watchlist.keys(MediaType.MOVIE) == {}
-        assert watchlist.keys(MediaType.SHOW) == {DUNE_ID: WatchlistKind.SAVED}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.MOVIE).items()} == {}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {
+            DUNE_ID: WatchlistKind.SAVED
+        }
 
     def test_remove_absent_is_a_noop(self, watchlist: WatchlistStore):
         watchlist.remove(MediaType.MOVIE, DUNE_ID)
@@ -178,8 +180,13 @@ class TestList:
         watchlist.add(MediaType.MOVIE, 2, _request())
         watchlist.add(MediaType.SHOW, 3, _request())
         watchlist.follow(3, _follow())
-        assert watchlist.keys(MediaType.MOVIE) == {1: WatchlistKind.SAVED, 2: WatchlistKind.SAVED}
-        assert watchlist.keys(MediaType.SHOW) == {3: WatchlistKind.FOLLOWING}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.MOVIE).items()} == {
+            1: WatchlistKind.SAVED,
+            2: WatchlistKind.SAVED,
+        }
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {
+            3: WatchlistKind.FOLLOWING
+        }
 
 
 class TestFollow:
@@ -245,7 +252,9 @@ class TestFollow:
         watchlist.add(MediaType.MOVIE, SHOW_ID, _request())
         with pytest.raises(WatchlistItemNotFoundError):
             watchlist.follow(SHOW_ID, _follow())
-        assert watchlist.keys(MediaType.MOVIE) == {SHOW_ID: WatchlistKind.SAVED}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.MOVIE).items()} == {
+            SHOW_ID: WatchlistKind.SAVED
+        }
 
     def test_pause_and_resume_round_trip(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())

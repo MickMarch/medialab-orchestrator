@@ -755,7 +755,9 @@ class TestRoutes:
         assert resp.status_code == 200
         assert resp.json() == {"submitted": ["S01E01", "S02E01"]}
         assert {j.tmdb_id for j in store.list_jobs()} == {SHOW_ID}
-        torrent_client.series_episodes.assert_awaited_once_with(SHOW_ID)
+        other = watchlist.get(MediaType.SHOW, OTHER_SHOW_ID)
+        assert other is not None and other.follow is not None
+        assert other.follow.last_checked_at is None
 
     def test_check_needs_a_follow(self, app_client, watchlist: WatchlistStore):
         watchlist.remove(MediaType.SHOW, SHOW_ID)

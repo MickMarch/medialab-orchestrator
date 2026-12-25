@@ -146,6 +146,6 @@ async def browse_show(
             for episode in listing.episodes
         ],
         next_episode=listing.next_episode,
-        **watchlist_flags(watchlist.keys(MediaType.SHOW), tmdb_id),
+        **watchlist_flags(watchlist.marks(MediaType.SHOW), tmdb_id),
         in_library=tmdb_id in await library_tmdb_ids(jellyfin, MediaType.SHOW),
     )

@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Following has two levels: `level` on the follow routes, `follow_level` on every
+  title. Updates only never downloads, also not on "check now"
+  (MickMarch/medialab#242).
+- `GET /watchlist/upcoming`: release dates of everything followed, read once a
+  day; a first or moved date is a Discord message, and so is a release of a title
+  with updates only (MickMarch/medialab#242).
+- `GET /watchlist/movie/{tmdb_id}/release`: whether a movie is in cinemas or out
+  at home (MickMarch/medialab#242).
+
 ## [2.15.0] - 2026-12-25
 
 ### Added

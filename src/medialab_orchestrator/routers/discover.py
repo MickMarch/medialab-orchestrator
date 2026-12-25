@@ -45,7 +45,7 @@ async def discover(
     return annotate_discover(
         response,
         media_type=media_type,
-        watchlist=ctx.watchlist.keys(media_type),
+        watchlist=ctx.watchlist.marks(media_type),
         in_library=await library_tmdb_ids(ctx.jellyfin, media_type),
     )
 

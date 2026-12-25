@@ -17,11 +17,13 @@ from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClien
 from medialab_orchestrator.core import auth
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.services.follow import FollowPoller
+from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
+from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
 TEST_API_KEY = "test-api-key"
@@ -96,6 +98,9 @@ def context(
         jellyfin=jellyfin_client,
         worker=worker,
         follow_poller=follow_poller,
+        releases=ReleaseReader(
+            store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent_client
+        ),
         tidy=TidyService(
             jobs=store,
             store=TidyStore(store),

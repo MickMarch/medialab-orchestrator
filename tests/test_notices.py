@@ -166,7 +166,7 @@ class TestStoring:
     def test_a_job_cannot_finish_without_its_message(self, store, notices, mocker):
         notices.add_recipient(MICK)
         job = _job(store)
-        mocker.patch.object(notices, "_add_lines", side_effect=RuntimeError("disk full"))
+        mocker.patch.object(notices, "_add_line", side_effect=RuntimeError("disk full"))
         with pytest.raises(RuntimeError):
             notices.finish_job(job.id, NoticeDetail.FULL)
         assert store.get_job_by_id(job.id).status is JobStatus.SCAN

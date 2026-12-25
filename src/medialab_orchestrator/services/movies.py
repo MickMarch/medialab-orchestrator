@@ -17,6 +17,7 @@ from medialab_contracts import (
     MovieAvailability,
     MovieFollowState,
     MovieQuality,
+    MovieReleaseState,
     MovieStage,
     ReleaseQuality,
     WatchlistItem,
@@ -65,6 +66,17 @@ def is_not_out_yet(availability: MovieAvailability) -> bool:
     """Known to be too early; without any date it could be either."""
     return availability != MovieAvailability() and not is_out_at_home(
         availability, datetime.now(UTC).date(), int(config.movie_home_fallback_days)
+    )
+
+
+def release_state(availability: MovieAvailability) -> MovieReleaseState:
+    today = datetime.now().astimezone().date()
+    out = is_out_at_home(availability, today, int(config.movie_home_fallback_days))
+    cinema = availability.cinema_date
+    return MovieReleaseState(
+        **availability.model_dump(),
+        out_at_home=out,
+        in_cinemas=not out and cinema is not None and cinema <= today,
     )
 
 
