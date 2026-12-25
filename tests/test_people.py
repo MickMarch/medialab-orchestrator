@@ -135,12 +135,13 @@ class TestTitlePage:
         self, app_client, torrent_client, library, watchlist: WatchlistStore
     ):
         torrent_client.title_detail.return_value = TitleDetail(
-            media_type=MediaType.MOVIE, tmdb_id=1, title="Forrest Gump"
+            media_type=MediaType.MOVIE, tmdb_id=1, imdb_id="tt0109830", title="Forrest Gump"
         )
         watchlist.add(MediaType.MOVIE, 1, WatchlistAddRequest(title="Forrest Gump"))
         body = app_client.get("/api/v1/titles/movie/1").json()
         assert body["in_library"] is True
         assert body["on_watchlist"] is True
+        assert body["imdb_id"] == "tt0109830"
         assert body["watchlist_kind"] == WatchlistKind.SAVED.value
         torrent_client.title_detail.assert_awaited_once_with(MediaType.MOVIE, 1)
 
