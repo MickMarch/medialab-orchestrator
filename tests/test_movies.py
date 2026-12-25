@@ -12,6 +12,7 @@ from medialab_contracts import (
     LibraryFilesResponse,
     LibraryTitle,
     LibraryTitlesResponse,
+    LibraryTmdbIdsResponse,
     MediaType,
     MovieAvailability,
     MovieFollowRequest,
@@ -946,3 +947,14 @@ def test_a_copy_that_cannot_be_replaced_says_so(app_client, disk, store, jellyfi
     response = app_client.post("/api/v1/download", json=DOWNLOAD | {"existing": "replace"})
     assert (response.status_code, response.json()["code"]) == (409, "COPY_NOT_REPLACEABLE")
     assert store.list_jobs() == []
+
+
+@pytest.mark.parametrize("action", ["pause", "resume"])
+def test_a_changed_follow_still_says_what_is_in_the_library(
+    app_client, follow, jellyfin_client, action
+):
+    follow()
+    jellyfin_client.library_tmdb_ids.return_value = LibraryTmdbIdsResponse(
+        media_type=MediaType.MOVIE, tmdb_ids=[DUNE]
+    )
+    assert app_client.post(f"{BASE}/follow/{action}").json()["in_library"] is True

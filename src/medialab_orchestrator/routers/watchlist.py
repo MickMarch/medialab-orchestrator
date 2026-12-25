@@ -145,7 +145,7 @@ async def follow_movie(
         item = ctx.watchlist.follow_movie(tmdb_id, payload)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
-    return _searched_soon(ctx, item)
+    return await _searched_soon(ctx, item)
 
 
 @router.put(
@@ -165,9 +165,10 @@ async def follow_show(
 ) -> WatchlistItem:
     _require_show(media_type)
     try:
-        return ctx.watchlist.follow(tmdb_id, payload)
+        item = ctx.watchlist.follow(tmdb_id, payload)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
+    return await _shown(ctx, item)
 
 
 @router.delete(
@@ -200,8 +201,8 @@ async def resume_all_movies(
 ) -> WatchlistResponse:
     ctx.watchlist.resume_movies()
     ctx.follow_poller.movies.wake()
-    items = ctx.watchlist.list(MediaType.MOVIE)
-    return WatchlistResponse(items=[with_stage(i, ctx.watchlist, ctx.store) for i in items])
+    items = [with_stage(i, ctx.watchlist, ctx.store) for i in ctx.watchlist.list(MediaType.MOVIE)]
+    return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
 
 
 @router.post(
@@ -219,7 +220,7 @@ async def retry_movie(
         item = retry(ctx.watchlist, ctx.store, tmdb_id)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
-    return _searched_soon(ctx, item)
+    return await _searched_soon(ctx, item)
 
 
 @router.post(
@@ -236,7 +237,7 @@ async def pause_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    return with_stage(_set_paused(ctx, media_type, tmdb_id, paused=True), ctx.watchlist, ctx.store)
+    return await _shown(ctx, _set_paused(ctx, media_type, tmdb_id, paused=True))
 
 
 @router.post(
@@ -254,12 +255,18 @@ async def resume_follow(
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
     item = _set_paused(ctx, media_type, tmdb_id, paused=False)
-    return _searched_soon(ctx, item) if media_type is MediaType.MOVIE else item
+    return await (_searched_soon if media_type is MediaType.MOVIE else _shown)(ctx, item)
 
 
-def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
+async def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
     ctx.follow_poller.movies.wake()
-    return with_stage(item, ctx.watchlist, ctx.store)
+    return await _shown(ctx, item)
+
+
+async def _shown(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
+    """The item as the list shows it: a card is drawn again from this."""
+    [shown] = await annotate_watchlist([with_stage(item, ctx.watchlist, ctx.store)], ctx.jellyfin)
+    return shown
 
 
 def _set_paused(
