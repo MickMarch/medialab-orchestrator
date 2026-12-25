@@ -420,7 +420,9 @@ class TestWatchlistCleanupOnDone:
         job = await worker.process(HASH)
 
         assert job.status is JobStatus.DONE
-        assert watchlist.keys(MediaType.SHOW) == {42: WatchlistKind.FOLLOWING}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {
+            42: WatchlistKind.FOLLOWING
+        }
 
     async def test_done_removes_the_matching_watchlist_row_only(
         self, worker: PipelineWorker, store: JobStore, watchlist: WatchlistStore
@@ -433,8 +435,8 @@ class TestWatchlistCleanupOnDone:
         job = await worker.process(HASH)
 
         assert job.status is JobStatus.DONE
-        assert set(watchlist.keys(MediaType.SHOW)) == {42, 7}
-        assert set(watchlist.keys(MediaType.MOVIE)) == {42}
+        assert set(watchlist.marks(MediaType.SHOW)) == {42, 7}
+        assert set(watchlist.marks(MediaType.MOVIE)) == {42}
 
     async def test_orphan_job_touches_nothing(
         self, worker: PipelineWorker, store: JobStore, watchlist: WatchlistStore, mocker
@@ -447,7 +449,9 @@ class TestWatchlistCleanupOnDone:
 
         assert job.status is JobStatus.DONE
         remove.assert_not_called()
-        assert watchlist.keys(MediaType.SHOW) == {42: WatchlistKind.SAVED}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {
+            42: WatchlistKind.SAVED
+        }
 
     async def test_watchlist_failure_does_not_fail_the_job(
         self, worker: PipelineWorker, store: JobStore, watchlist: WatchlistStore, mocker

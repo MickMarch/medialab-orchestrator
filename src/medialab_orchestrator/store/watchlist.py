@@ -19,9 +19,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from medialab_contracts import (
     DEFAULT_FOLLOW_RESOLUTION,
+    FollowLevel,
     FollowRequest,
     FollowStart,
     FollowStartMode,
@@ -141,11 +143,11 @@ ON CONFLICT (media_type, tmdb_id) DO UPDATE SET
 
 _SELECT_ITEM = f"SELECT * FROM {WATCHLIST_TABLE} WHERE media_type = ? AND tmdb_id = ?"
 
-# Changing the options of a followed show keeps it paused, and keeps the day it
+# Changing the options of a followed show keeps its level, and keeps the day it
 # started: "new episodes only" would otherwise skip what aired in between.
 _FOLLOW = f"""
 UPDATE {WATCHLIST_TABLE} SET
-    follow_paused = CASE WHEN kind = :kind THEN follow_paused ELSE 0 END,
+    follow_paused = COALESCE(:paused, CASE WHEN kind = :kind THEN follow_paused ELSE 0 END),
     followed_at = CASE WHEN kind = :kind AND follow_mode = :mode
         THEN COALESCE(followed_at, :now) ELSE :now END,
     kind = :kind, follow_mode = :mode, follow_season = :season, follow_episode = :episode,
@@ -155,10 +157,10 @@ WHERE media_type = :media_type AND tmdb_id = :tmdb_id
 """
 
 # Changing the options of a listed movie checks it again soon, but keeps its
-# jobs, and a paused one stays paused.
+# jobs, and its level unless one is given.
 _FOLLOW_MOVIE = f"""
 UPDATE {WATCHLIST_TABLE} SET
-    follow_paused = CASE WHEN kind = ? THEN follow_paused ELSE 0 END,
+    follow_paused = COALESCE(?, CASE WHEN kind = ? THEN follow_paused ELSE 0 END),
     kind = ?, movie_quality = ?, follow_resolution = ?,
     followed_at = COALESCE(followed_at, ?), last_checked_at = NULL
 WHERE media_type = ? AND tmdb_id = ?
@@ -214,12 +216,23 @@ class MovieJobs:
     cam_job_id: str | None = None
 
 
+class WatchlistMark(NamedTuple):
+    kind: WatchlistKind
+    level: FollowLevel | None
+    """``None`` for a title that is not followed yet."""
+
+
 class WatchlistItemNotFoundError(Exception):
     """Raised when a follow operation targets a title that is not on the list."""
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _paused(level: FollowLevel | None) -> int | None:
+    """The pause column holds the level; ``None`` leaves it."""
+    return None if level is None else int(level is FollowLevel.UPDATES)
 
 
 def _timestamp(value: datetime) -> str:
@@ -315,14 +328,22 @@ class WatchlistStore:
             rows = cur.execute(query + _NEWEST_FIRST, tuple(params)).fetchall()
         return [_row_to_item(row) for row in rows]
 
-    def keys(self, media_type: MediaType) -> dict[int, WatchlistKind]:
-        """The TMDB ids on the list for one media type, each with its kind."""
+    def marks(self, media_type: MediaType) -> dict[int, WatchlistMark]:
+        """The TMDB ids on the list for one media type, each with how it is there."""
         with self._cursor() as cur:
             rows = cur.execute(
-                f"SELECT tmdb_id, kind FROM {WATCHLIST_TABLE} WHERE media_type = ?",
+                f"SELECT tmdb_id, kind, follow_paused FROM {WATCHLIST_TABLE} WHERE media_type = ?",
                 (media_type.value,),
             ).fetchall()
-        return {row["tmdb_id"]: WatchlistKind(row["kind"]) for row in rows}
+        return {
+            row["tmdb_id"]: WatchlistMark(
+                WatchlistKind(row["kind"]),
+                FollowLevel.of(bool(row["follow_paused"]))
+                if row["kind"] == WatchlistKind.FOLLOWING.value
+                else None,
+            )
+            for row in rows
+        }
 
     # Shows
 
@@ -343,6 +364,7 @@ class WatchlistStore:
             cur.execute(
                 _FOLLOW,
                 {
+                    "paused": _paused(request.level),
                     "kind": WatchlistKind.FOLLOWING.value,
                     "mode": request.start.mode.value,
                     "season": request.start.season,
@@ -381,6 +403,7 @@ class WatchlistStore:
             cur.execute(
                 _FOLLOW_MOVIE,
                 (
+                    _paused(request.level),
                     WatchlistKind.FOLLOWING.value,
                     WatchlistKind.FOLLOWING.value,
                     request.quality.value,

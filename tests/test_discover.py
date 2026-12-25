@@ -276,7 +276,9 @@ class TestFollowRoutes:
         assert body["follow"]["resolution"] == "720p"
         assert body["follow"]["paused"] is False
         assert body["follow"]["followed_at"]
-        assert watchlist.keys(MediaType.SHOW) == {SHOW_ID: WatchlistKind.FOLLOWING}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {
+            SHOW_ID: WatchlistKind.FOLLOWING
+        }
 
     def test_follow_is_idempotent(self, app_client, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title="bb"))
@@ -301,7 +303,7 @@ class TestFollowRoutes:
         watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title="bb"))
         watchlist.follow(SHOW_ID, _follow())
         assert app_client.delete(FOLLOW_URL).status_code == 204
-        assert watchlist.keys(MediaType.SHOW) == {}
+        assert {key: mark.kind for key, mark in watchlist.marks(MediaType.SHOW).items()} == {}
 
     def test_unfollow_absent_is_204(self, app_client):
         assert app_client.delete(FOLLOW_URL).status_code == 204

@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A show that is switched to updates only, or no longer followed, while it is
+  being searched is not downloaded any more (MickMarch/medialab#242).
+- With messages switched off, one about media that still waited no longer counts
+  as overdue (MickMarch/medialab#242).
+
+### Added
+
+- Following has two levels: `level` on the follow routes, `follow_level` on every
+  title. Updates only never downloads, also not on "check now"
+  (MickMarch/medialab#242).
+- `GET /watchlist/upcoming`: release dates of everything followed, read once a
+  day; a first or moved date is a Discord message, and so is a release of a title
+  with updates only. Cancelled titles and ended shows are listed apart,
+  and the day it happens is a message (MickMarch/medialab#242).
+- `GET /watchlist/movie/{tmdb_id}/release`: whether a movie is in cinemas or out
+  at home (MickMarch/medialab#242).
+
 ## [2.15.0] - 2026-12-25
 
 ### Added

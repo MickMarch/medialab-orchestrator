@@ -73,7 +73,7 @@ async def title_page(
     title = await ctx.torrent.title_detail(media_type, tmdb_id)
     return annotate_title(
         title,
-        watchlist=ctx.watchlist.keys(media_type),
+        watchlist=ctx.watchlist.marks(media_type),
         in_library=await library_tmdb_ids(ctx.jellyfin, media_type),
     )
 

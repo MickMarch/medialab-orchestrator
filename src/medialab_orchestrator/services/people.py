@@ -16,7 +16,7 @@ from medialab_contracts import (
 from medialab_orchestrator.clients import JellyfinClient
 from medialab_orchestrator.services.discover import (
     IN_LIBRARY_KEY,
-    WatchlistKinds,
+    WatchlistMarks,
     library_tmdb_ids,
     watchlist_flags,
 )
@@ -31,7 +31,7 @@ UNDATED_SORT_YEAR = "9999"
 
 
 def annotate_title(
-    title: TitleDetail, *, watchlist: WatchlistKinds, in_library: set[int]
+    title: TitleDetail, *, watchlist: WatchlistMarks, in_library: set[int]
 ) -> TitleDetail:
     return title.model_copy(
         update={
@@ -69,11 +69,11 @@ async def credits_page(
     shown = _sorted(matching, sort)[start : start + page_size]
     present = list(dict.fromkeys(c.media_type for c in shown))
     libraries = {media_type: await library_tmdb_ids(jellyfin, media_type) for media_type in present}
-    kinds = {media_type: watchlist.keys(media_type) for media_type in present}
+    marks = {media_type: watchlist.marks(media_type) for media_type in present}
     badged = [
         c.model_copy(
             update={
-                **watchlist_flags(kinds[c.media_type], c.tmdb_id),
+                **watchlist_flags(marks[c.media_type], c.tmdb_id),
                 IN_LIBRARY_KEY: c.tmdb_id in libraries[c.media_type],
             }
         )

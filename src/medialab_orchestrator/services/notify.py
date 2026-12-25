@@ -19,6 +19,7 @@ _CONTENT_KEY = "content"
 # Discord refuses a longer message.
 MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
+_DISCREET_NEWS = "There is news about something you follow."
 TEST_MESSAGE = "Test message: media notices reach you here"
 WELCOME_MESSAGE = "Fine, you may talk to me. Write a title to search for it, or use the menu."
 MESSAGES_ARE_ON = (
@@ -48,8 +49,15 @@ def media_notice(job: PipelineJob, arrival: Arrival = Arrival.PLAIN) -> str:
 
 def media_message(lines: list[str], detail: NoticeDetail) -> str:
     """One message for all ``lines``. Anything but ``full`` names no title."""
-    if detail is not NoticeDetail.FULL:
-        return _DISCREET_MESSAGE
+    return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_MESSAGE
+
+
+def news_message(lines: list[str], detail: NoticeDetail) -> str:
+    """As ``media_message``, for release dates."""
+    return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_NEWS
+
+
+def _joined(lines: list[str]) -> str:
     message = "\n".join(lines)
     shown = len(lines)
     while len(message) > MESSAGE_MAX_LENGTH and shown:
@@ -72,5 +80,5 @@ async def post_discord(webhook_url: str, content: str) -> None:
 def pack_not_found_notice(title: str, season_code: str) -> str:
     return (
         f"Following {title}: no season pack found for {season_code}; "
-        "choose how to continue on the Watchlist"
+        "choose how to continue on the Following page"
     )

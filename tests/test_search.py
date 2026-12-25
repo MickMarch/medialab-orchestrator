@@ -111,7 +111,13 @@ class TestSearchTmdb:
         assert body["status"] == "success"
         assert body["message"] == "ok"
         assert body["data"] == [
-            {**result, "on_watchlist": False, "watchlist_kind": None, "in_library": False}
+            {
+                **result,
+                "on_watchlist": False,
+                "watchlist_kind": None,
+                "follow_level": None,
+                "in_library": False,
+            }
         ]
         torrent_client.search_tmdb.assert_awaited_once_with("foo")
 

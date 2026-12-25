@@ -1,5 +1,5 @@
-"""Watchlist router: one shared list of the shows and movies that download
-automatically. PUT and DELETE are idempotent; a movie leaves the list once it is
+"""Watchlist router: one shared list of the shows and movies that are
+followed. PUT and DELETE are idempotent; a movie leaves the list once it is
 in the library (see ``services/movies.py``). A follow needs the row first: the UI
 adds, then follows, two calls."""
 
@@ -9,12 +9,15 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi import status as fastapi_status
 from medialab_contracts import (
+    FollowLevel,
     FollowRequest,
     MediaType,
     MovieFollowRequest,
+    MovieReleaseState,
     SeasonDecisionRequest,
     SeasonFollowMode,
     SeasonFollowState,
+    UpcomingResponse,
     WatchlistAddRequest,
     WatchlistItem,
     WatchlistKind,
@@ -29,7 +32,8 @@ from medialab_orchestrator.schemas.errors import ErrorResponse
 from medialab_orchestrator.schemas.watchlist import FollowCheckResponse, FollowedShowResponse
 from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
-from medialab_orchestrator.services.movies import retry, with_stage
+from medialab_orchestrator.services.movies import release_state, retry, with_stage
+from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.shows import browse_show
 from medialab_orchestrator.store import WatchlistItemNotFoundError
 
@@ -86,10 +90,33 @@ async def list_watchlist(
     kind: WatchlistKind | None = None,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistResponse:
-    items = [
-        with_stage(item, ctx.watchlist, ctx.store) for item in ctx.watchlist.list(media_type, kind)
-    ]
-    return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
+    return WatchlistResponse(items=await _all_shown(ctx, ctx.watchlist.list(media_type, kind)))
+
+
+@router.get(
+    "/upcoming",
+    response_model=UpcomingResponse,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="The release dates ahead of everything followed, as last read.",
+    responses=_WATCHLIST_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def upcoming(request: Request, ctx: AppContext = Depends(get_context)) -> UpcomingResponse:
+    return ctx.releases.upcoming()
+
+
+@router.get(
+    "/movie/{tmdb_id}/release",
+    response_model=MovieReleaseState,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="When a movie is out, and whether it is in cinemas or out at home now.",
+    responses=_FOLLOWED_SHOW_ERROR_RESPONSES,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def movie_release(
+    request: Request, tmdb_id: int, ctx: AppContext = Depends(get_context)
+) -> MovieReleaseState:
+    return release_state(await ctx.torrent.movie_availability(tmdb_id))
 
 
 @router.put(
@@ -131,7 +158,7 @@ async def remove_from_watchlist(
     "/movie/{tmdb_id}/follow",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Download a listed movie automatically, or change its options without resuming it.",
+    summary="Follow a listed movie, or change its options; without a level it keeps its own.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -145,6 +172,7 @@ async def follow_movie(
         item = ctx.watchlist.follow_movie(tmdb_id, payload)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
+    ctx.releases.wake()
     return await _searched_soon(ctx, item)
 
 
@@ -168,6 +196,7 @@ async def follow_show(
         item = ctx.watchlist.follow(tmdb_id, payload)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
+    ctx.releases.wake()
     return await _shown(ctx, item)
 
 
@@ -192,7 +221,7 @@ async def unfollow(
     "/movie/resume-all",
     response_model=WatchlistResponse,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Start every paused movie.",
+    summary="Download every movie with updates only.",
     responses=_WATCHLIST_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -201,8 +230,7 @@ async def resume_all_movies(
 ) -> WatchlistResponse:
     ctx.watchlist.resume_movies()
     ctx.follow_poller.movies.wake()
-    items = [with_stage(i, ctx.watchlist, ctx.store) for i in ctx.watchlist.list(MediaType.MOVIE)]
-    return WatchlistResponse(items=await annotate_watchlist(items, ctx.jellyfin))
+    return WatchlistResponse(items=await _all_shown(ctx, ctx.watchlist.list(MediaType.MOVIE)))
 
 
 @router.post(
@@ -227,7 +255,7 @@ async def retry_movie(
     "/{media_type}/{tmdb_id}/follow/pause",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Pause: the poll skips the title until resumed.",
+    summary="Updates only: follow the title without downloading it.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -244,7 +272,7 @@ async def pause_follow(
     "/{media_type}/{tmdb_id}/follow/resume",
     response_model=WatchlistItem,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Resume a paused title.",
+    summary="Download a title that had updates only.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -265,8 +293,13 @@ async def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
 
 async def _shown(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
     """The item as the list shows it: a card is drawn again from this."""
-    [shown] = await annotate_watchlist([with_stage(item, ctx.watchlist, ctx.store)], ctx.jellyfin)
+    [shown] = await _all_shown(ctx, [item])
     return shown
+
+
+async def _all_shown(ctx: AppContext, items: list[WatchlistItem]) -> list[WatchlistItem]:
+    staged = [with_stage(item, ctx.watchlist, ctx.store) for item in items]
+    return await annotate_watchlist(ctx.releases.with_release(staged), ctx.jellyfin)
 
 
 def _set_paused(
@@ -381,7 +414,7 @@ async def clear_episode_submission(
     "/{media_type}/{tmdb_id}/follow/check",
     response_model=FollowCheckResponse,
     status_code=fastapi_status.HTTP_200_OK,
-    summary="Check now: search for this title and return what it submitted.",
+    summary="Search for this title now; updates only never submits.",
     responses=_FOLLOWED_SHOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -395,6 +428,10 @@ async def check_follow(
         listed = ctx.watchlist.get(MediaType.MOVIE, tmdb_id)
         if listed is None or listed.movie is None:
             raise _not_found(WatchlistItemNotFoundError(f"Movie {tmdb_id} is not on the list."))
+        if level_of(listed) is FollowLevel.UPDATES:
+            return FollowCheckResponse(submitted=[])
         return FollowCheckResponse(submitted=await ctx.follow_poller.movies.check(tmdb_id))
     item = _require_followed(ctx, media_type, tmdb_id)
+    if level_of(item) is FollowLevel.UPDATES:
+        return FollowCheckResponse(submitted=[])
     return FollowCheckResponse(submitted=await ctx.follow_poller.check_show(item))

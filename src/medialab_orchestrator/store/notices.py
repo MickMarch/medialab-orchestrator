@@ -13,6 +13,7 @@ the same at ``discreet``) does not.
 
 import sqlite3
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 
@@ -33,7 +34,9 @@ from medialab_orchestrator.services.notify import (
     Arrival,
     media_message,
     media_notice,
+    news_message,
 )
+from medialab_orchestrator.services.release_news import News
 from medialab_orchestrator.store.jobs import JobStore, PipelineJob
 
 SENT_RETENTION = timedelta(days=30)
@@ -79,8 +82,13 @@ CREATE TABLE IF NOT EXISTS notice_poll (
 
 class NoticeKind(str, Enum):
     MEDIA = "media"
+    NEWS = "news"
+    """Release dates of followed titles."""
     TEST = "test"
     WELCOME = "welcome"
+
+
+_SILENCED_BY_OFF = frozenset({NoticeKind.MEDIA.value, NoticeKind.NEWS.value})
 
 
 class RecipientNotApprovedError(Exception):
@@ -168,34 +176,39 @@ class NoticeStore:
 
         def add(cur: sqlite3.Cursor, job: PipelineJob) -> None:
             if detail is not NoticeDetail.OFF:
-                self._add_lines(cur, job, arrival)
+                self._add_line(cur, NoticeKind.MEDIA, job.id, media_notice(job, arrival))
 
         return self._jobs.finish_job(job_id, in_same_step=add)
 
-    def _add_lines(self, cur: sqlite3.Cursor, job: PipelineJob, arrival: Arrival) -> None:
-        text = media_notice(job, arrival)
+    def add_news(self, cur: sqlite3.Cursor, news: Sequence[News]) -> None:
+        for change in news:
+            self._add_line(cur, NoticeKind.NEWS, change.key, change.text)
+
+    def _add_line(self, cur: sqlite3.Cursor, kind: NoticeKind, source: str, text: str) -> None:
+        """Add ``text`` to everyone's open message of this kind. ``source``, a
+        job or a change, reaches each person once."""
         for recipient in cur.execute("SELECT discord_user_id FROM notice_recipient").fetchall():
             recipient_id = recipient["discord_user_id"]
             told = cur.execute(
                 "SELECT 1 FROM notice_line WHERE job_id = ? AND recipient_id = ?",
-                (job.id, recipient_id),
+                (source, recipient_id),
             ).fetchone()
             if told is not None:
                 continue
             open_message = cur.execute(
                 "SELECT id FROM notice_message WHERE recipient_id = ? AND kind = ?"
                 " AND state = ? AND handed_out_at IS NULL ORDER BY id DESC LIMIT 1",
-                (recipient_id, NoticeKind.MEDIA.value, NoticeState.WAITING.value),
+                (recipient_id, kind.value, NoticeState.WAITING.value),
             ).fetchone()
             notice_id = (
                 open_message["id"]
                 if open_message is not None
-                else self._create(cur, recipient_id, NoticeKind.MEDIA)
+                else self._create(cur, recipient_id, kind)
             )
             cur.execute(
                 "INSERT INTO notice_line (notice_id, recipient_id, job_id, text)"
                 " VALUES (?, ?, ?, ?)",
-                (notice_id, recipient_id, job.id, text),
+                (notice_id, recipient_id, source, text),
             )
             cur.execute(
                 "UPDATE notice_message SET nonce = ? WHERE id = ?", (_new_nonce(), notice_id)
@@ -245,7 +258,7 @@ class NoticeStore:
                 (NoticeState.WAITING.value,),
             ).fetchall()
             for row in rows:
-                if detail is NoticeDetail.OFF and row["kind"] == NoticeKind.MEDIA.value:
+                if detail is NoticeDetail.OFF and row["kind"] in _SILENCED_BY_OFF:
                     continue
                 content = self._content(cur, row, detail)
                 nonce = row["nonce"] if content == row["content"] else _new_nonce()
@@ -280,7 +293,8 @@ class NoticeStore:
         lines = cur.execute(
             "SELECT text FROM notice_line WHERE notice_id = ? ORDER BY id", (row["id"],)
         ).fetchall()
-        return media_message([line["text"] for line in lines], detail)
+        word = news_message if row["kind"] == NoticeKind.NEWS.value else media_message
+        return word([line["text"] for line in lines], detail)
 
     def record(self, results: list[NoticeResult]) -> None:
         """Apply what Discord said. Only a message that is out for delivery
@@ -366,8 +380,8 @@ class NoticeStore:
         query = "SELECT MIN(waiting_since) FROM notice_message WHERE state = ?"
         params = [NoticeState.WAITING.value]
         if detail is NoticeDetail.OFF:
-            query += " AND kind != ?"
-            params.append(NoticeKind.MEDIA.value)
+            query += f" AND kind NOT IN ({', '.join('?' * len(_SILENCED_BY_OFF))})"
+            params += sorted(_SILENCED_BY_OFF)
         with self._jobs.transaction() as cur:
             value = cur.execute(query, params).fetchone()[0]
         return datetime.fromisoformat(value) if value else None
