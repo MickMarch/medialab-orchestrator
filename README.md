@@ -57,6 +57,11 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `GET` | `/people/{person_id}?[page=&page_size=&sort=&kind=]` | Proxy: a person and one page of their movie and show credits (`PersonCreditsPage`). `page_size` is 10, 20 or 50 (else `422`); `sort` is `popular` or `newest` (undated first); `kind` is `all`, `movie` or `show`. Only the page shown gets the `in_library` badge (one best-effort Jellyfin lookup per media type). `404 TMDB_NOT_FOUND` relayed. |
 | `GET` | `/search/people?query=&[page=]` | Proxy: one TMDB page of people by name (`PeopleSearchResponse`). |
 | `GET` | `/shows/{tmdb_id}` | A show's header, seasons and episodes (`ShowBrowseResponse`). Each episode carries `aired`, `in_library` (best effort, false on failure), `release_season`/`release_episode` when the show's numbering maps it, and `queued_job_id`, the newest non-terminal job whose `season`/`episode` scope (release numbering) covers it. The header carries `on_watchlist` and `watchlist_kind`. `503` `TMDB_UNAVAILABLE` when TMDB is down. No job created. |
+| `GET` | `/library[?details=]` | Every title in Jellyfin. `details=true` adds genres, people, rating, length, whether a show ended, and whether anyone watched it. |
+| `POST` | `/library/deletion-plans` | What deleting each of up to 50 whole titles (`item_ids`) would remove, from one listing of the library. A title Jellyfin no longer has is left out. No side effects. |
+| `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. |
+| `GET` | `/notifications/count` | How many are new. |
+| `POST` | `/notifications/seen` | Body `{up_to}`: that one and all before it were seen. `204`. |
 | `GET` | `/library/leftovers` | Files and torrents that belong to nothing anymore (`LeftoversResponse`), each with its reason and whether removing it is safe. No side effects. `409` while Tidy names is halfway or the media folder is empty. |
 | `POST` | `/library/leftovers/remove` | Delete those with the given `fingerprints`, for good. One that changed since is kept and named in `problems`. |
 | `GET` | `/library/tidy` | What giving every title Jellyfin's documented names would change (`TidyPreview`), and what is left alone with the reason. No side effects. |

@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 from medialab_contracts import (
+    LIBRARY_PLANS_MAX,
     FollowRequest,
     FollowStart,
     FollowStartMode,
     LibraryDeleteRequest,
     LibraryFile,
     LibraryFilesResponse,
+    LibraryListingResponse,
     LibrarySelection,
     LibraryTitle,
     LibraryTitlesResponse,
@@ -48,8 +50,12 @@ class Library:
         self.files: dict[str, list[LibraryFile]] = {}
         jellyfin.library_titles.side_effect = self._list
         jellyfin.library_title_files.side_effect = self._files
+        jellyfin.library_files_of_all.side_effect = self._everything
 
-    async def _list(self) -> LibraryTitlesResponse:
+    async def _everything(self) -> LibraryListingResponse:
+        return LibraryListingResponse(titles=[await self._files(i) for i in self.titles])
+
+    async def _list(self, *, details: bool = False) -> LibraryTitlesResponse:
         return LibraryTitlesResponse(titles=list(self.titles.values()))
 
     async def _files(self, item_id: str) -> LibraryFilesResponse:
@@ -616,6 +622,49 @@ async def test_jellyfin_being_down_afterwards_is_not_a_failure(library, service,
     assert (await _delete(service, movie)).files_removed == 1
 
 
+# --- several titles ---
+
+
+async def test_several_titles_get_the_plans_they_would_get_alone(library, service, jellyfin_client):
+    movie = library.movie("Dune/Dune.mkv")
+    show = library.show("Show", ("S01E01.mkv", 1, 1), ("S01E02.mkv", 1, 2))
+    library.movie("Other/Other.mkv")
+    alone = [await service.plan(LibrarySelection(item_id=i)) for i in (show, movie)]
+    jellyfin_client.library_title_files.reset_mock()
+    assert await service.plans([show, movie, show, "f" * 32]) == alone
+    jellyfin_client.library_files_of_all.assert_awaited_once_with()
+    jellyfin_client.library_title_files.assert_not_awaited()
+    assert len(library.left()) == 4
+
+
+async def test_one_refused_title_does_not_hold_up_the_others(library, service):
+    movie = library.movie("Dune/Dune.mkv")
+    shared = library.movie("Shared/Shared.mkv")
+    again = library.movie("Again/Again.mkv")
+    library.titles[again].path = library.titles[shared].path
+    plans = await service.plans([shared, movie])
+    assert [bool(plan.refused) for plan in plans] == [True, False]
+
+
+def test_plans_route(app_client, library):
+    movie = library.movie("Dune/Dune.mkv")
+    url = "/api/v1/library/deletion-plans"
+    [plan] = app_client.post(url, json={"item_ids": [movie]}).json()["plans"]
+    alone = app_client.post("/api/v1/library/deletion-plan", json={"item_id": movie}).json()
+    assert plan == alone
+    too_many = [f"{n:032x}" for n in range(LIBRARY_PLANS_MAX + 1)]
+    for item_ids in ([], ["../x"], too_many):
+        assert app_client.post(url, json={"item_ids": item_ids}).status_code == 422
+
+
+@pytest.mark.parametrize("details", [False, True])
+def test_the_list_asks_for_details_only_when_told_to(app_client, library, jellyfin_client, details):
+    library.movie("Dune/Dune.mkv")
+    query = "?details=true" if details else ""
+    assert app_client.get(f"/api/v1/library{query}").status_code == 200
+    jellyfin_client.library_titles.assert_awaited_once_with(details=details)
+
+
 # --- routes ---
 
 
@@ -632,6 +681,6 @@ def test_routes(app_client, unauthed_client, library, jellyfin_client):
     assert app_client.post("/api/v1/library/delete", json=body).json()["files_removed"] == 1
 
 
-@pytest.mark.parametrize("path", ["deletion-plan", "delete"])
+@pytest.mark.parametrize("path", ["deletion-plan", "deletion-plans", "delete"])
 def test_routes_need_the_key(unauthed_client, path):
     assert unauthed_client.post(f"/api/v1/library/{path}", json={}).status_code == 403

@@ -10,6 +10,8 @@ from medialab_contracts import (
     LibraryDeleteResult,
     LibraryDeletionPlan,
     LibraryFilesResponse,
+    LibraryPlansRequest,
+    LibraryPlansResponse,
     LibrarySelection,
     LibraryTitlesResponse,
 )
@@ -52,9 +54,9 @@ def _service(ctx: AppContext = Depends(get_context)) -> LibraryService:
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def list_library(
-    request: Request, service: LibraryService = Depends(_service)
+    request: Request, details: bool = False, service: LibraryService = Depends(_service)
 ) -> LibraryTitlesResponse:
-    return await service.titles()
+    return await service.titles(details=details)
 
 
 @router.get(
@@ -98,6 +100,20 @@ async def deletion_plan(
     request: Request, payload: LibrarySelection, service: LibraryService = Depends(_service)
 ) -> LibraryDeletionPlan:
     return await service.plan(payload)
+
+
+@router.post(
+    "/deletion-plans",
+    response_model=LibraryPlansResponse,
+    status_code=fastapi_status.HTTP_200_OK,
+    summary="The deletion plan of several whole titles. No side effects.",
+    responses=_ERRORS,
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def deletion_plans(
+    request: Request, payload: LibraryPlansRequest, service: LibraryService = Depends(_service)
+) -> LibraryPlansResponse:
+    return LibraryPlansResponse(plans=await service.plans(payload.item_ids))
 
 
 @router.post(

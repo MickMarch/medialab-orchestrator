@@ -75,6 +75,11 @@ def show_releases(show: SeriesEpisodesResponse, today: date) -> list[Release]:
     ]
 
 
+def last_season_of(show: SeriesEpisodesResponse) -> int:
+    """The highest season TMDB lists, with or without a date; 0 for none."""
+    return max([s.season for s in show.seasons] + [e.season for e in show.episodes], default=0)
+
+
 def awaited_of(show: SeriesEpisodesResponse) -> Awaited:
     """What comes after the last date TMDB has: the rest of that season, else the
     next one it lists. Shown once every date has passed, so all count as past."""
@@ -193,6 +198,7 @@ class ReleaseReader:
             show_releases(show, today),
             _ENDINGS.get(show.status),
             awaited=awaited_of(show),
+            last_season=last_season_of(show),
         )
 
     def with_release(self, items: list[WatchlistItem]) -> list[WatchlistItem]:

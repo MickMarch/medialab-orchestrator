@@ -29,6 +29,7 @@ from medialab_orchestrator.routers import (
     leftovers,
     library,
     notices,
+    notifications,
     people,
     search,
     settings,
@@ -151,6 +152,7 @@ app.include_router(settings.router, prefix=API_PREFIX, dependencies=[Depends(ver
 app.include_router(webhooks.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(bot_people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(notices.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+app.include_router(notifications.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(credentials.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 
 

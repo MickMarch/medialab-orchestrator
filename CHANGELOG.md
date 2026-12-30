@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /library?details=true` adds genres, people, rating, length, running or ended, and watched to each title (MickMarch/medialab#256).
+- `POST /library/deletion-plans`: the deletion plan of up to 50 titles at once (MickMarch/medialab#255).
+- Notification centre: `GET /notifications`, `GET /notifications/count` and `POST /notifications/seen`. News about followed titles and finished downloads are kept for 90 days, also with messages off or nobody on Discord (MickMarch/medialab#258).
+- Two new updates, also sent to Discord: a followed movie is in cinemas now, and a season was announced without a date (MickMarch/medialab#258).
+
 ## [2.18.0] - 2026-12-25
 
 ### Added

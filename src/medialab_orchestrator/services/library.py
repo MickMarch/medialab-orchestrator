@@ -211,8 +211,29 @@ class LibraryService:
             update["episode_count"] = len(files)
         return LibraryFilesResponse(title=found.title.model_copy(update=update), files=files)
 
-    async def titles(self) -> LibraryTitlesResponse:
-        found = await self._jellyfin.library_titles()
+    async def plans(self, item_ids: list[str]) -> list[LibraryDeletionPlan]:
+        """One plan per title, from a single listing. A title Jellyfin no longer
+        has is left out."""
+        listing = {f.title.item_id: f for f in (await self._jellyfin.library_files_of_all()).titles}
+        titles = [found.title for found in listing.values()]
+        wanted = [listing[i] for i in dict.fromkeys(item_ids) if i in listing]
+
+        def resolve() -> list[LibraryDeletionPlan]:
+            return [
+                self._resolve(
+                    LibrarySelection(item_id=found.title.item_id),
+                    found.title,
+                    found.files,
+                    titles,
+                    False,
+                ).view
+                for found in wanted
+            ]
+
+        return await asyncio.to_thread(resolve)
+
+    async def titles(self, *, details: bool = False) -> LibraryTitlesResponse:
+        found = await self._jellyfin.library_titles(details=details)
         return await asyncio.to_thread(self._titles_still_there, found)
 
     @staticmethod

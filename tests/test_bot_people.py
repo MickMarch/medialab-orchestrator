@@ -21,6 +21,7 @@ from medialab_orchestrator.store.bot_people import (
     BotPersonNotFoundError,
 )
 from medialab_orchestrator.store.notices import NoticeStore, RecipientNotApprovedError
+from medialab_orchestrator.store.notifications import NotificationStore
 
 MICK = "100000000000000001"
 SAM = "100000000000000002"
@@ -162,7 +163,7 @@ def test_people_with_messages_on_are_approved_when_the_list_is_first_made(
 ) -> None:
     path = str(tmp_path / "jobs.db")
     jobs = JobStore(db_path=path)
-    notices = NoticeStore(jobs)
+    notices = NoticeStore(jobs, NotificationStore(jobs))
     with jobs.transaction() as cur:
         cur.execute("INSERT INTO notice_recipient VALUES (?, ?)", (MICK, "2026-01-01T00:00:00"))
     [person] = BotPeopleStore(jobs, notices).list_people()
@@ -174,10 +175,10 @@ def test_people_with_messages_on_are_approved_when_the_list_is_first_made(
 def test_a_restart_approves_nobody_again(tmp_path: Path) -> None:
     path = str(tmp_path / "jobs.db")
     jobs = JobStore(db_path=path)
-    people = BotPeopleStore(jobs, NoticeStore(jobs))
+    people = BotPeopleStore(jobs, NoticeStore(jobs, NotificationStore(jobs)))
     people.seen(MICK, "mick", "Mick")
     again = JobStore(db_path=path)
-    [person] = BotPeopleStore(again, NoticeStore(again)).list_people()
+    [person] = BotPeopleStore(again, NoticeStore(again, NotificationStore(again))).list_people()
     assert person.state is BotPersonState.WAITING
 
 

@@ -15,6 +15,7 @@ from medialab_orchestrator.services.release_news import (
     KnownRelease,
     Release,
     ReleaseKey,
+    announced_news,
     ending_news,
     movie_out_news,
     news_of,
@@ -54,6 +55,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "is_rest": "INTEGER NOT NULL DEFAULT 0",
     "last_episode_on": "TEXT",
     "is_complete": "INTEGER NOT NULL DEFAULT 0",
+    "last_season": "INTEGER",
 }
 
 TitleKey = tuple[MediaType, int]
@@ -79,6 +81,8 @@ class Reading:
     out_since: date | None = None
     """Set for a movie that is out at home."""
     awaited: Awaited = Awaited()
+    last_season: int | None = None
+    """The highest season of a show, with or without a date."""
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,8 @@ class KnownTitle:
     awaited: Awaited
     is_complete: bool
     """False for a reading of an older version, which lacks ``awaited``."""
+    last_season: int | None
+    """``None`` for a movie, and for a reading of an older version."""
 
 
 def _number(stored: int) -> int | None:
@@ -105,6 +111,14 @@ def _is_out(reading: Reading, known: KnownTitle | None, today: date) -> bool:
         return True
     is_ahead = any(r.kind is ReleaseKind.HOME and r.day > today for r in reading.releases)
     return known is not None and known.is_out and not is_ahead
+
+
+def _last_season(reading: Reading, known: KnownTitle | None) -> int | None:
+    """A season that vanishes and returns is not announced twice."""
+    before = known.last_season if known is not None else None
+    if reading.last_season is None or before is None:
+        return reading.last_season
+    return max(before, reading.last_season)
 
 
 class ReleaseStore:
@@ -139,6 +153,7 @@ class ReleaseStore:
                     ),
                 ),
                 is_complete=bool(row["is_complete"]),
+                last_season=row["last_season"],
             )
             for row in readings
         }
@@ -183,15 +198,24 @@ class ReleaseStore:
                 title = (item.media_type.value, item.tmdb_id)
                 known = before.get((item.media_type, item.tmdb_id))
                 if known is not None:
-                    news += news_of(item, reading.releases, known.releases, today=today)
+                    news += news_of(
+                        item,
+                        reading.releases,
+                        known.releases,
+                        today=today,
+                        is_out=reading.out_since is not None,
+                    )
+                    news += announced_news(
+                        item, reading.releases, reading.last_season, known.last_season
+                    )
                     news += movie_out_news(
                         item, reading.out_since, was_out=known.is_out, today=today
                     )
                     news += ending_news(item, reading.ending, known.ending, today=today)
                 cur.execute(
                     "INSERT OR REPLACE INTO release_reading (media_type, tmdb_id, read_at, read_on,"
-                    " ending, is_out, awaited_season, is_rest, last_episode_on, is_complete)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    " ending, is_out, awaited_season, is_rest, last_episode_on, last_season,"
+                    " is_complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
                         *title,
                         now,
@@ -201,6 +225,7 @@ class ReleaseStore:
                         awaited.season,
                         awaited.is_rest,
                         awaited.last_episode_on and awaited.last_episode_on.isoformat(),
+                        _last_season(reading, known),
                     ),
                 )
                 cur.execute(
@@ -225,8 +250,7 @@ class ReleaseStore:
                         for release in reading.releases
                     ],
                 )
-            if news and detail is not NoticeDetail.OFF:
-                self._notices.add_news(cur, news)
+            self._notices.add_news(cur, news, detail)
 
     def forget(self, titles: Sequence[TitleKey]) -> None:
         """Titles nobody follows any more; following one again starts afresh."""

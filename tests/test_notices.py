@@ -31,6 +31,7 @@ from medialab_orchestrator.store.notices import (
     NoticeNotFoundError,
     NoticeStore,
 )
+from medialab_orchestrator.store.notifications import NotificationStore
 
 MICK = "100000000000000001"
 FRIEND = "100000000000000002"
@@ -174,13 +175,14 @@ class TestStoring:
     def test_waiting_messages_survive_a_restart(self, tmp_path: Path):
         db = str(tmp_path / "jobs.db")
         store = JobStore(db_path=db)
-        notices = NoticeStore(store)
+        notices = NoticeStore(store, NotificationStore(store))
         _approve(BotPeopleStore(store, notices), notices)
         notices.add_recipient(MICK)
         _finish(store, notices)
         before = notices.hand_out(NoticeDetail.FULL)
         assert before
-        assert NoticeStore(JobStore(db_path=db)).hand_out(NoticeDetail.FULL) == before
+        again = JobStore(db_path=db)
+        assert NoticeStore(again, NotificationStore(again)).hand_out(NoticeDetail.FULL) == before
 
 
 class TestDelivery:
