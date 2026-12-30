@@ -16,6 +16,7 @@ from fastapi import Request
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
+from medialab_orchestrator.services.coming_up import ComingUpReader
 from medialab_orchestrator.services.credentials import CredentialLedger, CredentialMonitor
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.health_poll import HealthPoller
@@ -42,6 +43,7 @@ class AppContext:
     worker: PipelineWorker
     follow_poller: FollowPoller
     releases: ReleaseReader
+    coming_up: ComingUpReader
     tidy: TidyService
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
@@ -72,6 +74,9 @@ def build_context() -> AppContext:
         jellyfin_client=jellyfin,
         ledger=CredentialLedger(Path(config.credentials_path)),
     )
+    releases = ReleaseReader(
+        store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent
+    )
     return AppContext(
         store=store,
         watchlist=watchlist,
@@ -82,8 +87,13 @@ def build_context() -> AppContext:
         jellyfin=jellyfin,
         worker=worker,
         follow_poller=follow_poller,
-        releases=ReleaseReader(
-            store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent
+        releases=releases,
+        coming_up=ComingUpReader(
+            store=store,
+            watchlist=watchlist,
+            notifications=notifications,
+            releases=releases,
+            torrent_client=torrent,
         ),
         tidy=TidyService(
             jobs=store, store=TidyStore(store), torrent_client=torrent, jellyfin_client=jellyfin

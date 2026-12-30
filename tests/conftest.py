@@ -16,6 +16,7 @@ from medialab_contracts import ShowNumbering
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core import auth
 from medialab_orchestrator.core.deps import AppContext, get_context
+from medialab_orchestrator.services.coming_up import ComingUpReader
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
@@ -96,6 +97,9 @@ def context(
         torrent_client=torrent_client,
         jellyfin_client=jellyfin_client,
     )
+    releases = ReleaseReader(
+        store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent_client
+    )
     return AppContext(
         store=store,
         watchlist=watchlist,
@@ -106,8 +110,13 @@ def context(
         jellyfin=jellyfin_client,
         worker=worker,
         follow_poller=follow_poller,
-        releases=ReleaseReader(
-            store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent_client
+        releases=releases,
+        coming_up=ComingUpReader(
+            store=store,
+            watchlist=watchlist,
+            notifications=notifications,
+            releases=releases,
+            torrent_client=torrent_client,
         ),
         tidy=TidyService(
             jobs=store,

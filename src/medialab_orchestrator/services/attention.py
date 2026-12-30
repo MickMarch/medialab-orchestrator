@@ -8,7 +8,7 @@ use the cause to offer the one action that can end the attention state
 
 from __future__ import annotations
 
-from enum import Enum
+from medialab_contracts import AttentionCause
 
 from medialab_orchestrator.store import JobStatus, PipelineJob
 
@@ -27,14 +27,6 @@ _STEP_SEPARATOR = ": "
 
 ATTENTION_STATUSES = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.FAILED})
 """Statuses a human may act on: retry, redo or dismiss."""
-
-
-class AttentionCause(str, Enum):
-    TORRENT_GONE = "TORRENT_GONE"
-    DOWNLOAD_ERROR = "DOWNLOAD_ERROR"
-    RENAME = "RENAME"
-    SCAN = "SCAN"
-    OTHER = "OTHER"
 
 
 def download_error_message(state: str, resumes: int) -> str:

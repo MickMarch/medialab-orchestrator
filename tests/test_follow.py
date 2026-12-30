@@ -292,6 +292,17 @@ class TestTick:
             source_url="magnet:?xt=urn:btih:11", media_type=MediaType.SHOW, tmdb_id=SHOW_ID
         )
 
+    async def test_what_was_not_found_is_counted(
+        self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
+        await poller.tick()
+        assert watchlist.looking_for() == {SHOW_ID: 2}
+        watchlist.set_season_mode(SHOW_ID, 2, SeasonFollowMode.PACK_NOT_FOUND)
+        torrent_client.pick_torrent.side_effect = [_pick(1, 2)]
+        await poller.tick()
+        assert watchlist.looking_for() == {}
+
     async def test_pick_passes_title_scope_resolution_and_seeder_floor(
         self, poller: FollowPoller, torrent_client
     ):

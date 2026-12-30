@@ -1,0 +1,319 @@
+"""The Coming Up page: jobs, the list and its release dates, grouped by title.
+
+A title is in the first group that applies: downloading, waiting, ready to
+watch, not out yet. See "Part 2" in ``docs/specs/household.md``."""
+
+import asyncio
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from medialab_contracts import (
+    AttentionItem,
+    AttentionKind,
+    ComingUpCard,
+    ComingUpPart,
+    ComingUpResponse,
+    FollowedTitle,
+    FollowLevel,
+    MediaType,
+    MovieStage,
+    PartState,
+    SeasonFollowMode,
+    TitleDetail,
+    UpcomingRelease,
+    UpcomingResponse,
+    WatchlistItem,
+    WatchlistKind,
+)
+
+from medialab_orchestrator.clients import TorrentDownloaderClient
+from medialab_orchestrator.core.errors import AppException
+from medialab_orchestrator.core.logger import app_logger
+from medialab_orchestrator.schemas.jobs import JobView
+from medialab_orchestrator.services.deletion import SETTLED_STATUSES
+from medialab_orchestrator.services.movies import movie_stage
+from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, with_progress
+from medialab_orchestrator.services.release_news import level_of
+from medialab_orchestrator.services.releases import ReleaseReader
+from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
+from medialab_orchestrator.store.notifications import NotificationStore
+from medialab_orchestrator.store.releases import TitleKey
+
+READY_FOR = timedelta(days=7)
+# A download of a title that is not on the list brings no name or poster.
+_LOOKUPS_PER_VISIT = 10
+_LOOKUP_TIMEOUT_SECONDS = 3.0
+_COMPLETE = 1.0
+
+CardKey = tuple[MediaType, int, str]
+"""A download without a title is a card of its own, told apart by its job."""
+
+
+def _card_key(job: JobView) -> CardKey:
+    return job.media_type, job.tmdb_id, "" if job.tmdb_id else job.id
+
+
+def is_stuck(job: JobView) -> bool:
+    """Nothing happens to it by itself. The health poll tries other failed jobs
+    again, but not one that has no torrent."""
+    return job.status is JobStatus.NEEDS_ATTENTION or (
+        job.status is JobStatus.FAILED and job.torrent_hash is None
+    )
+
+
+def part_state(job: JobView) -> PartState:
+    if job.status is JobStatus.DONE:
+        return PartState.READY
+    if job.status in (JobStatus.DOWNLOAD_SUBMITTED, JobStatus.FAILED):
+        return PartState.WAITING
+    if job.status not in AWAITING_DOWNLOAD:
+        return PartState.FINISHING
+    is_complete = job.progress is not None and job.progress.progress >= _COMPLETE
+    return PartState.FINISHING if is_complete else PartState.DOWNLOADING
+
+
+def parts_of(jobs: Iterable[JobView]) -> list[ComingUpPart]:
+    """In episode order. What is ready is left out while another copy of the
+    same comes in, and listed once however many copies there are."""
+    parts = [
+        ComingUpPart(
+            job_id=job.id,
+            season=job.season,
+            episode=job.episode,
+            state=part_state(job),
+            progress=job.progress,
+        )
+        for job in jobs
+    ]
+    seen = {(p.season, p.episode) for p in parts if p.state is not PartState.READY}
+    kept = []
+    for part in parts:
+        scope = part.season, part.episode
+        if part.state is PartState.READY:
+            if scope in seen:
+                continue
+            seen.add(scope)
+        kept.append(part)
+    return sorted(kept, key=lambda p: (p.season or 0, p.episode or 0))
+
+
+def _without(upcoming: UpcomingResponse, shown: set[TitleKey]) -> UpcomingResponse:
+    """One entry per title: its first date, and none for a title shown elsewhere."""
+    taken = shown | {(m.media_type, m.tmdb_id) for m in upcoming.in_cinemas}
+
+    def is_new(title: FollowedTitle) -> bool:
+        return (title.media_type, title.tmdb_id) not in shown
+
+    releases = []
+    for release in upcoming.releases:
+        key = release.media_type, release.tmdb_id
+        if key not in taken:
+            taken.add(key)
+            releases.append(release)
+    return UpcomingResponse(
+        releases=releases,
+        in_cinemas=[movie for movie in upcoming.in_cinemas if is_new(movie)],
+        undated=[title for title in upcoming.undated if is_new(title)],
+        ended=[title for title in upcoming.ended if is_new(title)],
+        read_at=upcoming.read_at,
+    )
+
+
+@dataclass
+class _Page:
+    """What was read for one visit."""
+
+    items: dict[TitleKey, WatchlistItem]
+    details: dict[TitleKey, TitleDetail]
+    next_release: dict[TitleKey, UpcomingRelease]
+    in_cinemas: set[TitleKey]
+    looking_for: dict[TitleKey, int]
+    attention: list[AttentionItem] = field(default_factory=list)
+
+    def name(self, key: TitleKey, job: JobView | None = None) -> tuple[str, str | None]:
+        known = self.items.get(key) or self.details.get(key)
+        if known is not None:
+            return known.title, known.year
+        assert job is not None
+        year = str(job.resolved_year) if job.resolved_year else None
+        return job.resolved_title or job.release_name, year
+
+    def card(self, key: TitleKey, jobs: list[JobView]) -> ComingUpCard:
+        title, year = self.name(key, jobs[0] if jobs else None)
+        item, known = self.items.get(key), self.items.get(key) or self.details.get(key)
+        return ComingUpCard(
+            media_type=key[0],
+            tmdb_id=key[1],
+            title=title,
+            year=year,
+            poster_path=known.poster_path if known else None,
+            level=level_of(item) if item else None,
+            in_cinemas=key in self.in_cinemas,
+            parts=parts_of(jobs),
+            looking_for=self.looking_for.get(key, 0),
+            next_release=self.next_release.get(key),
+        )
+
+
+class ComingUpReader:
+    def __init__(
+        self,
+        *,
+        store: JobStore,
+        watchlist: WatchlistStore,
+        notifications: NotificationStore,
+        releases: ReleaseReader,
+        torrent_client: TorrentDownloaderClient,
+    ) -> None:
+        self._store = store
+        self._watchlist = watchlist
+        self._notifications = notifications
+        self._releases = releases
+        self._torrent = torrent_client
+        self._details: dict[TitleKey, TitleDetail] = {}
+
+    async def read(self) -> ComingUpResponse:
+        jobs = await self._jobs()
+        items = {
+            (item.media_type, item.tmdb_id): item
+            for item in self._watchlist.list(kind=WatchlistKind.FOLLOWING)
+        }
+        await self._look_up({(j.media_type, j.tmdb_id) for j in jobs if j.tmdb_id} - set(items))
+        upcoming = self._releases.upcoming()
+        next_release: dict[TitleKey, UpcomingRelease] = {}
+        for release in upcoming.releases:
+            next_release.setdefault((release.media_type, release.tmdb_id), release)
+        page = _Page(
+            items=items,
+            details=self._details,
+            next_release=next_release,
+            in_cinemas={(m.media_type, m.tmdb_id) for m in upcoming.in_cinemas},
+            looking_for={
+                (MediaType.SHOW, tmdb_id): count
+                for tmdb_id, count in self._watchlist.looking_for().items()
+                if (MediaType.SHOW, tmdb_id) in items
+            },
+        )
+        page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
+        self._add_undecided(page)
+        self._add_movies(page)
+        return _grouped(page, [job for job in jobs if not is_stuck(job)], upcoming)
+
+    async def _jobs(self) -> list[JobView]:
+        """The unfinished ones, then what finished in the last days, newest first."""
+        jobs = self._store.list_jobs()
+        done = {job.id: job for job in jobs if job.status is JobStatus.DONE}
+        finished = self._notifications.ready_jobs(datetime.now(UTC) - READY_FOR)
+        shown = [job for job in jobs if job.status not in SETTLED_STATUSES]
+        shown += [done[job_id] for job_id in finished if job_id in done]
+        return await with_progress(shown, store=self._store, torrent=self._torrent)
+
+    async def _look_up(self, keys: set[TitleKey]) -> None:
+        async def one(key: TitleKey) -> None:
+            try:
+                async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
+                    self._details[key] = await self._torrent.title_detail(*key)
+            except (AppException, TimeoutError, ValueError) as exc:
+                app_logger.info("No details for %s %s: %s", key[0].value, key[1], exc)
+
+        wanted = sorted(keys - set(self._details))[:_LOOKUPS_PER_VISIT]
+        await asyncio.gather(*(one(key) for key in wanted))
+
+    def _add_undecided(self, page: _Page) -> None:
+        """The seasons that no download was found for."""
+        for (media_type, tmdb_id), item in page.items.items():
+            if media_type is not MediaType.SHOW or level_of(item) is not FollowLevel.DOWNLOAD:
+                continue
+            page.attention += [
+                AttentionItem(
+                    kind=AttentionKind.SEASON_NOT_FOUND,
+                    media_type=media_type,
+                    tmdb_id=tmdb_id,
+                    title=item.title,
+                    year=item.year,
+                    season=season,
+                )
+                for season, state in self._watchlist.season_states(tmdb_id).items()
+                if state.mode is SeasonFollowMode.PACK_NOT_FOUND
+            ]
+
+    def _add_movies(self, page: _Page) -> None:
+        """Which movies a copy is looked for, and which have stopped."""
+        flagged = {(a.media_type, a.tmdb_id) for a in page.attention}
+        for key, item in page.items.items():
+            if item.movie is None or level_of(item) is not FollowLevel.DOWNLOAD:
+                continue
+            stage = movie_stage(item.movie, self._watchlist.movie_jobs(item.tmdb_id), self._store)
+            if stage is MovieStage.SEARCHING:
+                page.looking_for[key] = 1
+            elif stage is MovieStage.STOPPED and key not in flagged:
+                page.attention.append(
+                    AttentionItem(
+                        kind=AttentionKind.MOVIE_STOPPED,
+                        media_type=item.media_type,
+                        tmdb_id=item.tmdb_id,
+                        title=item.title,
+                        year=item.year,
+                    )
+                )
+
+
+def _stuck_item(page: _Page, job: JobView) -> AttentionItem:
+    title, year = page.name((job.media_type, job.tmdb_id), job)
+    return AttentionItem(
+        kind=AttentionKind.STUCK_DOWNLOAD,
+        media_type=job.media_type,
+        tmdb_id=job.tmdb_id,
+        title=title,
+        year=year,
+        season=job.season,
+        episode=job.episode,
+        job_id=job.id,
+        cause=job.attention_cause,
+    )
+
+
+def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> ComingUpResponse:
+    by_title: dict[CardKey, list[JobView]] = {}
+    for job in jobs:
+        by_title.setdefault(_card_key(job), []).append(job)
+    for media_type, tmdb_id in page.looking_for:
+        by_title.setdefault((media_type, tmdb_id, ""), [])
+
+    downloading, waiting, ready = [], [], []
+    for (media_type, tmdb_id, _), of_title in by_title.items():
+        card = page.card((media_type, tmdb_id), of_title)
+        states = {part.state for part in card.parts}
+        if states & {PartState.DOWNLOADING, PartState.FINISHING}:
+            downloading.append(card)
+        elif card.looking_for or PartState.WAITING in states:
+            waiting.append(card)
+        else:
+            ready.append(card)
+
+    shown = {(c.media_type, c.tmdb_id) for c in downloading + waiting + ready}
+    dated = [*upcoming.releases, *upcoming.in_cinemas, *upcoming.undated, *upcoming.ended]
+    placed = shown | {(t.media_type, t.tmdb_id) for t in dated}
+    out_now = [
+        FollowedTitle(
+            tmdb_id=item.tmdb_id,
+            media_type=item.media_type,
+            title=item.title,
+            year=item.year,
+            poster_path=item.poster_path,
+            level=level_of(item),
+        )
+        for key, item in page.items.items()
+        if key not in placed
+    ]
+    return ComingUpResponse(
+        attention=sorted(
+            page.attention, key=lambda a: (a.title.casefold(), a.season or 0, a.episode or 0)
+        ),
+        downloading=downloading,
+        waiting=waiting,
+        ready=ready,
+        out_now=out_now,
+        not_out=_without(upcoming, shown),
+    )

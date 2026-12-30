@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     followed_at       TEXT,
     last_checked_at   TEXT,
     last_submitted    TEXT,
+    follow_looking_for INTEGER NOT NULL DEFAULT 0,
     movie_quality     TEXT,
     movie_job_id      TEXT,
     movie_cam_job_id  TEXT,
@@ -123,6 +124,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "followed_at": "TEXT",
     "last_checked_at": "TEXT",
     "last_submitted": "TEXT",
+    "follow_looking_for": "INTEGER NOT NULL DEFAULT 0",
     "movie_quality": "TEXT",
     "movie_job_id": "TEXT",
     "movie_cam_job_id": "TEXT",
@@ -513,6 +515,25 @@ class WatchlistStore:
                     tmdb_id,
                 ),
             )
+
+    def set_looking_for(self, tmdb_id: int, episodes: int) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET follow_looking_for = ? "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (episodes, MediaType.SHOW.value, tmdb_id),
+            )
+
+    def looking_for(self) -> dict[int, int]:
+        """How many episodes each show still wanted at its last check. A show
+        that is only followed for news wants none."""
+        with self._cursor() as cur:
+            rows = cur.execute(
+                f"SELECT tmdb_id, follow_looking_for FROM {WATCHLIST_TABLE} "
+                "WHERE media_type = ? AND follow_looking_for > 0 AND NOT follow_paused",
+                (MediaType.SHOW.value,),
+            ).fetchall()
+        return {row["tmdb_id"]: row["follow_looking_for"] for row in rows}
 
     def mark_checked(self, tmdb_id: int, when: datetime, last_submitted: str | None = None) -> None:
         """Stamp the follow's last check, and its last submitted episode when given."""

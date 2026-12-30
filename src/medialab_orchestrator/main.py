@@ -23,6 +23,7 @@ from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.core.middleware import RequestLoggingMiddleware
 from medialab_orchestrator.routers import (
     bot_people,
+    coming_up,
     credentials,
     discover,
     gateway,
@@ -153,6 +154,7 @@ app.include_router(settings.router, prefix=API_PREFIX, dependencies=[Depends(ver
 app.include_router(webhooks.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(bot_people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(notices.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+app.include_router(coming_up.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(notifications.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 app.include_router(credentials.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
 

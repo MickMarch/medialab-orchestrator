@@ -441,8 +441,30 @@ class FollowPoller:
             self._watchlist.mark_checked(
                 item.tmdb_id, now, last_submitted=submitted[-1] if submitted else None
             )
+        self._note_missing(browse, follow, now=now, delay_hours=delay_hours)
         self._end_if_complete(browse, follow)
         return submitted
+
+    def _note_missing(
+        self, browse: ShowBrowseResponse, follow: FollowState, *, now: datetime, delay_hours: int
+    ) -> None:
+        """Keep how many episodes are still looked for. A season without a
+        download is not looked for: it waits for a decision."""
+        submissions = self._watchlist.submissions(browse.tmdb_id)
+        states = self._watchlist.season_states(browse.tmdb_id)
+        undecided = {
+            season
+            for season, state in states.items()
+            if state.mode is SeasonFollowMode.PACK_NOT_FOUND
+        }
+        missing = [
+            episode
+            for episode in wanted_episodes(
+                browse, follow, submissions, now=now, delay_hours=delay_hours
+            )
+            if pack_season(episode) not in undecided
+        ]
+        self._watchlist.set_looking_for(browse.tmdb_id, len(missing))
 
     def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:
         current = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)

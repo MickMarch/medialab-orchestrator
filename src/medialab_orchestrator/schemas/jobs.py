@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from medialab_contracts import ExistingCopy, JobProgress, MediaType
+from medialab_contracts import AttentionCause, ExistingCopy, JobProgress, MediaType
 from pydantic import BaseModel, Field
 
-from medialab_orchestrator.services.attention import AttentionCause, attention_cause
+from medialab_orchestrator.services.attention import attention_cause
 from medialab_orchestrator.store import JobStatus, PipelineJob
 
 
