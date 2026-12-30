@@ -6,6 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A show can be added with only some of its seasons, and without the episodes that air later; such a show leaves the list once everything chosen has arrived (MickMarch/medialab#260).
+- `GET /jobs?media_type=&tmdb_id=`: the jobs of one title (MickMarch/medialab#260).
+
+### Changed
+
+- A show that is added or changed is searched for at once instead of at the next check, one check of a show at a time (MickMarch/medialab#260).
+- Choosing a whole show or a season again also brings back what was deleted from it, or fetched before and gone since (MickMarch/medialab#260).
+- Changing what is followed keeps the day it started, except when only new episodes, or only what is out now, is chosen, or when only news was wanted before (MickMarch/medialab#260).
+- The follow check waits while the library cannot be read, instead of taking it for empty (MickMarch/medialab#260).
+- Following a title without naming a resolution takes the preferred one from the settings (MickMarch/medialab#260).
+- Messages say "is ready to watch" instead of "available", and name the Coming Up page (MickMarch/medialab#260).
+
+### Fixed
+
+- A dismissed job no longer makes its episodes look queued (MickMarch/medialab#260).
+
 ## [2.19.0] - 2026-12-30
 
 ### Added

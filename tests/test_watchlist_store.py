@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from medialab_contracts import (
     DEFAULT_FOLLOW_RESOLUTION,
+    FollowLevel,
     FollowRequest,
     FollowStart,
     FollowStartMode,
@@ -234,7 +235,34 @@ class TestFollow:
         assert started is not None and changed is not None
         assert changed.followed_at == started.followed_at
         elsewhere = watchlist.follow(SHOW_ID, _follow(FollowStartMode.BEGINNING)).follow
-        assert elsewhere is not None and elsewhere.followed_at > started.followed_at
+        assert elsewhere is not None and elsewhere.followed_at == started.followed_at
+        # "From now on" and "what is out now" start when they are chosen.
+        days_seen = [started.followed_at]
+        for request in (
+            _follow(),
+            _follow(FollowStartMode.BEGINNING).model_copy(update={"new_episodes": False}),
+            _follow(FollowStartMode.BEGINNING),
+        ):
+            chosen = watchlist.follow(SHOW_ID, request).follow
+            assert chosen is not None
+            days_seen.append(chosen.followed_at)
+        assert days_seen == sorted(set(days_seen))
+
+    @pytest.mark.parametrize("is_paused", [True, False])
+    def test_a_show_with_news_only_starts_adding_today(
+        self, watchlist: WatchlistStore, monkeypatch: pytest.MonkeyPatch, is_paused
+    ):
+        days = iter(f"2026-12-0{day}T00:00:00+00:00" for day in range(1, 9))
+        monkeypatch.setattr("medialab_orchestrator.store.watchlist._now", lambda: next(days))
+        watchlist.add(MediaType.SHOW, SHOW_ID, _request())
+        started = watchlist.follow(SHOW_ID, _follow()).follow
+        watchlist.set_paused(MediaType.SHOW, SHOW_ID, is_paused)
+        download = _follow(FollowStartMode.BEGINNING).model_copy(
+            update={"level": FollowLevel.DOWNLOAD}
+        )
+        added = watchlist.follow(SHOW_ID, download).follow
+        assert started is not None and added is not None
+        assert (added.followed_at > started.followed_at) is is_paused
 
     def test_changing_the_options_keeps_it_paused(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())

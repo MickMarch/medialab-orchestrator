@@ -19,6 +19,7 @@ from medialab_contracts import (
     WatchlistKind,
 )
 
+from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.store import WatchlistStore
 
@@ -272,7 +273,7 @@ class TestFollowRoutes:
         assert resp.status_code == 200
         body = resp.json()
         assert body["kind"] == "following"
-        assert body["follow"]["start"] == {"mode": "from", "season": 2, "episode": 5}
+        assert body["follow"]["start"] == {**FOLLOW_BODY["start"], "seasons": []}
         assert body["follow"]["resolution"] == "720p"
         assert body["follow"]["paused"] is False
         assert body["follow"]["followed_at"]
@@ -288,6 +289,17 @@ class TestFollowRoutes:
         assert second.json()["follow"]["start"]["mode"] == "new_only"
         assert second.json()["follow"]["resolution"] == DEFAULT_FOLLOW_RESOLUTION
         assert len(watchlist.list()) == 1
+
+    def test_without_a_resolution_the_preferred_one_counts(
+        self, app_client, watchlist: WatchlistStore, mocker
+    ):
+        mocker.patch.object(config, "preferred_resolution", "4K")
+        watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title="bb"))
+        body = {"start": {"mode": "seasons", "seasons": [2, 1]}, "new_episodes": False}
+        follow = app_client.put(FOLLOW_URL, json=body).json()["follow"]
+        assert follow["resolution"] == "4K"
+        assert follow["start"]["seasons"] == [1, 2]
+        assert follow["new_episodes"] is False
 
     def test_follow_missing_row_is_404(self, app_client):
         resp = app_client.put(FOLLOW_URL, json=FOLLOW_BODY)

@@ -34,7 +34,7 @@ from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
 from medialab_orchestrator.services.movies import release_state, retry, with_stage
 from medialab_orchestrator.services.release_news import level_of
-from medialab_orchestrator.services.shows import browse_show
+from medialab_orchestrator.services.shows import browse_show, running_job_ids
 from medialab_orchestrator.store import WatchlistItemNotFoundError
 
 router = APIRouter(prefix="/watchlist", tags=["Watchlist"])
@@ -169,7 +169,7 @@ async def follow_movie(
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
     try:
-        item = ctx.watchlist.follow_movie(tmdb_id, payload)
+        item = ctx.watchlist.follow_movie(tmdb_id, _at_preferred(payload))
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
     ctx.releases.wake()
@@ -193,11 +193,12 @@ async def follow_show(
 ) -> WatchlistItem:
     _require_show(media_type)
     try:
-        item = ctx.watchlist.follow(tmdb_id, payload)
+        running = running_job_ids(ctx.store.list_jobs_for_title(media_type, tmdb_id))
+        item = ctx.watchlist.follow(tmdb_id, _at_preferred(payload), running_jobs=running)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
     ctx.releases.wake()
-    return await _shown(ctx, item)
+    return await _searched_soon(ctx, item)
 
 
 @router.delete(
@@ -282,12 +283,21 @@ async def resume_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    item = _set_paused(ctx, media_type, tmdb_id, paused=False)
-    return await (_searched_soon if media_type is MediaType.MOVIE else _shown)(ctx, item)
+    return await _searched_soon(ctx, _set_paused(ctx, media_type, tmdb_id, paused=False))
+
+
+def _at_preferred[T: (FollowRequest, MovieFollowRequest)](payload: T) -> T:
+    """The suite's preferred resolution, unless the request names one."""
+    if "resolution" in payload.model_fields_set:
+        return payload
+    return payload.model_copy(update={"resolution": config.preferred_resolution})
 
 
 async def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
-    ctx.follow_poller.movies.wake()
+    if item.media_type is MediaType.MOVIE:
+        ctx.follow_poller.movies.wake()
+    else:
+        ctx.follow_poller.wake(item.tmdb_id)
     return await _shown(ctx, item)
 
 

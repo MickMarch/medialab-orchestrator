@@ -94,9 +94,9 @@ class TestWording:
     @pytest.mark.parametrize(
         ("fields", "expected"),
         [
-            ({}, "Stick Season 2 Episode 3 available"),
-            ({"episode": None}, "Stick Season 2 available"),
-            ({"season": None, "episode": None}, "Stick available"),
+            ({}, "Stick Season 2 Episode 3 is ready to watch"),
+            ({"episode": None}, "Stick Season 2 is ready to watch"),
+            ({"season": None, "episode": None}, "Stick is ready to watch"),
             (
                 {
                     "title": "Dune",
@@ -104,9 +104,9 @@ class TestWording:
                     "season": None,
                     "episode": None,
                 },
-                "Dune available",
+                "Dune is ready to watch",
             ),
-            ({"title": None}, "Some.Release.1080p Season 2 Episode 3 available"),
+            ({"title": None}, "Some.Release.1080p Season 2 Episode 3 is ready to watch"),
         ],
     )
     def test_full(self, store, notices, fields, expected):
@@ -137,9 +137,9 @@ class TestWording:
         assert discreet.nonce != full.nonce
 
     def test_a_long_list_fits_and_says_how_many_are_missing(self):
-        lines = [f"Show {n} Season 1 Episode {n} available" for n in range(200)]
+        lines = [f"Show {n} Season 1 Episode {n} is ready to watch" for n in range(200)]
         message = media_message(lines, NoticeDetail.FULL)
-        shown = message.count("available")
+        shown = message.count("is ready to watch")
         assert len(message) <= MESSAGE_MAX_LENGTH
         assert message.endswith(f"and {len(lines) - shown} more, see the web UI")
 
@@ -195,7 +195,7 @@ class TestDelivery:
         _finish(store, notices, episode=4)
         pending = notices.hand_out(NoticeDetail.FULL)
         assert [n.content for n in pending] == [
-            "Stick Season 2 Episode 3 available\nStick Season 2 Episode 4 available"
+            "Stick Season 2 Episode 3 is ready to watch\nStick Season 2 Episode 4 is ready to watch"
         ]
 
     def test_unconfirmed_goes_out_again_unchanged(self, store, notices):
@@ -205,7 +205,7 @@ class TestDelivery:
         _finish(store, notices, episode=4)
         again = notices.hand_out(NoticeDetail.FULL)
         assert again[0] == first[0]
-        assert [n.content for n in again[1:]] == ["Stick Season 2 Episode 4 available"]
+        assert [n.content for n in again[1:]] == ["Stick Season 2 Episode 4 is ready to watch"]
 
     def test_sent_is_recorded_and_not_sent_again(self, store, notices):
         _finish(store, notices)
@@ -221,7 +221,7 @@ class TestDelivery:
         _report(notices, first, NoticeOutcome.RETRY)
         _finish(store, notices, episode=4)
         pending = notices.hand_out(NoticeDetail.FULL)
-        assert [n.content.count("available") for n in pending] == [2]
+        assert [n.content.count("is ready to watch") for n in pending] == [2]
         assert pending[0].nonce != first.nonce, "Discord would drop the new line as a repeat"
 
     def test_discreet_still_announces_what_finished_during_an_outage(self, store, notices):

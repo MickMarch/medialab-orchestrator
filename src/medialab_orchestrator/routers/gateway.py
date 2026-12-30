@@ -151,8 +151,21 @@ async def list_jobs(
     request: Request,
     ctx: AppContext = Depends(get_context),
     status: JobStatus | None = None,
+    media_type: MediaType | None = None,
+    tmdb_id: int | None = None,
 ) -> JobsResponse:
-    jobs = ctx.store.list_jobs(status=status)
+    """``media_type`` and ``tmdb_id`` together ask for the jobs of one title."""
+    if (media_type is None) != (tmdb_id is None):
+        raise AppException(
+            status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code=ErrorCode.INVALID_INPUT,
+            detail="A title is named by media_type and tmdb_id together.",
+        )
+    if media_type is not None and tmdb_id is not None:
+        of_title = ctx.store.list_jobs_for_title(media_type, tmdb_id)
+        jobs = [job for job in of_title if status is None or job.status is status]
+    else:
+        jobs = ctx.store.list_jobs(status=status)
     views = await with_progress(jobs, store=ctx.store, torrent=ctx.torrent)
     return JobsResponse(jobs=attach_redone_by(views, store=ctx.store))
 

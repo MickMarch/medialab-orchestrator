@@ -214,3 +214,12 @@ class TestSharedRule:
         result = progress.advance_to_downloading(store, job, _transfer())
         assert result.status is JobStatus.DOWNLOADING
         assert store.get_job_by_id(job.id).updated_at == before
+
+
+def test_the_jobs_of_one_title(app_client, store: JobStore):
+    wanted = store.create_job(release_name="Dune", media_type=MediaType.MOVIE, tmdb_id=1)
+    store.create_job(release_name="Show", media_type=MediaType.SHOW, tmdb_id=1)
+    url = "/api/v1/jobs"
+    found = app_client.get(url, params={"media_type": "movie", "tmdb_id": 1}).json()["jobs"]
+    assert [job["id"] for job in found] == [wanted.id]
+    assert app_client.get(url, params={"tmdb_id": 1}).status_code == 422

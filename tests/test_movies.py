@@ -708,12 +708,12 @@ async def test_the_messages_tell_a_cam_from_the_home_release(
     await movies.check(DUNE)
     cam = store.list_jobs()[0]
     said = await _finish_as_the_worker_does(context, notices, store, cam, disk.add("Dune.mkv"))
-    assert said == "Dune available in cam quality. Still watching for the home release."
+    assert said == "Dune is ready to watch in cam quality. The home release replaces it later."
     assert _stage(watchlist, store) is MovieStage.HAS_CAM
     home = store.create_job(release_name=HOME_NAME, media_type=MediaType.MOVIE, tmdb_id=DUNE)
     placed = disk.add("Dune - 1080p.mkv")
     said = await _finish_as_the_worker_does(context, notices, store, home, placed)
-    assert said == "Dune available as home release, replacing the cam"
+    assert said == "Dune is ready to watch as home release, replacing the cam"
     assert watchlist.get(MediaType.MOVIE, DUNE) is None
     assert disk.names() == ["Dune - 1080p.mkv"]
 

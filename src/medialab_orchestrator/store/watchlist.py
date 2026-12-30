@@ -12,9 +12,10 @@ re-queueing an episode whose job was later deleted, failed or replaced.
 from __future__ import annotations
 
 import builtins
+import json
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     follow_numbering  TEXT,
     follow_episode_group TEXT,
     follow_prefer_multi_audio INTEGER NOT NULL DEFAULT 0,
+    follow_seasons    TEXT,
+    follow_new_episodes INTEGER NOT NULL DEFAULT 1,
     follow_paused     INTEGER NOT NULL DEFAULT 0,
     followed_at       TEXT,
     last_checked_at   TEXT,
@@ -114,6 +117,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "follow_numbering": "TEXT",
     "follow_episode_group": "TEXT",
     "follow_prefer_multi_audio": "INTEGER NOT NULL DEFAULT 0",
+    "follow_seasons": "TEXT",
+    "follow_new_episodes": "INTEGER NOT NULL DEFAULT 1",
     "follow_paused": "INTEGER NOT NULL DEFAULT 0",
     "followed_at": "TEXT",
     "last_checked_at": "TEXT",
@@ -143,16 +148,15 @@ ON CONFLICT (media_type, tmdb_id) DO UPDATE SET
 
 _SELECT_ITEM = f"SELECT * FROM {WATCHLIST_TABLE} WHERE media_type = ? AND tmdb_id = ?"
 
-# Changing the options of a followed show keeps its level, and keeps the day it
-# started: "new episodes only" would otherwise skip what aired in between.
+# Changing the options of a followed show keeps its level.
 _FOLLOW = f"""
 UPDATE {WATCHLIST_TABLE} SET
     follow_paused = COALESCE(:paused, CASE WHEN kind = :kind THEN follow_paused ELSE 0 END),
-    followed_at = CASE WHEN kind = :kind AND follow_mode = :mode
-        THEN COALESCE(followed_at, :now) ELSE :now END,
+    followed_at = :followed_at,
     kind = :kind, follow_mode = :mode, follow_season = :season, follow_episode = :episode,
     follow_resolution = :resolution, follow_numbering = :numbering,
-    follow_episode_group = :episode_group, follow_prefer_multi_audio = :multi_audio
+    follow_episode_group = :episode_group, follow_prefer_multi_audio = :multi_audio,
+    follow_seasons = :seasons, follow_new_episodes = :new_episodes
 WHERE media_type = :media_type AND tmdb_id = :tmdb_id
 """
 
@@ -347,13 +351,15 @@ class WatchlistStore:
 
     # Shows
 
-    def follow(self, tmdb_id: int, request: FollowRequest) -> WatchlistItem:
+    def follow(
+        self, tmdb_id: int, request: FollowRequest, *, running_jobs: Collection[str] = ()
+    ) -> WatchlistItem:
         """Turn the saved show into a follow: stores the start, resolution,
-        numbering and audio preference, and stamps ``followed_at`` now. For a
-        show that is followed already it changes the options: a paused one stays
-        paused, and the same kind of start keeps its day. The row must exist. A
+        numbering and audio preference. For a show that is followed already it
+        changes the options: a paused one stays paused. The row must exist. A
         changed numbering clears the show's season states, whose season numbers
-        then mean other episodes."""
+        then mean other episodes. What was deleted or fetched before and is now
+        chosen anew is wanted again, unless one of ``running_jobs`` brings it."""
         with self._cursor() as cur:
             previous = cur.execute(_SELECT_ITEM, (MediaType.SHOW.value, tmdb_id)).fetchone()
             if previous is not None and (
@@ -361,6 +367,7 @@ class WatchlistStore:
                 previous["follow_episode_group"],
             ) != (request.numbering.value, request.episode_group_id):
                 cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
+            before = _row_to_follow(previous) if previous is not None else None
             cur.execute(
                 _FOLLOW,
                 {
@@ -373,13 +380,40 @@ class WatchlistStore:
                     "numbering": request.numbering.value,
                     "episode_group": request.episode_group_id,
                     "multi_audio": int(request.prefer_multi_audio),
-                    "now": _now(),
+                    "seasons": json.dumps(request.start.seasons) if request.start.seasons else None,
+                    "new_episodes": int(request.new_episodes),
+                    "followed_at": _follow_day(before, request),
                     "media_type": MediaType.SHOW.value,
                     "tmdb_id": tmdb_id,
                 },
             )
             row = _require_row(cur, tmdb_id, MediaType.SHOW)
+            self._want_again(cur, tmdb_id, before, request.start, running_jobs)
         return _row_to_item(row)
+
+    @staticmethod
+    def _want_again(
+        cur: sqlite3.Cursor,
+        tmdb_id: int,
+        before: FollowState | None,
+        start: FollowStart,
+        running_jobs: Collection[str],
+    ) -> None:
+        """Forget what became of the episodes this start names and the one
+        before did not: naming them asks for them."""
+        rows = cur.execute(
+            f"SELECT season, episode, job_id FROM {SUBMISSION_TABLE} WHERE tmdb_id = ?", (tmdb_id,)
+        ).fetchall()
+        cur.executemany(
+            f"DELETE FROM {SUBMISSION_TABLE} WHERE tmdb_id = ? AND season = ? AND episode = ?",
+            [
+                (tmdb_id, row["season"], row["episode"])
+                for row in rows
+                if _names(start, row["season"], row["episode"])
+                and not (before and _names(before.start, row["season"], row["episode"]))
+                and row["job_id"] not in running_jobs
+            ],
+        )
 
     def set_paused(self, media_type: MediaType, tmdb_id: int, paused: bool) -> WatchlistItem:
         """Pause or resume; the title must be on the list. A resumed movie is
@@ -673,6 +707,31 @@ def _require_row(
     return row
 
 
+def _names(start: FollowStart, season: int, episode: int) -> bool:
+    """Whether the start asks for this episode itself, not only as a new one."""
+    if start.mode is FollowStartMode.FROM:
+        assert start.season is not None and start.episode is not None
+        return (season, episode) >= (start.season, start.episode)
+    return start.mode is FollowStartMode.BEGINNING or season in start.seasons
+
+
+def _follow_day(before: FollowState | None, request: FollowRequest) -> str:
+    """The day from which an episode counts as new. Other options keep it, so
+    that nothing aired in between is skipped; "from now on" and "what is out
+    now" start today when they are chosen, and so does a show that was on the
+    list for news only."""
+    is_kept = (
+        before is not None
+        and not (before.paused and request.level is FollowLevel.DOWNLOAD)
+        and before.new_episodes == request.new_episodes
+        and (
+            before.start == request.start
+            or (request.new_episodes and request.start.mode is not FollowStartMode.NEW_ONLY)
+        )
+    )
+    return _timestamp(before.followed_at) if before is not None and is_kept else _now()
+
+
 def _optional_timestamp(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
@@ -685,7 +744,9 @@ def _row_to_follow(row: sqlite3.Row) -> FollowState | None:
             mode=FollowStartMode(row["follow_mode"]),
             season=row["follow_season"],
             episode=row["follow_episode"],
+            seasons=json.loads(row["follow_seasons"] or "[]"),
         ),
+        new_episodes=bool(row["follow_new_episodes"]),
         resolution=row["follow_resolution"],
         numbering=NumberingMode(row["follow_numbering"] or NumberingMode.AUTO.value),
         episode_group_id=row["follow_episode_group"],
