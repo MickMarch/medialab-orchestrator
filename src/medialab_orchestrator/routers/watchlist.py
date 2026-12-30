@@ -34,7 +34,7 @@ from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
 from medialab_orchestrator.services.movies import release_state, retry, with_stage
 from medialab_orchestrator.services.release_news import level_of
-from medialab_orchestrator.services.shows import browse_show
+from medialab_orchestrator.services.shows import browse_show, running_job_ids
 from medialab_orchestrator.store import WatchlistItemNotFoundError
 
 router = APIRouter(prefix="/watchlist", tags=["Watchlist"])
@@ -193,7 +193,8 @@ async def follow_show(
 ) -> WatchlistItem:
     _require_show(media_type)
     try:
-        item = ctx.watchlist.follow(tmdb_id, _at_preferred(payload))
+        running = running_job_ids(ctx.store.list_jobs_for_title(media_type, tmdb_id))
+        item = ctx.watchlist.follow(tmdb_id, _at_preferred(payload), running_jobs=running)
     except WatchlistItemNotFoundError as exc:
         raise _not_found(exc) from exc
     ctx.releases.wake()

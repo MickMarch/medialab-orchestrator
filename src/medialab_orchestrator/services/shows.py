@@ -39,7 +39,9 @@ NUMBERING_UNREAD = NumberingUnread()
 
 # Jobs no longer heading for the library. FAILED is retryable, so it still
 # counts as queued. Mirrors the health poll's notion.
-_TERMINAL = frozenset({JobStatus.DONE, JobStatus.NEEDS_ATTENTION, JobStatus.DELETED})
+_TERMINAL = frozenset(
+    {JobStatus.DONE, JobStatus.NEEDS_ATTENTION, JobStatus.DELETED, JobStatus.DISMISSED}
+)
 
 _DETAIL_DATA_KEY = "data"
 _DETAIL_POSTER_KEY = "poster_path"
@@ -59,6 +61,11 @@ def job_covers(job: PipelineJob, episode: EpisodeState) -> bool:
     if job.episode is None:
         return job.season == release_code(episode)[0]
     return (job.season, job.episode) == (episode.season, episode.episode)
+
+
+def running_job_ids(jobs: list[PipelineJob]) -> set[str]:
+    """The jobs still heading for the library."""
+    return {job.id for job in jobs if job.status not in _TERMINAL}
 
 
 def queued_job_id(jobs: list[PipelineJob], episode: EpisodeState) -> str | None:
@@ -94,11 +101,16 @@ def episode_state(
     return state
 
 
-async def library_episode_keys(jellyfin: JellyfinClient, tmdb_id: int) -> set[EpisodeKeyTuple]:
-    """The (season, episode) keys in the library for the series, or empty on failure."""
+async def library_episode_keys(
+    jellyfin: JellyfinClient, tmdb_id: int, *, is_required: bool = False
+) -> set[EpisodeKeyTuple]:
+    """The (season, episode) keys in the library for the series. On failure
+    empty, or raising when what is there decides what gets downloaded."""
     try:
         response = await jellyfin.library_episodes(tmdb_id)
     except Exception as exc:
+        if is_required:
+            raise
         # Broad on purpose: the badge is decoration and must never fail the page.
         app_logger.warning("Library episode lookup for show %d failed: %s", tmdb_id, exc)
         return set()
@@ -118,6 +130,7 @@ async def browse_show(
     store: JobStore,
     watchlist: WatchlistStore,
     numbering: ShowNumbering | None | NumberingUnread = NUMBERING_UNREAD,
+    is_library_required: bool = False,
 ) -> ShowBrowseResponse:
     """``numbering`` defaults to the show's, read with its follow's group; a
     caller that already read it (None for a failed read) passes it through."""
@@ -128,7 +141,7 @@ async def browse_show(
         numbering = await fetch_numbering(torrent, tmdb_id, group)
     detail = await torrent.tmdb_detail(MediaType.SHOW, tmdb_id)
     title, year = extract_title_year(MediaType.SHOW, detail)
-    in_library = await library_episode_keys(jellyfin, tmdb_id)
+    in_library = await library_episode_keys(jellyfin, tmdb_id, is_required=is_library_required)
     jobs = store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
     today = datetime.now(UTC).date()
     return ShowBrowseResponse(

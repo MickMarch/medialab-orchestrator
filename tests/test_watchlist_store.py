@@ -234,7 +234,18 @@ class TestFollow:
         assert started is not None and changed is not None
         assert changed.followed_at == started.followed_at
         elsewhere = watchlist.follow(SHOW_ID, _follow(FollowStartMode.BEGINNING)).follow
-        assert elsewhere is not None and elsewhere.followed_at > started.followed_at
+        assert elsewhere is not None and elsewhere.followed_at == started.followed_at
+        # "From now on" and "what is out now" start when they are chosen.
+        days_seen = [started.followed_at]
+        for request in (
+            _follow(),
+            _follow(FollowStartMode.BEGINNING).model_copy(update={"new_episodes": False}),
+            _follow(FollowStartMode.BEGINNING),
+        ):
+            chosen = watchlist.follow(SHOW_ID, request).follow
+            assert chosen is not None
+            days_seen.append(chosen.followed_at)
+        assert days_seen == sorted(set(days_seen))
 
     def test_changing_the_options_keeps_it_paused(self, watchlist: WatchlistStore):
         watchlist.add(MediaType.SHOW, SHOW_ID, _request())

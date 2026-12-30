@@ -18,6 +18,7 @@ from medialab_contracts import (
     LibraryEpisodesResponse,
     LibraryTmdbIdsResponse,
     MediaType,
+    NumberingMode,
     Season,
     SeasonFollowMode,
     SeriesEpisodesResponse,
@@ -50,6 +51,8 @@ TITLE = "Breaking Bad"
 NOW = datetime(2026, 9, 27, 6, 0, tzinfo=UTC)
 TODAY = NOW.date()
 DELAY_HOURS = 12
+# The poll reads the real clock, so what still has to air is far ahead of it.
+FAR_AHEAD = -36500
 WEBHOOK_URL = "https://discord.example/webhook"
 RESOLUTION = "720p"
 MIN_SEEDERS = 50
@@ -475,15 +478,22 @@ class TestAdded:
         assert await asyncio.gather(*checks) == [["S01E01", "S01E02"], ["S02E01"]]
 
     @pytest.mark.parametrize(
-        ("last_days_ago", "stays"),
-        [(20, False), (-20, True), (None, True)],
-        ids=["all out", "one to come", "one without a date"],
+        ("last_days_ago", "listing", "stays"),
+        [
+            (20, {}, False),
+            (FAR_AHEAD, {}, True),
+            (None, {}, True),
+            (None, {"status": "Ended"}, False),
+            (20, {"seasons": [Season(season=1, episode_count=10)]}, True),
+            (20, {"next_episode": Episode(season=1, episode=3)}, True),
+        ],
+        ids=["all out", "to come", "no date", "no date, ended", "more counted", "more announced"],
     )
     async def test_chosen_seasons_end_the_follow_once_they_are_there(
-        self, poller, watchlist, torrent_client, followed, last_days_ago, stays
+        self, poller, watchlist, torrent_client, followed, last_days_ago, listing, stays
     ) -> None:
         episodes = [_episode(1, 1, 30), _episode(1, 2, last_days_ago)]
-        torrent_client.series_episodes.return_value = _listing(*episodes)
+        torrent_client.series_episodes.return_value = _listing(*episodes).model_copy(update=listing)
         watchlist.remove(MediaType.SHOW, SHOW_ID)
         start = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1])
         await _add(poller, watchlist, start, new_episodes=False)
@@ -493,6 +503,82 @@ class TestAdded:
             watchlist.clear_submission(SHOW_ID, 1, 2)
         await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID))
         assert (watchlist.get(MediaType.SHOW, SHOW_ID) is not None) is stays
+
+    async def test_the_follow_stays_until_its_download_is_in_the_library(
+        self, poller, watchlist, store: JobStore, torrent_client, followed
+    ) -> None:
+        torrent_client.series_episodes.return_value = _listing(
+            _episode(1, 1, 30), _episode(1, 2, 20)
+        )
+        torrent_client.pick_torrent = AsyncMock(return_value=_pick(1, 1))
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        start = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1])
+        await _add(poller, watchlist, start, new_episodes=False, numbering=NumberingMode.TMDB)
+        assert await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID)) == ["S01"]
+        [job] = store.list_jobs()
+        for status, stays in (
+            (JobStatus.DOWNLOADING, True),
+            (JobStatus.NEEDS_ATTENTION, True),
+            (JobStatus.DONE, False),
+        ):
+            store.update_job(job.id, status=status)
+            item = watchlist.get(MediaType.SHOW, SHOW_ID)
+            assert item is not None
+            assert await poller.check_show(item) == []
+            assert (watchlist.get(MediaType.SHOW, SHOW_ID) is not None) is stays
+
+    @pytest.mark.parametrize("episodes", [[], [_episode(1, 1, FAR_AHEAD)]], ids=["none", "unaired"])
+    async def test_a_show_with_nothing_out_yet_stays(
+        self, poller, watchlist, torrent_client, followed, episodes
+    ) -> None:
+        torrent_client.series_episodes.return_value = _listing(*episodes)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        start = FollowStart(mode=FollowStartMode.BEGINNING)
+        await _add(poller, watchlist, start, new_episodes=False)
+        await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID))
+        assert watchlist.get(MediaType.SHOW, SHOW_ID) is not None
+
+    @pytest.mark.parametrize("status", [JobStatus.DONE, JobStatus.DISMISSED])
+    async def test_what_is_gone_is_fetched_when_the_show_is_added_again(
+        self, poller, watchlist, store: JobStore, torrent_client, followed, status
+    ) -> None:
+        torrent_client.series_episodes.return_value = _listing(_episode(1, 1, 30))
+        torrent_client.pick_torrent = AsyncMock(return_value=_pick(1, 1))
+        await poller.check_show(followed)
+        store.update_job(store.list_jobs()[0].id, status=status)
+        assert await poller.check_show(followed) == []
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        start = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1])
+        await _add(poller, watchlist, start, new_episodes=False)
+        assert await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID)) == ["S01"]
+
+    async def test_a_running_download_keeps_its_record_when_added_again(
+        self, watchlist: WatchlistStore, followed
+    ) -> None:
+        watchlist.record_submission(SHOW_ID, 1, 1, "running")
+        watchlist.record_submission(SHOW_ID, 1, 2, "done")
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title=TITLE))
+        request = FollowRequest(start=FollowStart(mode=FollowStartMode.BEGINNING))
+        watchlist.follow(SHOW_ID, request, running_jobs={"running"})
+        assert set(watchlist.submissions(SHOW_ID)) == {(1, 1)}
+
+    async def test_another_season_brings_no_deleted_episode_back(
+        self, watchlist: WatchlistStore, poller
+    ) -> None:
+        await _add(poller, watchlist, FollowStart(mode=FollowStartMode.SEASONS, seasons=[1]))
+        watchlist.ignore_episodes(SHOW_ID, [(1, 1), (2, 1)])
+        both = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1, 2])
+        watchlist.follow(SHOW_ID, FollowRequest(start=both))
+        assert set(watchlist.submissions(SHOW_ID)) == {(1, 1)}
+
+    async def test_nothing_is_fetched_while_the_library_cannot_be_read(
+        self, poller, followed, jellyfin_client, torrent_client
+    ) -> None:
+        jellyfin_client.library_episodes.side_effect = _downloader_down()
+        with pytest.raises(AppException):
+            await poller.check_show(followed)
+        torrent_client.pick_torrent.assert_not_awaited()
 
     async def test_what_was_deleted_is_wanted_again_when_chosen_by_name(
         self, watchlist: WatchlistStore, poller
