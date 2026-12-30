@@ -24,6 +24,7 @@ from medialab_contracts import (
     NoticeResult,
     NoticeState,
     NoticeView,
+    NotificationKind,
     PendingNotice,
 )
 
@@ -38,6 +39,7 @@ from medialab_orchestrator.services.notify import (
 )
 from medialab_orchestrator.services.release_news import News
 from medialab_orchestrator.store.jobs import JobStore, PipelineJob
+from medialab_orchestrator.store.notifications import NotificationStore, Update
 
 SENT_RETENTION = timedelta(days=30)
 SENT_HISTORY_LIMIT = 50
@@ -116,8 +118,9 @@ def _new_nonce() -> str:
 
 
 class NoticeStore:
-    def __init__(self, jobs: JobStore) -> None:
+    def __init__(self, jobs: JobStore, notifications: NotificationStore) -> None:
         self._jobs = jobs
+        self._notifications = notifications
         with jobs.transaction() as cur:
             cur.executescript(_SCHEMA)
 
@@ -172,17 +175,47 @@ class NoticeStore:
     def finish_job(
         self, job_id: str, detail: NoticeDetail, arrival: Arrival = Arrival.PLAIN
     ) -> PipelineJob:
-        """Mark the job DONE and store its message for everyone, or do neither."""
+        """Mark the job DONE, and store its notification and its message for
+        everyone, or do nothing."""
 
         def add(cur: sqlite3.Cursor, job: PipelineJob) -> None:
+            text = media_notice(job, arrival)
+            ready = Update(
+                source=job.id,
+                kind=NotificationKind.READY,
+                media_type=job.media_type,
+                # A download medialab did not start has no title.
+                tmdb_id=job.tmdb_id or None,
+                title=job.resolved_title or job.release_name,
+                text=text,
+            )
+            self._notifications.add(cur, [ready])
             if detail is not NoticeDetail.OFF:
-                self._add_line(cur, NoticeKind.MEDIA, job.id, media_notice(job, arrival))
+                self._add_line(cur, NoticeKind.MEDIA, job.id, text)
 
         return self._jobs.finish_job(job_id, in_same_step=add)
 
-    def add_news(self, cur: sqlite3.Cursor, news: Sequence[News]) -> None:
+    def add_news(self, cur: sqlite3.Cursor, news: Sequence[News], detail: NoticeDetail) -> None:
+        self._notifications.add(
+            cur,
+            [
+                Update(
+                    source=change.key,
+                    kind=change.kind,
+                    media_type=change.item.media_type,
+                    tmdb_id=change.item.tmdb_id,
+                    title=change.item.title,
+                    text=change.text,
+                    poster_path=change.item.poster_path,
+                )
+                for change in news
+            ],
+        )
+        if detail is NoticeDetail.OFF:
+            return
         for change in news:
-            self._add_line(cur, NoticeKind.NEWS, change.key, change.text)
+            if change.is_for_discord:
+                self._add_line(cur, NoticeKind.NEWS, change.key, change.text)
 
     def _add_line(self, cur: sqlite3.Cursor, kind: NoticeKind, source: str, text: str) -> None:
         """Add ``text`` to everyone's open message of this kind. ``source``, a

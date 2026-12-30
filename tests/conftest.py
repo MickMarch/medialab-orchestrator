@@ -23,6 +23,7 @@ from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
+from medialab_orchestrator.store.notifications import NotificationStore
 from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
@@ -42,9 +43,14 @@ def watchlist() -> WatchlistStore:
 
 
 @pytest.fixture
-def notices(store: JobStore) -> NoticeStore:
+def notifications(store: JobStore) -> NotificationStore:
+    return NotificationStore(store)
+
+
+@pytest.fixture
+def notices(store: JobStore, notifications: NotificationStore) -> NoticeStore:
     """Shares the job store's database, as in production."""
-    return NoticeStore(store)
+    return NoticeStore(store, notifications)
 
 
 @pytest.fixture
@@ -71,6 +77,7 @@ def jellyfin_client() -> AsyncMock:
 def context(
     store: JobStore,
     notices: NoticeStore,
+    notifications: NotificationStore,
     bot_people: BotPeopleStore,
     watchlist: WatchlistStore,
     torrent_client: AsyncMock,
@@ -93,6 +100,7 @@ def context(
         store=store,
         watchlist=watchlist,
         notices=notices,
+        notifications=notifications,
         bot_people=bot_people,
         torrent=torrent_client,
         jellyfin=jellyfin_client,

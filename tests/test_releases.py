@@ -259,6 +259,79 @@ async def test_a_message_without_titles(world, mocker):
     assert notice.content == "There is news about something you follow."
 
 
+async def test_a_movie_that_reaches_the_cinemas_is_told_once(world):
+    world.movie(cinema=on(3, 3), home=on(6, 1))
+    await world.read()
+    assert await world.next_day() == []
+    told = ["Dune is in cinemas now."]
+    assert await world.next_day() == told
+    assert await world.next_day() == told
+
+
+async def test_cinemas_are_told_after_the_service_was_off_for_days(world):
+    world.movie(cinema=on(3, 3))
+    await world.read()
+    assert await world.next_day(6) == ["Dune is in cinemas now."]
+
+
+async def test_a_movie_that_is_out_at_home_too_is_not_told_for_the_cinema(world):
+    world.movie(FollowLevel.UPDATES, cinema=on(3, 3), home=on(3, 3))
+    await world.read()
+    assert await world.next_day(2) == ["Dune is out at home."]
+
+
+def _with_season(world, *seasons: Season) -> None:
+    show = world.torrent.series_episodes.return_value
+    world.torrent.series_episodes.return_value = show.model_copy(
+        update={"seasons": [*show.seasons, *seasons]}
+    )
+
+
+async def test_a_season_without_a_date_is_announced_once(world):
+    world.show((3, 1, on(1, 1)))
+    await world.read()
+    before = world.torrent.series_episodes.return_value
+    told = ["Silo: season 4 was announced, no date yet."]
+    _with_season(world, Season(season=4))
+    assert await world.next_day() == told
+    world.torrent.series_episodes.return_value = before
+    assert await world.next_day() == told
+    _with_season(world, Season(season=4))
+    assert await world.next_day() == told
+    world.episodes((3, 1, on(1, 1)), (4, 1, on(5, 14)))
+    assert await world.next_day() == [*told, "Silo: season 4 starts 14 May."]
+
+
+async def test_only_the_seasons_that_are_listed_are_announced(world):
+    world.show((3, 1, on(1, 1)))
+    await world.read()
+    before = world.torrent.series_episodes.return_value
+    # A mistake on TMDB, corrected the day after.
+    _with_season(world, Season(season=2027))
+    told = ["Silo: season 2027 was announced, no date yet."]
+    assert await world.next_day() == told
+    world.torrent.series_episodes.return_value = before
+    assert await world.next_day() == told
+    _with_season(world, Season(season=4))
+    assert await world.next_day() == [*told, "Silo: season 4 was announced, no date yet."]
+
+
+async def test_a_season_announced_with_its_date_is_one_update(world):
+    world.show((3, 1, on(1, 1)))
+    await world.read()
+    _with_season(world, Season(season=4, air_date=on(5, 14)))
+    assert await world.next_day() == ["Silo: season 4 starts 14 May."]
+
+
+async def test_a_season_known_only_since_an_update_is_no_news(world, store):
+    world.show((3, 1, on(1, 1)))
+    _with_season(world, Season(season=4))
+    await world.read()
+    with store.transaction() as cur:
+        cur.execute("UPDATE release_reading SET seasons = NULL")
+    assert await world.next_day() == []
+
+
 async def test_messages_off_adds_nothing(world, mocker):
     mocker.patch.object(config, "media_notice_detail", NoticeDetail.OFF)
     world.movie()

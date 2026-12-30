@@ -25,6 +25,7 @@ from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
+from medialab_orchestrator.store.notifications import NotificationStore
 from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
@@ -34,6 +35,7 @@ class AppContext:
     store: JobStore
     watchlist: WatchlistStore
     notices: NoticeStore
+    notifications: NotificationStore
     bot_people: BotPeopleStore
     torrent: TorrentDownloaderClient
     jellyfin: JellyfinClient
@@ -49,7 +51,8 @@ def build_context() -> AppContext:
     """Construct the production context from config."""
     store = JobStore(db_path=config.db_path)
     watchlist = WatchlistStore(db_path=config.db_path)
-    notices = NoticeStore(store)
+    notifications = NotificationStore(store)
+    notices = NoticeStore(store, notifications)
     torrent = TorrentDownloaderClient()
     jellyfin = JellyfinClient()
     worker = PipelineWorker(
@@ -73,6 +76,7 @@ def build_context() -> AppContext:
         store=store,
         watchlist=watchlist,
         notices=notices,
+        notifications=notifications,
         bot_people=BotPeopleStore(store, notices),
         torrent=torrent,
         jellyfin=jellyfin,

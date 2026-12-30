@@ -64,8 +64,10 @@ class JellyfinClient(DownstreamClient):
         body = await self.get(f"{API_PREFIX}/library/episodes", params={"tmdb_id": tmdb_id})
         return LibraryEpisodesResponse.model_validate(body)
 
-    async def library_titles(self) -> LibraryTitlesResponse:
-        return LibraryTitlesResponse.model_validate(await self.get(f"{API_PREFIX}/library/titles"))
+    async def library_titles(self, *, details: bool = False) -> LibraryTitlesResponse:
+        params = {"details": "true"} if details else None
+        body = await self.get(f"{API_PREFIX}/library/titles", params=params)
+        return LibraryTitlesResponse.model_validate(body)
 
     async def library_title_files(self, item_id: str) -> LibraryFilesResponse:
         body = await self.get(f"{API_PREFIX}/library/titles/{item_id}/files", relay=_RELAYED)
