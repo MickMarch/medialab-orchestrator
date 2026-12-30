@@ -55,9 +55,11 @@ from medialab_orchestrator.services.numbering import (
 )
 from medialab_orchestrator.services.shows import browse_show
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
-from medialab_orchestrator.store.watchlist import EpisodeKeyTuple, SubmissionRecord
+from medialab_orchestrator.store.watchlist import EpisodeKeyTuple, SubmissionRecord, WantedEpisode
 
 PAUSED_POLL_RECHECK_SECONDS = 60.0
+# Before a show whose check failed is looked at again.
+RETRY_CHECK_SECONDS = 600.0
 SPECIALS_SEASON = 0
 # TMDB's words for a show that gets no more episodes.
 _ENDED_STATUSES = frozenset({"Ended", "Canceled"})
@@ -352,26 +354,34 @@ class FollowPoller:
             self._woken.set()
 
     async def run_added(self) -> None:
-        """Check each show that ``wake`` names, unless the poll is paused."""
+        """Check each show that ``wake`` names, unless the poll is paused. What a
+        show wants is not known before its first check, so those come first."""
         self._woken = woken = asyncio.Event()
+        for tmdb_id, wanted in self._watchlist.looking_for().items():
+            if wanted is None:
+                self.wake(tmdb_id)
         while True:
             await woken.wait()
             woken.clear()
             while self._added:
                 tmdb_id = next(iter(self._added))
                 del self._added[tmdb_id]
-                if float(config.follow_poll_interval_seconds) > 0:
-                    await self._check_quietly(tmdb_id)
+                is_on = float(config.follow_poll_interval_seconds) > 0
+                if is_on and not await self._check_quietly(tmdb_id):
+                    asyncio.get_running_loop().call_later(RETRY_CHECK_SECONDS, self.wake, tmdb_id)
 
-    async def _check_quietly(self, tmdb_id: int) -> None:
+    async def _check_quietly(self, tmdb_id: int) -> bool:
+        """Whether the check ran to its end, or had nothing to do."""
         # Another show can take long; this one may have changed meanwhile.
         current = self._watchlist.get(MediaType.SHOW, tmdb_id)
         if current is None or not self._is_downloaded(tmdb_id):
-            return
+            return True
         try:
             await self.check_show(current)
         except Exception as exc:  # one bad show must not stop the others
             app_logger.warning("Follow poll: show %d raised: %s", tmdb_id, exc)
+            return False
+        return True
 
     async def run(self) -> None:
         """Tick forever; the interval is re-read before every sleep and 0 pauses
@@ -427,6 +437,8 @@ class FollowPoller:
             submissions = self._watchlist.submissions(item.tmdb_id)
             delay_hours = int(config.follow_delay_hours)
             wanted = wanted_episodes(browse, follow, submissions, now=now, delay_hours=delay_hours)
+            # The searches below can take minutes.
+            self._note_missing(browse, follow, now=now, delay_hours=delay_hours)
             await self._submit_wanted(
                 browse,
                 follow,
@@ -448,23 +460,23 @@ class FollowPoller:
     def _note_missing(
         self, browse: ShowBrowseResponse, follow: FollowState, *, now: datetime, delay_hours: int
     ) -> None:
-        """Keep how many episodes are still looked for. A season without a
-        download is not looked for: it waits for a decision."""
+        """Keep which episodes are still looked for. A season without a
+        download is not looked for: it waits for a decision, until nothing of
+        it is wanted anymore."""
         submissions = self._watchlist.submissions(browse.tmdb_id)
-        states = self._watchlist.season_states(browse.tmdb_id)
-        undecided = {
-            season
-            for season, state in states.items()
-            if state.mode is SeasonFollowMode.PACK_NOT_FOUND
-        }
-        missing = [
-            episode
+        wanted = [
+            WantedEpisode(episode.season, episode.episode, pack_season(episode))
             for episode in wanted_episodes(
                 browse, follow, submissions, now=now, delay_hours=delay_hours
             )
-            if pack_season(episode) not in undecided
         ]
-        self._watchlist.set_looking_for(browse.tmdb_id, len(missing))
+        undecided = set(self._watchlist.undecided_seasons().get(browse.tmdb_id, []))
+        self._watchlist.forget_undecided(
+            browse.tmdb_id, undecided - {episode.pack_season for episode in wanted}
+        )
+        self._watchlist.set_looking_for(
+            browse.tmdb_id, [e for e in wanted if e.pack_season not in undecided]
+        )
 
     def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:
         current = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)

@@ -1,5 +1,6 @@
 """One card per title, in the first group that applies."""
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -27,7 +28,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import releases as release_service
 from medialab_orchestrator.services.coming_up import READY_FOR
 from medialab_orchestrator.store import JobStatus
-from medialab_orchestrator.store.watchlist import MovieJobs
+from medialab_orchestrator.store.watchlist import MovieJobs, WantedEpisode
 
 SEVERANCE, DUNE = 95396, 438631
 SOON = date.today() + timedelta(days=30)
@@ -193,6 +194,31 @@ async def test_a_title_that_cannot_be_looked_up_keeps_its_release_name(world):
     assert card.title == "release.1"
 
 
+async def test_a_failed_lookup_waits_and_leaves_room_for_the_others(world):
+    world.torrent.title_detail.side_effect = AppException(
+        status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down"
+    )
+    for tmdb_id in range(1, 13):
+        world.job(JobStatus.DOWNLOADING, tmdb_id=tmdb_id, kind=MediaType.MOVIE)
+    for _ in range(4):
+        await world.page()
+    asked = [call.args[1] for call in world.torrent.title_detail.await_args_list]
+    assert sorted(asked) == list(range(1, 13))
+
+
+async def test_open_pages_share_a_reading(world):
+    world.job(JobStatus.DOWNLOADING, tmdb_id=1, kind=MediaType.MOVIE)
+    pages = await asyncio.gather(*(world.context.coming_up.current() for _ in range(5)))
+    assert all(page is pages[0] for page in pages)
+    world.torrent.transfers.assert_awaited_once()
+
+
+async def test_what_is_downloaded_but_not_placed_is_almost_ready(world):
+    world.job(JobStatus.FAILED, 1, 1, last_error="RENAME: no space")
+    [card] = (await world.page()).downloading
+    assert codes(card) == [(1, 1, PartState.FINISHING)]
+
+
 async def test_downloads_without_a_title_are_not_one_card(world):
     world.job(JobStatus.DOWNLOADING, tmdb_id=0, kind=MediaType.MOVIE)
     world.job(JobStatus.DOWNLOADING, tmdb_id=0, kind=MediaType.MOVIE)
@@ -238,8 +264,11 @@ async def test_a_movie_that_stopped_needs_attention_once(world):
     world.movie(home_date=LONG_AGO)
     job = world.job(JobStatus.DISMISSED, tmdb_id=DUNE, kind=MediaType.MOVIE)
     world.watchlist.set_movie_jobs(DUNE, MovieJobs(job.id))
-    [problem] = (await world.page()).attention
+    await world.context.releases.tick()
+    page = await world.page()
+    [problem] = page.attention
     assert problem.kind is AttentionKind.MOVIE_STOPPED
+    assert page.out_now == []
     world.store.update_job(job.id, status=JobStatus.NEEDS_ATTENTION)
     [problem] = (await world.page()).attention
     assert problem.kind is AttentionKind.STUCK_DOWNLOAD
@@ -272,7 +301,7 @@ async def test_a_season_without_a_download_needs_a_decision(world):
 async def test_a_show_whose_episodes_are_looked_for_waits(world):
     world.show()
     await world.dates((2, 9, SOON))
-    world.watchlist.set_looking_for(SEVERANCE, 3)
+    world.watchlist.set_looking_for(SEVERANCE, [WantedEpisode(1, n, 1) for n in (1, 2, 3)])
     page = await world.page()
     [card] = page.waiting
     assert (card.looking_for, card.next_release.episode) == (3, 9)
@@ -281,6 +310,48 @@ async def test_a_show_whose_episodes_are_looked_for_waits(world):
     page = await world.page()
     assert page.waiting == []
     assert len(page.not_out.releases) == 1
+
+
+@pytest.mark.parametrize(
+    ("scope", "left"), [((1, 2), 2), ((1, None), 1), ((None, None), 0), ((3, None), 3)]
+)
+@pytest.mark.parametrize("status", [JobStatus.DOWNLOADING, JobStatus.DONE])
+async def test_what_was_fetched_by_hand_is_not_looked_for(world, scope, left, status):
+    world.show()
+    wanted = [WantedEpisode(1, 1, 1), WantedEpisode(1, 2, 1), WantedEpisode(2, 1, 2)]
+    world.watchlist.set_looking_for(SEVERANCE, wanted)
+    world.watchlist.mark_checked(SEVERANCE, datetime.now(UTC) - timedelta(hours=1))
+    world.job(status, *scope)
+    page = await world.page()
+    [card] = page.downloading + page.waiting + page.ready
+    assert card.looking_for == left
+
+
+async def test_a_download_from_before_the_last_check_brings_nothing_new(world):
+    world.show()
+    world.job(JobStatus.DONE)
+    world.watchlist.set_looking_for(SEVERANCE, [WantedEpisode(2, 1, 2)])
+    world.watchlist.mark_checked(SEVERANCE, datetime.now(UTC) + timedelta(seconds=1))
+    [card] = (await world.page()).waiting
+    assert card.looking_for == 1
+
+
+async def test_a_season_fetched_by_hand_needs_no_decision(world):
+    world.show()
+    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
+    world.job(JobStatus.DONE, 2)
+    assert (await world.page()).attention == []
+
+
+def test_a_decision_and_a_retry_look_at_the_show_at_once(app_client, world, mocker):
+    wake = mocker.patch.object(world.context.follow_poller, "wake")
+    world.show()
+    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
+    show = f"/api/v1/watchlist/show/{SEVERANCE}"
+    decided = app_client.post(f"{show}/seasons/2/decision", json={"mode": "episodes"})
+    assert decided.status_code == 200
+    assert app_client.delete(f"{show}/episodes/1/1/submission").status_code == 204
+    assert wake.call_count == 2
 
 
 async def test_every_followed_title_is_somewhere(world, mocker):

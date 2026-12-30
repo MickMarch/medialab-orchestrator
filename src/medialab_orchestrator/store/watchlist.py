@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     followed_at       TEXT,
     last_checked_at   TEXT,
     last_submitted    TEXT,
-    follow_looking_for INTEGER NOT NULL DEFAULT 0,
+    follow_looking_for TEXT,
     movie_quality     TEXT,
     movie_job_id      TEXT,
     movie_cam_job_id  TEXT,
@@ -124,7 +124,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "followed_at": "TEXT",
     "last_checked_at": "TEXT",
     "last_submitted": "TEXT",
-    "follow_looking_for": "INTEGER NOT NULL DEFAULT 0",
+    "follow_looking_for": "TEXT",
     "movie_quality": "TEXT",
     "movie_job_id": "TEXT",
     "movie_cam_job_id": "TEXT",
@@ -220,6 +220,13 @@ class MovieJobs:
 
     job_id: str | None = None
     cam_job_id: str | None = None
+
+
+class WantedEpisode(NamedTuple):
+    season: int
+    episode: int
+    pack_season: int
+    """The season a pack of it is named by."""
 
 
 class WatchlistMark(NamedTuple):
@@ -516,24 +523,50 @@ class WatchlistStore:
                 ),
             )
 
-    def set_looking_for(self, tmdb_id: int, episodes: int) -> None:
+    def set_looking_for(self, tmdb_id: int, episodes: builtins.list[WantedEpisode]) -> None:
         with self._cursor() as cur:
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET follow_looking_for = ? "
                 "WHERE media_type = ? AND tmdb_id = ?",
-                (episodes, MediaType.SHOW.value, tmdb_id),
+                (json.dumps(episodes), MediaType.SHOW.value, tmdb_id),
             )
 
-    def looking_for(self) -> dict[int, int]:
-        """How many episodes each show still wanted at its last check. A show
-        that is only followed for news wants none."""
+    def looking_for(self) -> dict[int, builtins.list[WantedEpisode] | None]:
+        """What each show wanted at its last check; ``None`` before the first
+        one. A show that is only followed for news is left out."""
         with self._cursor() as cur:
             rows = cur.execute(
                 f"SELECT tmdb_id, follow_looking_for FROM {WATCHLIST_TABLE} "
-                "WHERE media_type = ? AND follow_looking_for > 0 AND NOT follow_paused",
-                (MediaType.SHOW.value,),
+                "WHERE media_type = ? AND kind = ? AND NOT follow_paused",
+                (MediaType.SHOW.value, WatchlistKind.FOLLOWING.value),
             ).fetchall()
-        return {row["tmdb_id"]: row["follow_looking_for"] for row in rows}
+        return {
+            row["tmdb_id"]: None
+            if row["follow_looking_for"] is None
+            else [WantedEpisode(*wanted) for wanted in json.loads(row["follow_looking_for"])]
+            for row in rows
+        }
+
+    def undecided_seasons(self) -> dict[int, builtins.list[int]]:
+        """The seasons that wait for a decision, by show."""
+        with self._cursor() as cur:
+            rows = cur.execute(
+                f"SELECT tmdb_id, season FROM {SEASON_TABLE} WHERE mode = ? "
+                "ORDER BY tmdb_id, season",
+                (SeasonFollowMode.PACK_NOT_FOUND.value,),
+            ).fetchall()
+        seasons: dict[int, builtins.list[int]] = {}
+        for row in rows:
+            seasons.setdefault(row["tmdb_id"], []).append(row["season"])
+        return seasons
+
+    def forget_undecided(self, tmdb_id: int, seasons: set[int]) -> None:
+        """Drop the open question about seasons that nothing is wanted of anymore."""
+        with self._cursor() as cur:
+            cur.executemany(
+                f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ? AND season = ? AND mode = ?",
+                [(tmdb_id, season, SeasonFollowMode.PACK_NOT_FOUND.value) for season in seasons],
+            )
 
     def mark_checked(self, tmdb_id: int, when: datetime, last_submitted: str | None = None) -> None:
         """Stamp the follow's last check, and its last submitted episode when given."""

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from medialab_contracts import (
+    AttentionCause,
     AttentionItem,
     AttentionKind,
     ComingUpCard,
@@ -19,7 +20,6 @@ from medialab_contracts import (
     MediaType,
     MovieStage,
     PartState,
-    SeasonFollowMode,
     TitleDetail,
     UpcomingRelease,
     UpcomingResponse,
@@ -39,12 +39,18 @@ from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
 from medialab_orchestrator.store.notifications import NotificationStore
 from medialab_orchestrator.store.releases import TitleKey
+from medialab_orchestrator.store.watchlist import WantedEpisode
 
 READY_FOR = timedelta(days=7)
 # A download of a title that is not on the list brings no name or poster.
 _LOOKUPS_PER_VISIT = 10
 _LOOKUP_TIMEOUT_SECONDS = 3.0
+_LOOKUP_RETRY = timedelta(minutes=10)
 _COMPLETE = 1.0
+# Several open pages share one reading.
+_KEPT_FOR = timedelta(seconds=3)
+_PLACING_CAUSES = frozenset({AttentionCause.RENAME, AttentionCause.SCAN})
+"""Failures after the download itself was complete."""
 
 CardKey = tuple[MediaType, int, str]
 """A download without a title is a card of its own, told apart by its job."""
@@ -65,12 +71,23 @@ def is_stuck(job: JobView) -> bool:
 def part_state(job: JobView) -> PartState:
     if job.status is JobStatus.DONE:
         return PartState.READY
-    if job.status in (JobStatus.DOWNLOAD_SUBMITTED, JobStatus.FAILED):
-        return PartState.WAITING
-    if job.status not in AWAITING_DOWNLOAD:
-        return PartState.FINISHING
+    if job.status is JobStatus.FAILED:
+        is_placing = job.attention_cause in _PLACING_CAUSES
+        return PartState.FINISHING if is_placing else PartState.WAITING
     is_complete = job.progress is not None and job.progress.progress >= _COMPLETE
-    return PartState.FINISHING if is_complete else PartState.DOWNLOADING
+    if is_complete or job.status not in AWAITING_DOWNLOAD:
+        return PartState.FINISHING
+    if job.status is JobStatus.DOWNLOAD_SUBMITTED:
+        return PartState.WAITING
+    return PartState.DOWNLOADING
+
+
+def _brings(job: JobView, wanted: WantedEpisode) -> bool:
+    if job.season is None:
+        return True
+    if job.episode is None:
+        return job.season == wanted.pack_season
+    return (job.season, job.episode) == (wanted.season, wanted.episode)
 
 
 def parts_of(jobs: Iterable[JobView]) -> list[ComingUpPart]:
@@ -172,6 +189,17 @@ class ComingUpReader:
         self._releases = releases
         self._torrent = torrent_client
         self._details: dict[TitleKey, TitleDetail] = {}
+        self._look_up_after: dict[TitleKey, datetime] = {}
+        self._last: tuple[datetime, ComingUpResponse] | None = None
+        self._reading = asyncio.Lock()
+
+    async def current(self) -> ComingUpResponse:
+        """The page as it was read within the last seconds, or now."""
+        async with self._reading:
+            if self._last is None or datetime.now(UTC) - self._last[0] > _KEPT_FOR:
+                page = await self.read()
+                self._last = datetime.now(UTC), page
+            return self._last[1]
 
     async def read(self) -> ComingUpResponse:
         jobs = await self._jobs()
@@ -189,14 +217,10 @@ class ComingUpReader:
             details=self._details,
             next_release=next_release,
             in_cinemas={(m.media_type, m.tmdb_id) for m in upcoming.in_cinemas},
-            looking_for={
-                (MediaType.SHOW, tmdb_id): count
-                for tmdb_id, count in self._watchlist.looking_for().items()
-                if (MediaType.SHOW, tmdb_id) in items
-            },
+            looking_for={},
         )
         page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
-        self._add_undecided(page)
+        self._add_shows(page, jobs)
         self._add_movies(page)
         return _grouped(page, [job for job in jobs if not is_stuck(job)], upcoming)
 
@@ -215,27 +239,50 @@ class ComingUpReader:
                 async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
                     self._details[key] = await self._torrent.title_detail(*key)
             except (AppException, TimeoutError, ValueError) as exc:
+                self._look_up_after[key] = datetime.now(UTC) + _LOOKUP_RETRY
                 app_logger.info("No details for %s %s: %s", key[0].value, key[1], exc)
 
-        wanted = sorted(keys - set(self._details))[:_LOOKUPS_PER_VISIT]
+        now = datetime.now(UTC)
+        unknown = {k for k in keys - set(self._details) if self._look_up_after.get(k, now) <= now}
+        wanted = sorted(unknown)[:_LOOKUPS_PER_VISIT]
         await asyncio.gather(*(one(key) for key in wanted))
 
-    def _add_undecided(self, page: _Page) -> None:
-        """The seasons that no download was found for."""
-        for (media_type, tmdb_id), item in page.items.items():
-            if media_type is not MediaType.SHOW or level_of(item) is not FollowLevel.DOWNLOAD:
+    def _add_shows(self, page: _Page, jobs: list[JobView]) -> None:
+        """How many episodes a show still wants, and its seasons that no download
+        was found for. Both are from its last check, so what was fetched by hand
+        since then is taken off."""
+        undecided = self._watchlist.undecided_seasons()
+        for tmdb_id, wanted in self._watchlist.looking_for().items():
+            key = MediaType.SHOW, tmdb_id
+            item = page.items.get(key)
+            if item is None or item.follow is None:
                 continue
+            checked_at = item.follow.last_checked_at
+            fresh = [
+                job
+                for job in jobs
+                if (job.media_type, job.tmdb_id) == key
+                and not is_stuck(job)
+                and (
+                    job.status is not JobStatus.DONE
+                    or checked_at is None
+                    or datetime.fromisoformat(job.updated_at) > checked_at
+                )
+            ]
+            missing = [e for e in wanted or [] if not any(_brings(job, e) for job in fresh)]
+            if missing:
+                page.looking_for[key] = len(missing)
             page.attention += [
                 AttentionItem(
                     kind=AttentionKind.SEASON_NOT_FOUND,
-                    media_type=media_type,
+                    media_type=MediaType.SHOW,
                     tmdb_id=tmdb_id,
                     title=item.title,
                     year=item.year,
                     season=season,
                 )
-                for season, state in self._watchlist.season_states(tmdb_id).items()
-                if state.mode is SeasonFollowMode.PACK_NOT_FOUND
+                for season in undecided.get(tmdb_id, [])
+                if not any(job.season in (None, season) and job.episode is None for job in fresh)
             ]
 
     def _add_movies(self, page: _Page) -> None:
@@ -294,7 +341,7 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
 
     shown = {(c.media_type, c.tmdb_id) for c in downloading + waiting + ready}
     dated = [*upcoming.releases, *upcoming.in_cinemas, *upcoming.undated, *upcoming.ended]
-    placed = shown | {(t.media_type, t.tmdb_id) for t in dated}
+    placed = shown | {(t.media_type, t.tmdb_id) for t in [*dated, *page.attention]}
     out_now = [
         FollowedTitle(
             tmdb_id=item.tmdb_id,
