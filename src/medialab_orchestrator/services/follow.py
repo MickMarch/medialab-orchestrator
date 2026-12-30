@@ -121,6 +121,20 @@ def _is_chosen(episode: EpisodeState, follow: FollowState) -> bool:
     return (episode.season, episode.episode) >= (start.season, start.episode)
 
 
+def _is_regular(episode: EpisodeState) -> bool:
+    return SPECIALS_SEASON not in (episode.season, release_code(episode)[0])
+
+
+def _as_meant(browse: ShowBrowseResponse, follow: FollowState) -> FollowState:
+    """Without new episodes a start means what was out when it was chosen. Where
+    nothing was, it can only have meant what was still to come."""
+    if follow.new_episodes or follow.start.mode is FollowStartMode.SEASONS:
+        return follow
+    if any(_is_regular(e) and _is_chosen(e, follow) for e in browse.episodes):
+        return follow
+    return follow.model_copy(update={"new_episodes": True})
+
+
 def _is_season_listed(browse: ShowBrowseResponse, season: int) -> bool:
     """Whether TMDB lists every episode it announces for the season."""
     listed = sum(episode.season == season for episode in browse.episodes)
@@ -141,13 +155,10 @@ def is_complete(
     A follow that has chosen nothing yet is not complete."""
     if follow.new_episodes:
         return False
-    chosen = [
-        episode
-        for episode in browse.episodes
-        if episode.season != SPECIALS_SEASON
-        and release_code(episode)[0] != SPECIALS_SEASON
-        and _is_chosen(episode, follow)
-    ]
+    meant = _as_meant(browse, follow)
+    chosen = [e for e in browse.episodes if _is_regular(e) and _is_chosen(e, meant)]
+    # What still had to air when it was chosen counts once all of it is known.
+    seasons = {e.season for e in chosen} if meant.new_episodes else set(follow.start.seasons)
     if browse.status in _ENDED_STATUSES:
         chosen = [episode for episode in chosen if episode.air_date is not None]
 
@@ -161,7 +172,7 @@ def is_complete(
 
     return (
         bool(chosen)
-        and all(_is_season_listed(browse, season) for season in follow.start.seasons)
+        and all(_is_season_listed(browse, season) for season in seasons)
         and all(is_settled(episode) for episode in chosen)
     )
 
@@ -183,8 +194,7 @@ def is_wanted(
     delay_hours: int,
 ) -> bool:
     return (
-        episode.season != SPECIALS_SEASON
-        and release_code(episode)[0] != SPECIALS_SEASON
+        _is_regular(episode)
         and _is_chosen(episode, follow)
         and _aired_long_enough(episode, now=now, delay_hours=delay_hours)
         and not episode.in_library
@@ -269,6 +279,7 @@ def wanted_episodes(
     delay_hours: int,
 ) -> list[EpisodeState]:
     """The episodes the follow should fetch, oldest first."""
+    follow = _as_meant(browse, follow)
     wanted = [
         episode
         for episode in browse.episodes
@@ -287,6 +298,7 @@ def annotate_follow(
     delay_hours: int,
 ) -> ShowBrowseResponse:
     """The browse view with ``submitted`` and ``wanted`` filled per episode."""
+    follow = _as_meant(browse, follow)
     episodes = [
         episode.model_copy(
             update={
@@ -594,6 +606,7 @@ class FollowPoller:
             request,
             store=self._store,
             torrent=self._torrent,
+            takes_from_gone=True,
             is_wanted=lambda: self._is_downloaded(browse.tmdb_id),
         )
 

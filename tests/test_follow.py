@@ -38,6 +38,7 @@ from medialab_orchestrator.services.follow import (
     FollowPoller,
     annotate_follow,
     episode_code,
+    is_complete,
     pack_eligible,
     season_code,
     wanted_episodes,
@@ -53,6 +54,7 @@ TODAY = NOW.date()
 DELAY_HOURS = 12
 # The poll reads the real clock, so what still has to air is far ahead of it.
 FAR_AHEAD = -36500
+GONE_HASH = "a" * 40
 WEBHOOK_URL = "https://discord.example/webhook"
 RESOLUTION = "720p"
 MIN_SEEDERS = 50
@@ -538,12 +540,27 @@ class TestAdded:
         await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID))
         assert watchlist.get(MediaType.SHOW, SHOW_ID) is not None
 
-    @pytest.mark.parametrize("status", [JobStatus.DONE, JobStatus.DISMISSED])
+    def test_a_show_chosen_before_it_airs_is_fetched_and_then_done(self) -> None:
+        """Without new episodes, but nothing was out when it was chosen."""
+        follow = _follow(FollowStartMode.BEGINNING, followed_days_ago=60).model_copy(
+            update={"new_episodes": False}
+        )
+        aired = _browse(_episode(1, 1, 30), _episode(1, 2, 20))
+        wanted = wanted_episodes(aired, follow, {}, now=NOW, delay_hours=0)
+        assert [episode.episode for episode in wanted] == [1, 2]
+        there = [_episode(1, n, 30).model_copy(update={"in_library": True}) for n in (1, 2)]
+        assert is_complete(_browse(*there), follow, {}, set())
+        assert not is_complete(_browse(there[0], _episode(1, 2, FAR_AHEAD)), follow, {}, set())
+
+    @pytest.mark.parametrize(
+        "status", [JobStatus.DONE, JobStatus.DISMISSED, JobStatus.NEEDS_ATTENTION]
+    )
     async def test_what_is_gone_is_fetched_when_the_show_is_added_again(
         self, poller, watchlist, store: JobStore, torrent_client, followed, status
     ) -> None:
         torrent_client.series_episodes.return_value = _listing(_episode(1, 1, 30))
         torrent_client.pick_torrent = AsyncMock(return_value=_pick(1, 1))
+        torrent_client.download = AsyncMock(return_value={"torrent_hash": GONE_HASH})
         await poller.check_show(followed)
         store.update_job(store.list_jobs()[0].id, status=status)
         assert await poller.check_show(followed) == []
@@ -551,6 +568,29 @@ class TestAdded:
         start = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1])
         await _add(poller, watchlist, start, new_episodes=False)
         assert await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID)) == ["S01"]
+        newest, earlier = store.list_jobs()
+        # The same release: the new job has its torrent.
+        assert (newest.status, newest.torrent_hash) == (JobStatus.DOWNLOAD_SUBMITTED, GONE_HASH)
+        assert earlier.torrent_hash is None and earlier.status in (
+            JobStatus.DONE,
+            JobStatus.DISMISSED,
+        )
+
+    async def test_a_release_whose_files_are_there_keeps_its_job(
+        self, poller, watchlist, store: JobStore, torrent_client, followed, tmp_path
+    ) -> None:
+        placed = tmp_path / "episode.mkv"
+        placed.touch()
+        torrent_client.series_episodes.return_value = _listing(_episode(1, 1, 30))
+        torrent_client.pick_torrent = AsyncMock(return_value=_pick(1, 1))
+        torrent_client.download = AsyncMock(return_value={"torrent_hash": GONE_HASH})
+        await poller.check_show(followed)
+        first = store.list_jobs()[0]
+        store.update_job(first.id, status=JobStatus.DONE, placed_paths=[str(placed)])
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        await _add(poller, watchlist, FollowStart(mode=FollowStartMode.SEASONS, seasons=[1]))
+        await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID))
+        assert store.get_job_by_id(first.id).torrent_hash == GONE_HASH
 
     async def test_a_running_download_keeps_its_record_when_added_again(
         self, watchlist: WatchlistStore, followed

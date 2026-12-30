@@ -15,7 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A show that is added or changed is searched for at once instead of at the next check, one check of a show at a time (MickMarch/medialab#260).
 - Choosing a whole show or a season again also brings back what was deleted from it, or fetched before and gone since (MickMarch/medialab#260).
-- Changing what is followed keeps the day it started, except when only new episodes, or only what is out now, is chosen (MickMarch/medialab#260).
+- Changing what is followed keeps the day it started, except when only new episodes, or only what is out now, is chosen, or when only news was wanted before (MickMarch/medialab#260).
 - The follow check waits while the library cannot be read, instead of taking it for empty (MickMarch/medialab#260).
 - Following a title without naming a resolution takes the preferred one from the settings (MickMarch/medialab#260).
 - Messages say "is ready to watch" instead of "available", and name the Coming Up page (MickMarch/medialab#260).

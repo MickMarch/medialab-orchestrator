@@ -718,9 +718,11 @@ def _names(start: FollowStart, season: int, episode: int) -> bool:
 def _follow_day(before: FollowState | None, request: FollowRequest) -> str:
     """The day from which an episode counts as new. Other options keep it, so
     that nothing aired in between is skipped; "from now on" and "what is out
-    now" start today when they are chosen."""
+    now" start today when they are chosen, and so does a show that was on the
+    list for news only."""
     is_kept = (
         before is not None
+        and not (before.paused and request.level is FollowLevel.DOWNLOAD)
         and before.new_episodes == request.new_episodes
         and (
             before.start == request.start

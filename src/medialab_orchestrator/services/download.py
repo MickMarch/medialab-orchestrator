@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 from fastapi import status as fastapi_status
@@ -35,6 +36,7 @@ _PICK_NAME_KEY = "fileName"
 _PICK_URL_KEY = "fileUrl"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
 _GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
+_FINISHED = _GIVEN_UP | {JobStatus.DONE}
 ALREADY_DOWNLOADED = (
     "Medialab already has this release ({name}), so it was not downloaded again. "
     "Choose another one, or use Redo on its job."
@@ -68,6 +70,7 @@ async def submit_job(
     store: JobStore,
     torrent: TorrentDownloaderClient,
     refuse_known: bool = False,
+    takes_from_gone: bool = False,
     is_wanted: Callable[[], bool] | None = None,
 ) -> PipelineJob:
     """Resolve the title best effort, forward the download, stamp the hash.
@@ -81,6 +84,8 @@ async def submit_job(
     period. A refused download flags the row and re-raises. ``refuse_known``
     also refuses a release that another job has, before it is downloaded when
     the source tells its hash; one that came to nothing gives its torrent up.
+    ``takes_from_gone`` lets the job have the torrent of an earlier one of the
+    title whose files are gone, for a caller that knows the title is missing.
     ``is_wanted`` is asked last, since the lookup before it takes a while.
     """
     try:
@@ -112,6 +117,8 @@ async def submit_job(
     if torrent_hash:
         if refuse_known:
             _take_over(store, job, torrent_hash)
+        if takes_from_gone:
+            _take_from_gone(store, job, torrent_hash)
         try:
             job = store.stamp_hash(job.id, torrent_hash)
         except HashInUseError as exc:
@@ -156,6 +163,20 @@ def _take_over(store: JobStore, job: PipelineJob, torrent_hash: str) -> None:
     owner = _owner(store, torrent_hash)
     if owner is not None and _gives_way(owner, job):
         store.release_hash(owner.id)
+        store.update_job(owner.id, status=JobStatus.DISMISSED)
+
+
+def _take_from_gone(store: JobStore, job: PipelineJob, torrent_hash: str) -> None:
+    owner = _owner(store, torrent_hash)
+    if (
+        owner is None
+        or owner.status not in _FINISHED
+        or (owner.media_type, owner.tmdb_id) != (job.media_type, job.tmdb_id)
+        or any(Path(path).exists() for path in owner.placed_paths)
+    ):
+        return
+    store.release_hash(owner.id)
+    if owner.status is JobStatus.NEEDS_ATTENTION:
         store.update_job(owner.id, status=JobStatus.DISMISSED)
 
 
