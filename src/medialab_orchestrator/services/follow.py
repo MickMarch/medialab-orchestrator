@@ -55,7 +55,12 @@ from medialab_orchestrator.services.numbering import (
 )
 from medialab_orchestrator.services.shows import browse_show
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
-from medialab_orchestrator.store.watchlist import EpisodeKeyTuple, SubmissionRecord, WantedEpisode
+from medialab_orchestrator.store.watchlist import (
+    EpisodeKeyTuple,
+    LookingFor,
+    SubmissionRecord,
+    WantedEpisode,
+)
 
 PAUSED_POLL_RECHECK_SECONDS = 60.0
 # Before a show whose check failed is looked at again.
@@ -335,6 +340,7 @@ class FollowPoller:
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
         self._added: dict[int, None] = {}
+        self._retries: dict[int, asyncio.TimerHandle] = {}
         self._woken: asyncio.Event | None = None
         self._checking: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.copies = LibraryCopies(
@@ -357,8 +363,8 @@ class FollowPoller:
         """Check each show that ``wake`` names, unless the poll is paused. What a
         show wants is not known before its first check, so those come first."""
         self._woken = woken = asyncio.Event()
-        for tmdb_id, wanted in self._watchlist.looking_for().items():
-            if wanted is None:
+        for tmdb_id, looking_for in self._watchlist.looking_for().items():
+            if looking_for is None:
                 self.wake(tmdb_id)
         while True:
             await woken.wait()
@@ -366,9 +372,16 @@ class FollowPoller:
             while self._added:
                 tmdb_id = next(iter(self._added))
                 del self._added[tmdb_id]
-                is_on = float(config.follow_poll_interval_seconds) > 0
-                if is_on and not await self._check_quietly(tmdb_id):
-                    asyncio.get_running_loop().call_later(RETRY_CHECK_SECONDS, self.wake, tmdb_id)
+                if float(config.follow_poll_interval_seconds) > 0:
+                    await self._check_or_retry(tmdb_id)
+
+    async def _check_or_retry(self, tmdb_id: int) -> None:
+        """Check a show, and again soon when that fails. One retry waits at a time."""
+        if (waiting := self._retries.pop(tmdb_id, None)) is not None:
+            waiting.cancel()
+        if not await self._check_quietly(tmdb_id):
+            loop = asyncio.get_running_loop()
+            self._retries[tmdb_id] = loop.call_later(RETRY_CHECK_SECONDS, self.wake, tmdb_id)
 
     async def _check_quietly(self, tmdb_id: int) -> bool:
         """Whether the check ran to its end, or had nothing to do."""
@@ -398,7 +411,7 @@ class FollowPoller:
         """One pass over every unpaused follow, and the old copies that could
         not be replaced before. Never raises."""
         for item in self._watchlist.list(MediaType.SHOW, WatchlistKind.FOLLOWING):
-            await self._check_quietly(item.tmdb_id)
+            await self._check_or_retry(item.tmdb_id)
         await self.movies.tick()
         for job in self._store.list_jobs(status=JobStatus.DONE):
             await self.copies.replace_old(job)
@@ -475,7 +488,8 @@ class FollowPoller:
             browse.tmdb_id, undecided - {episode.pack_season for episode in wanted}
         )
         self._watchlist.set_looking_for(
-            browse.tmdb_id, [e for e in wanted if e.pack_season not in undecided]
+            browse.tmdb_id,
+            LookingFor(now, [e for e in wanted if e.pack_season not in undecided]),
         )
 
     def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:

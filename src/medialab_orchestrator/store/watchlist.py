@@ -229,6 +229,12 @@ class WantedEpisode(NamedTuple):
     """The season a pack of it is named by."""
 
 
+class LookingFor(NamedTuple):
+    since: datetime
+    """When the show was read."""
+    episodes: list[WantedEpisode]
+
+
 class WatchlistMark(NamedTuple):
     kind: WatchlistKind
     level: FollowLevel | None
@@ -523,17 +529,18 @@ class WatchlistStore:
                 ),
             )
 
-    def set_looking_for(self, tmdb_id: int, episodes: builtins.list[WantedEpisode]) -> None:
+    def set_looking_for(self, tmdb_id: int, looking_for: LookingFor) -> None:
+        since, episodes = looking_for
         with self._cursor() as cur:
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET follow_looking_for = ? "
                 "WHERE media_type = ? AND tmdb_id = ?",
-                (json.dumps(episodes), MediaType.SHOW.value, tmdb_id),
+                (json.dumps([_timestamp(since), episodes]), MediaType.SHOW.value, tmdb_id),
             )
 
-    def looking_for(self) -> dict[int, builtins.list[WantedEpisode] | None]:
-        """What each show wanted at its last check; ``None`` before the first
-        one. A show that is only followed for news is left out."""
+    def looking_for(self) -> dict[int, LookingFor | None]:
+        """What each show wanted when it was last read; ``None`` before the
+        first time. A show that is only followed for news is left out."""
         with self._cursor() as cur:
             rows = cur.execute(
                 f"SELECT tmdb_id, follow_looking_for FROM {WATCHLIST_TABLE} "
@@ -543,7 +550,7 @@ class WatchlistStore:
         return {
             row["tmdb_id"]: None
             if row["follow_looking_for"] is None
-            else [WantedEpisode(*wanted) for wanted in json.loads(row["follow_looking_for"])]
+            else _to_looking_for(row["follow_looking_for"])
             for row in rows
         }
 
@@ -826,6 +833,11 @@ def _row_to_movie(row: sqlite3.Row) -> MovieFollowState | None:
             cinema_date=row["movie_cinema_date"], home_date=row["movie_home_date"]
         ),
     )
+
+
+def _to_looking_for(stored: str) -> LookingFor:
+    since, episodes = json.loads(stored)
+    return LookingFor(datetime.fromisoformat(since), [WantedEpisode(*e) for e in episodes])
 
 
 def _row_to_season(row: sqlite3.Row) -> SeasonFollowState:

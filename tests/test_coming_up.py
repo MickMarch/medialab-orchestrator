@@ -28,7 +28,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import releases as release_service
 from medialab_orchestrator.services.coming_up import READY_FOR
 from medialab_orchestrator.store import JobStatus
-from medialab_orchestrator.store.watchlist import MovieJobs, WantedEpisode
+from medialab_orchestrator.store.watchlist import LookingFor, MovieJobs, WantedEpisode
 
 SEVERANCE, DUNE = 95396, 438631
 SOON = date.today() + timedelta(days=30)
@@ -88,6 +88,10 @@ class World:
             status=status,
         )
         await self.context.releases.tick()
+
+    def wants(self, *episodes: WantedEpisode, since: datetime | None = None) -> None:
+        since = since or datetime.now(UTC)
+        self.watchlist.set_looking_for(SEVERANCE, LookingFor(since, list(episodes)))
 
     async def page(self):
         return await self.context.coming_up.read()
@@ -301,7 +305,7 @@ async def test_a_season_without_a_download_needs_a_decision(world):
 async def test_a_show_whose_episodes_are_looked_for_waits(world):
     world.show()
     await world.dates((2, 9, SOON))
-    world.watchlist.set_looking_for(SEVERANCE, [WantedEpisode(1, n, 1) for n in (1, 2, 3)])
+    world.wants(*[WantedEpisode(1, n, 1) for n in (1, 2, 3)])
     page = await world.page()
     [card] = page.waiting
     assert (card.looking_for, card.next_release.episode) == (3, 9)
@@ -319,8 +323,9 @@ async def test_a_show_whose_episodes_are_looked_for_waits(world):
 async def test_what_was_fetched_by_hand_is_not_looked_for(world, scope, left, status):
     world.show()
     wanted = [WantedEpisode(1, 1, 1), WantedEpisode(1, 2, 1), WantedEpisode(2, 1, 2)]
-    world.watchlist.set_looking_for(SEVERANCE, wanted)
-    world.watchlist.mark_checked(SEVERANCE, datetime.now(UTC) - timedelta(hours=1))
+    world.wants(*wanted, since=datetime.now(UTC) - timedelta(hours=1))
+    # A check that failed read nothing.
+    world.watchlist.mark_checked(SEVERANCE, datetime.now(UTC) + timedelta(hours=1))
     world.job(status, *scope)
     page = await world.page()
     [card] = page.downloading + page.waiting + page.ready
@@ -329,9 +334,10 @@ async def test_what_was_fetched_by_hand_is_not_looked_for(world, scope, left, st
 
 async def test_a_download_from_before_the_last_check_brings_nothing_new(world):
     world.show()
-    world.job(JobStatus.DONE)
-    world.watchlist.set_looking_for(SEVERANCE, [WantedEpisode(2, 1, 2)])
-    world.watchlist.mark_checked(SEVERANCE, datetime.now(UTC) + timedelta(seconds=1))
+    job = world.job(JobStatus.DONE)
+    world.wants(WantedEpisode(2, 1, 2))
+    # Renamed since: that is no new download.
+    world.store.update_job(job.id, placed_paths=["x"])
     [card] = (await world.page()).waiting
     assert card.looking_for == 1
 
@@ -352,6 +358,16 @@ def test_a_decision_and_a_retry_look_at_the_show_at_once(app_client, world, mock
     assert decided.status_code == 200
     assert app_client.delete(f"{show}/episodes/1/1/submission").status_code == 204
     assert wake.call_count == 2
+
+
+def test_a_change_shows_at_the_next_visit(app_client, world):
+    world.show()
+    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
+    page = "/api/v1/coming-up"
+    assert len(app_client.get(page).json()["attention"]) == 1
+    decision = f"/api/v1/watchlist/show/{SEVERANCE}/seasons/2/decision"
+    assert app_client.post(decision, json={"mode": "episodes"}).status_code == 200
+    assert app_client.get(page).json()["attention"] == []
 
 
 async def test_every_followed_title_is_somewhere(world, mocker):

@@ -192,17 +192,27 @@ class ComingUpReader:
         self._look_up_after: dict[TitleKey, datetime] = {}
         self._last: tuple[datetime, ComingUpResponse] | None = None
         self._reading = asyncio.Lock()
+        self._changes = 0
 
     async def current(self) -> ComingUpResponse:
         """The page as it was read within the last seconds, or now."""
         async with self._reading:
             if self._last is None or datetime.now(UTC) - self._last[0] > _KEPT_FOR:
+                changes = self._changes
                 page = await self.read()
+                if changes != self._changes:
+                    return page
                 self._last = datetime.now(UTC), page
             return self._last[1]
 
+    def forget(self) -> None:
+        """Something was changed: the next visit reads it."""
+        self._changes += 1
+        self._last = None
+
     async def read(self) -> ComingUpResponse:
-        jobs = await self._jobs()
+        finished = self._notifications.ready_jobs(datetime.now(UTC) - READY_FOR)
+        jobs = await self._jobs(finished)
         items = {
             (item.media_type, item.tmdb_id): item
             for item in self._watchlist.list(kind=WatchlistKind.FOLLOWING)
@@ -220,15 +230,14 @@ class ComingUpReader:
             looking_for={},
         )
         page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
-        self._add_shows(page, jobs)
+        self._add_shows(page, jobs, finished)
         self._add_movies(page)
         return _grouped(page, [job for job in jobs if not is_stuck(job)], upcoming)
 
-    async def _jobs(self) -> list[JobView]:
+    async def _jobs(self, finished: Iterable[str]) -> list[JobView]:
         """The unfinished ones, then what finished in the last days, newest first."""
         jobs = self._store.list_jobs()
         done = {job.id: job for job in jobs if job.status is JobStatus.DONE}
-        finished = self._notifications.ready_jobs(datetime.now(UTC) - READY_FOR)
         shown = [job for job in jobs if job.status not in SETTLED_STATUSES]
         shown += [done[job_id] for job_id in finished if job_id in done]
         return await with_progress(shown, store=self._store, torrent=self._torrent)
@@ -247,17 +256,16 @@ class ComingUpReader:
         wanted = sorted(unknown)[:_LOOKUPS_PER_VISIT]
         await asyncio.gather(*(one(key) for key in wanted))
 
-    def _add_shows(self, page: _Page, jobs: list[JobView]) -> None:
+    def _add_shows(self, page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
         """How many episodes a show still wants, and its seasons that no download
-        was found for. Both are from its last check, so what was fetched by hand
+        was found for. Both are from when it was last read, so what was fetched by hand
         since then is taken off."""
         undecided = self._watchlist.undecided_seasons()
-        for tmdb_id, wanted in self._watchlist.looking_for().items():
+        for tmdb_id, looking_for in self._watchlist.looking_for().items():
             key = MediaType.SHOW, tmdb_id
             item = page.items.get(key)
-            if item is None or item.follow is None:
+            if item is None:
                 continue
-            checked_at = item.follow.last_checked_at
             fresh = [
                 job
                 for job in jobs
@@ -265,11 +273,12 @@ class ComingUpReader:
                 and not is_stuck(job)
                 and (
                     job.status is not JobStatus.DONE
-                    or checked_at is None
-                    or datetime.fromisoformat(job.updated_at) > checked_at
+                    or looking_for is None
+                    or finished[job.id] > looking_for.since
                 )
             ]
-            missing = [e for e in wanted or [] if not any(_brings(job, e) for job in fresh)]
+            wanted = looking_for.episodes if looking_for else []
+            missing = [e for e in wanted if not any(_brings(job, e) for job in fresh)]
             if missing:
                 page.looking_for[key] = len(missing)
             page.attention += [

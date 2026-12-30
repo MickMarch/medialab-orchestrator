@@ -297,11 +297,11 @@ class TestTick:
     ):
         torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
         await poller.tick()
-        assert len(watchlist.looking_for()[SHOW_ID]) == 2
+        assert len(watchlist.looking_for()[SHOW_ID].episodes) == 2
         watchlist.set_season_mode(SHOW_ID, 2, SeasonFollowMode.PACK_NOT_FOUND)
         torrent_client.pick_torrent.side_effect = [_pick(1, 2)]
         await poller.tick()
-        assert watchlist.looking_for() == {SHOW_ID: []}
+        assert watchlist.looking_for()[SHOW_ID].episodes == []
 
     async def test_pick_passes_title_scope_resolution_and_seeder_floor(
         self, poller: FollowPoller, torrent_client
@@ -506,6 +506,16 @@ class TestAdded:
         running = asyncio.create_task(poller.run_added())
         await asyncio.wait_for(checked.wait(), timeout=1)
         running.cancel()
+
+    async def test_one_retry_waits_at_a_time_also_after_a_tick(
+        self, poller: FollowPoller, followed: WatchlistItem, mocker
+    ) -> None:
+        mocker.patch.object(poller, "check_show", AsyncMock(side_effect=RuntimeError("down")))
+        await poller.tick()
+        first = poller._retries[SHOW_ID]
+        await poller.tick()
+        assert first.cancelled() and not poller._retries[SHOW_ID].cancelled()
+        poller._retries[SHOW_ID].cancel()
 
     async def test_the_question_about_a_season_goes_once_nothing_of_it_is_wanted(
         self, poller: FollowPoller, followed: WatchlistItem, watchlist: WatchlistStore

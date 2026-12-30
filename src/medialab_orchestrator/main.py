@@ -20,7 +20,7 @@ from medialab_orchestrator.core.deps import build_context
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.limiter import limiter
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.core.middleware import RequestLoggingMiddleware
+from medialab_orchestrator.core.middleware import FreshPageMiddleware, RequestLoggingMiddleware
 from medialab_orchestrator.routers import (
     bot_people,
     coming_up,
@@ -111,6 +111,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) 
     return response
 
 
+app.add_middleware(FreshPageMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
