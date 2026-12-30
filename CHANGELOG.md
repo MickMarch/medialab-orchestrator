@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-30
+
 ### Added
 
 - `GET /library?details=true` adds genres, people, rating, length, running or ended, and watched to each title (MickMarch/medialab#256).
