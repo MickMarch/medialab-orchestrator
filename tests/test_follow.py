@@ -1,6 +1,7 @@
 """The follow poll: wanted-episode computation, the tick, the Discord notice
 and the episode view, Retry and Check now routes."""
 
+import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -123,6 +124,28 @@ class TestWantedEpisodes:
         browse = _browse(_episode(1, 1, 8), _episode(1, 2, 7), _episode(1, 3, 6))
         follow = _follow(FollowStartMode.NEW_ONLY, followed_days_ago=7)
         assert _wanted(browse, follow) == [(1, 2), (1, 3)]
+
+    def test_chosen_seasons_are_whole_and_new_episodes_come_along(self):
+        browse = _browse(
+            _episode(1, 1, 90), _episode(2, 1, 60), _episode(3, 1, 40), _episode(3, 2, 5)
+        )
+        follow = _follow(FollowStartMode.SEASONS, seasons=[2])
+        assert _wanted(browse, follow) == [(2, 1), (3, 2)]
+
+    @pytest.mark.parametrize(
+        ("mode", "start", "wanted"),
+        [
+            (FollowStartMode.BEGINNING, {}, [(1, 1), (2, 1)]),
+            (FollowStartMode.FROM, {"season": 2, "episode": 1}, [(2, 1)]),
+            # The rest of a season that is still running belongs to it.
+            (FollowStartMode.SEASONS, {"seasons": [2]}, [(2, 1), (2, 2)]),
+            (FollowStartMode.SEASONS, {"seasons": [1]}, [(1, 1)]),
+        ],
+    )
+    def test_without_new_episodes_only_what_was_out_is_wanted(self, mode, start, wanted):
+        browse = _browse(_episode(1, 1, 90), _episode(2, 1, 40), _episode(2, 2, 5))
+        follow = _follow(mode, **start).model_copy(update={"new_episodes": False})
+        assert _wanted(browse, follow) == wanted
 
     def test_specials_are_never_wanted(self):
         browse = _browse(_episode(0, 1, 10), _episode(1, 1, 10))
@@ -417,6 +440,73 @@ class TestChangedMeanwhile:
         assert watchlist.season_states(SHOW_ID) == {}
 
 
+async def _add(
+    poller: FollowPoller, watchlist: WatchlistStore, start: FollowStart, **options
+) -> None:
+    watchlist.add(MediaType.SHOW, SHOW_ID, WatchlistAddRequest(title=TITLE))
+    watchlist.follow(SHOW_ID, FollowRequest(start=start, **options))
+
+
+class TestAdded:
+    async def test_an_added_show_is_checked_without_waiting_for_a_tick(
+        self, poller: FollowPoller, watchlist: WatchlistStore, mocker
+    ) -> None:
+        checked = asyncio.Event()
+
+        async def check(item: WatchlistItem) -> list[str]:
+            checked.set()
+            return []
+
+        mocker.patch.object(poller, "check_show", side_effect=check)
+        running = asyncio.create_task(poller.run_added())
+        await asyncio.sleep(0)
+        await _add(poller, watchlist, FollowStart(mode=FollowStartMode.BEGINNING))
+        poller.wake(SHOW_ID)
+        await asyncio.wait_for(checked.wait(), timeout=1)
+        running.cancel()
+
+    async def test_two_checks_of_one_show_fetch_an_episode_once(
+        self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore
+    ) -> None:
+        torrent_client.pick_torrent = AsyncMock(
+            side_effect=lambda title, *, season, episode, **_: _pick(season, episode)
+        )
+        checks = (poller.check_show(followed), poller.check_show(followed))
+        assert await asyncio.gather(*checks) == [["S01E01", "S01E02"], ["S02E01"]]
+
+    @pytest.mark.parametrize(
+        ("last_days_ago", "stays"),
+        [(20, False), (-20, True), (None, True)],
+        ids=["all out", "one to come", "one without a date"],
+    )
+    async def test_chosen_seasons_end_the_follow_once_they_are_there(
+        self, poller, watchlist, torrent_client, followed, last_days_ago, stays
+    ) -> None:
+        episodes = [_episode(1, 1, 30), _episode(1, 2, last_days_ago)]
+        torrent_client.series_episodes.return_value = _listing(*episodes)
+        watchlist.remove(MediaType.SHOW, SHOW_ID)
+        start = FollowStart(mode=FollowStartMode.SEASONS, seasons=[1])
+        await _add(poller, watchlist, start, new_episodes=False)
+        for n in (1, 2):
+            watchlist.record_submission(SHOW_ID, 1, n, "job")
+        if stays:
+            watchlist.clear_submission(SHOW_ID, 1, 2)
+        await poller.check_show(watchlist.get(MediaType.SHOW, SHOW_ID))
+        assert (watchlist.get(MediaType.SHOW, SHOW_ID) is not None) is stays
+
+    async def test_what_was_deleted_is_wanted_again_when_chosen_by_name(
+        self, watchlist: WatchlistStore, poller
+    ) -> None:
+        await _add(poller, watchlist, FollowStart(mode=FollowStartMode.NEW_ONLY))
+        watchlist.ignore_episodes(SHOW_ID, [(1, 1), (2, 1)])
+        chosen = FollowRequest(start=FollowStart(mode=FollowStartMode.SEASONS, seasons=[2]))
+        watchlist.follow(SHOW_ID, chosen)
+        assert set(watchlist.submissions(SHOW_ID)) == {(1, 1)}
+        watchlist.ignore_episodes(SHOW_ID, [(2, 1)])
+        watchlist.follow(SHOW_ID, chosen.model_copy(update={"resolution": "4K"}))
+        assert (2, 1) in watchlist.submissions(SHOW_ID)
+
+
 class TestRunLoop:
     async def test_run_rereads_the_interval_each_sleep(self, poller: FollowPoller, mocker) -> None:
         sleeps: list[float] = []
@@ -583,8 +673,8 @@ class TestPacks:
         assert state.last_tried_at is not None
         assert notice.await_args_list[0].args == (
             WEBHOOK_URL,
-            f"Following {TITLE}: no season pack found for S01; "
-            "choose how to continue on the Following page",
+            f"{TITLE}: S01 was not found as one download; "
+            "choose how to continue on the Coming Up page",
         )
         # Next tick: season 1 is left alone, nothing else is wanted.
         torrent_client.pick_torrent.reset_mock()

@@ -1,20 +1,24 @@
 """The follow poll: what a followed show still wants, and the tick that
 fetches it.
 
-A wanted episode is on or after the follow's start point, aired at least
+A wanted episode is one the follow chose (its start point or seasons, and what
+airs from then on unless that is switched off), aired at least
 ``follow_delay_hours`` ago, not in the library, not the scope of a queued job,
 and never submitted by the follow before (``submitted`` and ``ignored`` both
 block; Retry clears the record). Every tick walks the unpaused follows and
 groups what each wants by season. A complete season nothing has been fetched
 from is asked for as one pack; a missing pack parks the season until the
 user decides. Everything else is asked for episode by episode in air order.
-Every submission goes through the same path as ``POST /download``. See
+Every submission goes through the same path as ``POST /download``. A show that
+was just added is looked at without waiting for a tick, and one that takes no
+new episodes leaves the list once everything chosen was found. See
 ``docs/specs/watchlist.md`` and ``docs/specs/follow-season-packs.md``.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -98,14 +102,42 @@ def pack_profile(mode: SeasonFollowMode) -> PackProfile:
     return PackProfile(min_seeders=min_seeders, timeout_seconds=timeout)
 
 
-def _at_or_after_start(episode: EpisodeState, follow: FollowState) -> bool:
+def _is_chosen(episode: EpisodeState, follow: FollowState) -> bool:
     start = follow.start
+    is_new = episode.air_date is not None and episode.air_date >= follow.followed_at.date()
+    if start.mode is FollowStartMode.SEASONS:
+        # A chosen season is whole, also when the rest of it still has to air.
+        return episode.season in start.seasons or (is_new and follow.new_episodes)
+    if start.mode is FollowStartMode.NEW_ONLY:
+        return is_new
+    if not follow.new_episodes and (is_new or episode.air_date is None):
+        return False
     if start.mode is FollowStartMode.BEGINNING:
         return True
-    if start.mode is FollowStartMode.NEW_ONLY:
-        return episode.air_date is not None and episode.air_date >= follow.followed_at.date()
     assert start.season is not None and start.episode is not None
     return (episode.season, episode.episode) >= (start.season, start.episode)
+
+
+def is_complete(browse: ShowBrowseResponse, follow: FollowState, submissions: Submissions) -> bool:
+    """Whether a follow without new episodes has nothing left to do: every chosen
+    episode, one that still has to air included, is there or was fetched. The
+    failure of a fetched one is the job's to report, not the follow's."""
+    if follow.new_episodes:
+        return False
+    chosen = [
+        episode
+        for episode in browse.episodes
+        if episode.season != SPECIALS_SEASON
+        and release_code(episode)[0] != SPECIALS_SEASON
+        and _is_chosen(episode, follow)
+    ]
+    listed = {episode.season for episode in chosen}
+    return listed.issuperset(follow.start.seasons) and all(
+        episode.in_library
+        or episode.queued_job_id is not None
+        or (episode.season, episode.episode) in submissions
+        for episode in chosen
+    )
 
 
 def _aired_long_enough(episode: EpisodeState, *, now: datetime, delay_hours: int) -> bool:
@@ -127,7 +159,7 @@ def is_wanted(
     return (
         episode.season != SPECIALS_SEASON
         and release_code(episode)[0] != SPECIALS_SEASON
-        and _at_or_after_start(episode, follow)
+        and _is_chosen(episode, follow)
         and _aired_long_enough(episode, now=now, delay_hours=delay_hours)
         and not episode.in_library
         and episode.queued_job_id is None
@@ -262,6 +294,9 @@ class FollowPoller:
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
+        self._added: dict[int, None] = {}
+        self._woken: asyncio.Event | None = None
+        self._checking: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.copies = LibraryCopies(
             store=store,
             watchlist=watchlist,
@@ -271,6 +306,34 @@ class FollowPoller:
         self.movies = MovieFollower(
             store=store, watchlist=watchlist, torrent_client=torrent_client, copies=self.copies
         )
+
+    def wake(self, tmdb_id: int) -> None:
+        """Look at a show that was just added or changed, before the next tick."""
+        self._added[tmdb_id] = None
+        if self._woken is not None:
+            self._woken.set()
+
+    async def run_added(self) -> None:
+        """Check each show that ``wake`` names, unless the poll is paused."""
+        self._woken = woken = asyncio.Event()
+        while True:
+            await woken.wait()
+            woken.clear()
+            while self._added:
+                tmdb_id = next(iter(self._added))
+                del self._added[tmdb_id]
+                if float(config.follow_poll_interval_seconds) > 0:
+                    await self._check_quietly(tmdb_id)
+
+    async def _check_quietly(self, tmdb_id: int) -> None:
+        # Another show can take long; this one may have changed meanwhile.
+        current = self._watchlist.get(MediaType.SHOW, tmdb_id)
+        if current is None or not self._is_downloaded(tmdb_id):
+            return
+        try:
+            await self.check_show(current)
+        except Exception as exc:  # one bad show must not stop the others
+            app_logger.warning("Follow poll: show %d raised: %s", tmdb_id, exc)
 
     async def run(self) -> None:
         """Tick forever; the interval is re-read before every sleep and 0 pauses
@@ -287,14 +350,7 @@ class FollowPoller:
         """One pass over every unpaused follow, and the old copies that could
         not be replaced before. Never raises."""
         for item in self._watchlist.list(MediaType.SHOW, WatchlistKind.FOLLOWING):
-            # An earlier show can take long; this one may have changed meanwhile.
-            current = self._watchlist.get(MediaType.SHOW, item.tmdb_id)
-            if current is None or not self._is_downloaded(item.tmdb_id):
-                continue
-            try:
-                await self.check_show(current)
-            except Exception as exc:  # one bad show must not stop the sweep
-                app_logger.warning("Follow poll: show %d raised: %s", item.tmdb_id, exc)
+            await self._check_quietly(item.tmdb_id)
         await self.movies.tick()
         for job in self._store.list_jobs(status=JobStatus.DONE):
             await self.copies.replace_old(job)
@@ -308,9 +364,14 @@ class FollowPoller:
         """Fetch the wanted episodes of one follow, up to the per-tick cap, and
         return the codes submitted. A downloader error stops the show for this
         tick; the check is stamped either way. Errors fetching the show view
-        propagate."""
-        assert item.follow is not None
-        follow = item.follow
+        propagate. One check of a show at a time, so nothing is fetched twice."""
+        async with self._checking[item.tmdb_id]:
+            current = self._watchlist.get(MediaType.SHOW, item.tmdb_id)
+            if current is None or current.follow is None:
+                return []
+            return await self._check(current, current.follow)
+
+    async def _check(self, item: WatchlistItem, follow: FollowState) -> list[str]:
         now = datetime.now(UTC)
         submitted: list[str] = []
         try:
@@ -340,7 +401,22 @@ class FollowPoller:
             self._watchlist.mark_checked(
                 item.tmdb_id, now, last_submitted=submitted[-1] if submitted else None
             )
+        self._end_if_complete(browse, follow)
         return submitted
+
+    def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:
+        current = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)
+        if current is None or current.follow is None:
+            return
+        # Changed while this ran: the check of the change decides.
+        is_same = (current.follow.start, current.follow.new_episodes, current.follow.paused) == (
+            follow.start,
+            follow.new_episodes,
+            follow.paused,
+        )
+        if is_same and is_complete(browse, follow, self._watchlist.submissions(browse.tmdb_id)):
+            self._watchlist.remove(MediaType.SHOW, browse.tmdb_id)
+            app_logger.info("Follow poll: %s has everything that was chosen", browse.title)
 
     async def _submit_wanted(
         self,

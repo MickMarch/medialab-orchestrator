@@ -12,6 +12,7 @@ re-queueing an episode whose job was later deleted, failed or replaced.
 from __future__ import annotations
 
 import builtins
+import json
 import sqlite3
 import threading
 from collections.abc import Iterable, Iterator
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     follow_numbering  TEXT,
     follow_episode_group TEXT,
     follow_prefer_multi_audio INTEGER NOT NULL DEFAULT 0,
+    follow_seasons    TEXT,
+    follow_new_episodes INTEGER NOT NULL DEFAULT 1,
     follow_paused     INTEGER NOT NULL DEFAULT 0,
     followed_at       TEXT,
     last_checked_at   TEXT,
@@ -114,6 +117,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "follow_numbering": "TEXT",
     "follow_episode_group": "TEXT",
     "follow_prefer_multi_audio": "INTEGER NOT NULL DEFAULT 0",
+    "follow_seasons": "TEXT",
+    "follow_new_episodes": "INTEGER NOT NULL DEFAULT 1",
     "follow_paused": "INTEGER NOT NULL DEFAULT 0",
     "followed_at": "TEXT",
     "last_checked_at": "TEXT",
@@ -152,7 +157,8 @@ UPDATE {WATCHLIST_TABLE} SET
         THEN COALESCE(followed_at, :now) ELSE :now END,
     kind = :kind, follow_mode = :mode, follow_season = :season, follow_episode = :episode,
     follow_resolution = :resolution, follow_numbering = :numbering,
-    follow_episode_group = :episode_group, follow_prefer_multi_audio = :multi_audio
+    follow_episode_group = :episode_group, follow_prefer_multi_audio = :multi_audio,
+    follow_seasons = :seasons, follow_new_episodes = :new_episodes
 WHERE media_type = :media_type AND tmdb_id = :tmdb_id
 """
 
@@ -353,7 +359,8 @@ class WatchlistStore:
         show that is followed already it changes the options: a paused one stays
         paused, and the same kind of start keeps its day. The row must exist. A
         changed numbering clears the show's season states, whose season numbers
-        then mean other episodes."""
+        then mean other episodes. What was deleted before and is now chosen again
+        is wanted again."""
         with self._cursor() as cur:
             previous = cur.execute(_SELECT_ITEM, (MediaType.SHOW.value, tmdb_id)).fetchone()
             if previous is not None and (
@@ -373,13 +380,33 @@ class WatchlistStore:
                     "numbering": request.numbering.value,
                     "episode_group": request.episode_group_id,
                     "multi_audio": int(request.prefer_multi_audio),
+                    "seasons": json.dumps(request.start.seasons) if request.start.seasons else None,
+                    "new_episodes": int(request.new_episodes),
                     "now": _now(),
                     "media_type": MediaType.SHOW.value,
                     "tmdb_id": tmdb_id,
                 },
             )
             row = _require_row(cur, tmdb_id, MediaType.SHOW)
+            before = _row_to_follow(previous)
+            if before is None or before.start != request.start:
+                self._want_again(cur, tmdb_id, request.start)
         return _row_to_item(row)
+
+    @staticmethod
+    def _want_again(cur: sqlite3.Cursor, tmdb_id: int, start: FollowStart) -> None:
+        """Forget which of the chosen episodes were deleted: choosing them by
+        name, or the whole show, asks for them."""
+        if start.mode not in (FollowStartMode.BEGINNING, FollowStartMode.SEASONS):
+            return
+        forget = f"DELETE FROM {SUBMISSION_TABLE} WHERE tmdb_id = ? AND state = ?"
+        ignored = (tmdb_id, SubmissionState.IGNORED.value)
+        if start.mode is FollowStartMode.BEGINNING:
+            cur.execute(forget, ignored)
+            return
+        cur.executemany(
+            f"{forget} AND season = ?", [(*ignored, season) for season in start.seasons]
+        )
 
     def set_paused(self, media_type: MediaType, tmdb_id: int, paused: bool) -> WatchlistItem:
         """Pause or resume; the title must be on the list. A resumed movie is
@@ -685,7 +712,9 @@ def _row_to_follow(row: sqlite3.Row) -> FollowState | None:
             mode=FollowStartMode(row["follow_mode"]),
             season=row["follow_season"],
             episode=row["follow_episode"],
+            seasons=json.loads(row["follow_seasons"] or "[]"),
         ),
+        new_episodes=bool(row["follow_new_episodes"]),
         resolution=row["follow_resolution"],
         numbering=NumberingMode(row["follow_numbering"] or NumberingMode.AUTO.value),
         episode_group_id=row["follow_episode_group"],

@@ -256,7 +256,7 @@ async def test_a_message_without_titles(world, mocker):
     world.dates(cinema=on(5, 1))
     await world.next_day()
     [notice] = world.notices.hand_out(NoticeDetail.DISCREET)
-    assert notice.content == "There is news about something you follow."
+    assert notice.content == "There is news about something you added."
 
 
 async def test_a_movie_that_reaches_the_cinemas_is_told_once(world):

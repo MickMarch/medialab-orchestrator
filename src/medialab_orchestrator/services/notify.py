@@ -19,7 +19,7 @@ _CONTENT_KEY = "content"
 # Discord refuses a longer message.
 MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
-_DISCREET_NEWS = "There is news about something you follow."
+_DISCREET_NEWS = "There is news about something you added."
 TEST_MESSAGE = "Test message: media notices reach you here"
 WELCOME_MESSAGE = "Fine, you may talk to me. Write a title to search for it, or use the menu."
 MESSAGES_ARE_ON = (
@@ -31,14 +31,14 @@ MESSAGES_ARE_ON = (
 class Arrival(Enum):
     """What a finished download is to its reader, as the end of the sentence."""
 
-    PLAIN = "available"
-    CAM = "available in cam quality"
-    CAM_FOR_NOW = "available in cam quality. Still watching for the home release."
-    REPLACES_CAM = "available as home release, replacing the cam"
+    PLAIN = "is ready to watch"
+    CAM = "is ready to watch in cam quality"
+    CAM_FOR_NOW = "is ready to watch in cam quality. The home release replaces it later."
+    REPLACES_CAM = "is ready to watch as home release, replacing the cam"
 
 
 def media_notice(job: PipelineJob, arrival: Arrival = Arrival.PLAIN) -> str:
-    """One finished download, such as ``Stick Season 2 Episode 3 available``."""
+    """One finished download, such as ``Stick Season 2 Episode 3 is ready to watch``."""
     parts = [job.resolved_title or job.release_name]
     if job.media_type is MediaType.SHOW and job.season is not None:
         parts.append(f"Season {job.season}")
@@ -79,6 +79,6 @@ async def post_discord(webhook_url: str, content: str) -> None:
 
 def pack_not_found_notice(title: str, season_code: str) -> str:
     return (
-        f"Following {title}: no season pack found for {season_code}; "
-        "choose how to continue on the Following page"
+        f"{title}: {season_code} was not found as one download; "
+        "choose how to continue on the Coming Up page"
     )

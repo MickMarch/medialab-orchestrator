@@ -74,7 +74,7 @@ SETTINGS: tuple[SettingSpec, ...] = (
         key="preferred_resolution",
         type=SettingType.CHOICE,
         choices=list(PICK_RESOLUTIONS),
-        description="Resolution the Download button looks for first.",
+        description="Resolution that Add to Library looks for first.",
         applies=_APPLIES_NEXT_DOWNLOAD,
     ),
     SettingSpec(

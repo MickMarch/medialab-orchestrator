@@ -95,7 +95,7 @@ async def test_every_level_and_message_setting_gets_all_updates(
 def test_a_finished_download_is_there_without_anyone_on_discord(finish, listing):
     finish()
     [ready] = listing()
-    assert (ready["kind"], ready["text"]) == ("ready", "Dune available")
+    assert (ready["kind"], ready["text"]) == ("ready", "Dune is ready to watch")
     assert (ready["tmdb_id"], ready["poster_path"]) == (DUNE, "/dune.jpg")
     assert ready["is_new"]
 
@@ -179,7 +179,7 @@ def test_updates_and_what_was_seen_outlive_a_restart(tmp_path):
     NoticeStore(jobs, kept).finish_job(job.id, NoticeDetail.OFF)
     kept.mark_seen(kept.list()[0].id)
     [again] = NotificationStore(JobStore(db_path=db)).list()
-    assert (again.text, again.is_new) == ("Dune available", False)
+    assert (again.text, again.is_new) == ("Dune is ready to watch", False)
 
 
 def test_a_job_that_does_not_finish_leaves_no_update(finish, store, notices, notifications, mocker):

@@ -508,4 +508,4 @@ async def test_a_finished_job_leaves_a_message(
     store.update_job(job.id, status=JobStatus.SCAN, resolved_title="Show Name")
     await worker._run_step(store.get_job_by_id(job.id))
     [_hello, ready] = notices.hand_out(NoticeDetail.FULL)
-    assert ready.content == "Show Name Season 1 available"
+    assert ready.content == "Show Name Season 1 is ready to watch"
