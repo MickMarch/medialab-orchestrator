@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /coming-up`: what needs attention, and one card per title in the first group that applies: downloading, waiting, ready to watch, not out yet (MickMarch/medialab#261).
+
 ## [2.20.0] - 2026-12-30
 
 ### Added

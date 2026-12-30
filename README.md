@@ -59,6 +59,7 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `GET` | `/shows/{tmdb_id}` | A show's header, seasons and episodes (`ShowBrowseResponse`). Each episode carries `aired`, `in_library` (best effort, false on failure), `release_season`/`release_episode` when the show's numbering maps it, and `queued_job_id`, the newest non-terminal job whose `season`/`episode` scope (release numbering) covers it. The header carries `on_watchlist` and `watchlist_kind`. `503` `TMDB_UNAVAILABLE` when TMDB is down. No job created. |
 | `GET` | `/library[?details=]` | Every title in Jellyfin. `details=true` adds genres, people, rating, length, whether a show ended, and whether anyone watched it. |
 | `POST` | `/library/deletion-plans` | What deleting each of up to 50 whole titles (`item_ids`) would remove, from one listing of the library. A title Jellyfin no longer has is left out. No side effects. |
+| `GET` | `/coming-up` | The Coming Up page: what needs attention, then one card per title under `downloading`, `waiting`, `ready` (7 days), `out_now` or `not_out`, the first that applies. |
 | `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. |
 | `GET` | `/notifications/count` | How many are new. |
 | `POST` | `/notifications/seen` | Body `{up_to}`: that one and all before it were seen. `204`. |

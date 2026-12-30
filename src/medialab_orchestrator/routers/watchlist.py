@@ -397,13 +397,15 @@ async def decide_season(
             code=ErrorCode.INVALID_INPUT,
             detail=f"Season {season} of show {tmdb_id} is not waiting for a decision.",
         )
-    return ctx.watchlist.set_season_mode(tmdb_id, season, payload.mode)
+    state = ctx.watchlist.set_season_mode(tmdb_id, season, payload.mode)
+    ctx.follow_poller.wake(tmdb_id)
+    return state
 
 
 @router.delete(
     "/{media_type}/{tmdb_id}/episodes/{season}/{episode}/submission",
     status_code=fastapi_status.HTTP_204_NO_CONTENT,
-    summary="Retry: forget the submission so the next follow check may fetch the episode again.",
+    summary="Retry: forget the submission and check the show again.",
     responses=_FOLLOW_ERROR_RESPONSES,
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
@@ -417,6 +419,7 @@ async def clear_episode_submission(
 ) -> Response:
     _require_show(media_type)
     ctx.watchlist.clear_submission(tmdb_id, season, episode)
+    ctx.follow_poller.wake(tmdb_id)
     return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
 
 

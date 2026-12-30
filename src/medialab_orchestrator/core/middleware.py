@@ -10,6 +10,20 @@ from starlette.responses import Response
 
 from medialab_orchestrator.core.logger import app_logger
 
+_READING_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class FreshPageMiddleware(BaseHTTPMiddleware):
+    """After any change, the next visit to Coming Up reads it."""
+
+    async def dispatch(
+        self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        if request.method not in _READING_METHODS:
+            request.app.state.context.coming_up.forget()
+        return response
+
 
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(

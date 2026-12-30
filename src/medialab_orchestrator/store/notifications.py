@@ -102,6 +102,16 @@ class NotificationStore:
             for row in rows
         ]
 
+    def ready_jobs(self, since: datetime) -> dict[str, datetime]:
+        """The jobs that finished since then and when, newest first."""
+        with self._jobs.transaction() as cur:
+            rows = cur.execute(
+                "SELECT source, created_at FROM notification WHERE kind = ? AND created_at >= ?"
+                " ORDER BY id DESC",
+                (NotificationKind.READY.value, _stamp(since)),
+            ).fetchall()
+        return {row["source"]: datetime.fromisoformat(row["created_at"]) for row in rows}
+
     def new_count(self) -> int:
         oldest = _stamp(datetime.now(UTC) - RETENTION)
         with self._jobs.transaction() as cur:

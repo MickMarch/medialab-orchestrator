@@ -180,6 +180,7 @@ src/medialab_orchestrator/
 │                media_files (pure: videos, their companions, what can go with them),
 │                leftovers (what belongs to nothing anymore, and removing it),
 │                discover (watchlist kind + best-effort library annotation),
+│                coming_up (jobs, the list and release dates as one card per title, by group),
 │                shows (episodes joined with library presence and queued jobs),
 │                follow (wanted_episodes + FollowPoller: pick and auto-submit per follow),
 │                movies (MovieFollower: stages, when to search, what a finished job means for

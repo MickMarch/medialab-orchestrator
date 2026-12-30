@@ -292,6 +292,17 @@ class TestTick:
             source_url="magnet:?xt=urn:btih:11", media_type=MediaType.SHOW, tmdb_id=SHOW_ID
         )
 
+    async def test_what_was_not_found_is_counted(
+        self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
+        await poller.tick()
+        assert len(watchlist.looking_for()[SHOW_ID].episodes) == 2
+        watchlist.set_season_mode(SHOW_ID, 2, SeasonFollowMode.PACK_NOT_FOUND)
+        torrent_client.pick_torrent.side_effect = [_pick(1, 2)]
+        await poller.tick()
+        assert watchlist.looking_for()[SHOW_ID].episodes == []
+
     async def test_pick_passes_title_scope_resolution_and_seeder_floor(
         self, poller: FollowPoller, torrent_client
     ):
@@ -469,6 +480,50 @@ class TestAdded:
         poller.wake(SHOW_ID)
         await asyncio.wait_for(checked.wait(), timeout=1)
         running.cancel()
+
+    async def test_a_show_that_was_never_read_is_checked_at_the_start(
+        self, poller: FollowPoller, followed: WatchlistItem, mocker
+    ) -> None:
+        checked = asyncio.Event()
+        mocker.patch.object(poller, "check_show", AsyncMock(side_effect=lambda _: checked.set()))
+        running = asyncio.create_task(poller.run_added())
+        await asyncio.wait_for(checked.wait(), timeout=1)
+        running.cancel()
+
+    async def test_a_failed_check_is_tried_again_soon(
+        self, poller: FollowPoller, followed: WatchlistItem, mocker
+    ) -> None:
+        mocker.patch.object(follow_module, "RETRY_CHECK_SECONDS", 0)
+        checked = asyncio.Event()
+
+        async def check(_: WatchlistItem) -> list[str]:
+            if poller.check_show.await_count > 1:
+                checked.set()
+                return []
+            raise RuntimeError("down")
+
+        mocker.patch.object(poller, "check_show", AsyncMock(side_effect=check))
+        running = asyncio.create_task(poller.run_added())
+        await asyncio.wait_for(checked.wait(), timeout=1)
+        running.cancel()
+
+    async def test_one_retry_waits_at_a_time_also_after_a_tick(
+        self, poller: FollowPoller, followed: WatchlistItem, mocker
+    ) -> None:
+        mocker.patch.object(poller, "check_show", AsyncMock(side_effect=RuntimeError("down")))
+        await poller.tick()
+        first = poller._retries[SHOW_ID]
+        await poller.tick()
+        assert first.cancelled() and not poller._retries[SHOW_ID].cancelled()
+        poller._retries[SHOW_ID].cancel()
+
+    async def test_the_question_about_a_season_goes_once_nothing_of_it_is_wanted(
+        self, poller: FollowPoller, followed: WatchlistItem, watchlist: WatchlistStore
+    ) -> None:
+        for season in (1, 9):
+            watchlist.set_season_mode(SHOW_ID, season, SeasonFollowMode.PACK_NOT_FOUND)
+        await poller.check_show(followed)
+        assert watchlist.undecided_seasons() == {SHOW_ID: [1]}
 
     async def test_two_checks_of_one_show_fetch_an_episode_once(
         self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore
