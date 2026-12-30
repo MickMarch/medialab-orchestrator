@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-30
+
 ### Added
 
 - A show can be added with only some of its seasons, and without the episodes that air later; such a show leaves the list once everything chosen has arrived (MickMarch/medialab#260).
