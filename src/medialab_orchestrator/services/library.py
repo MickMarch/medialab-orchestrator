@@ -62,6 +62,7 @@ NOT_IN_MEDIA_FOLDER = "These files are not in medialab's media folder, so it can
 SIZE_DIFFERS = (
     "The files do not match what Jellyfin shows. Scan the library in Jellyfin, then try again."
 )
+FILES_UNREADABLE = "Its files could not be read. Try again in a moment."
 HOST_FOLDER_UNKNOWN = "MEDIA_HOST_DIR is not set, so medialab cannot tell which files these are."
 LINK_LEADS_OUTSIDE = "This is a link to somewhere else, so medialab will not delete it."
 CONTAINS_ANOTHER = "Another title in Jellyfin is inside this one, so medialab cannot delete it."
@@ -218,19 +219,21 @@ class LibraryService:
         titles = [found.title for found in listing.values()]
         wanted = [listing[i] for i in dict.fromkeys(item_ids) if i in listing]
 
-        def resolve() -> list[LibraryDeletionPlan]:
-            return [
-                self._resolve(
-                    LibrarySelection(item_id=found.title.item_id),
-                    found.title,
-                    found.files,
-                    titles,
-                    False,
-                ).view
-                for found in wanted
-            ]
+        def resolve(found: LibraryFilesResponse) -> LibraryDeletionPlan:
+            title = found.title
+            selection = LibrarySelection(item_id=title.item_id)
+            try:
+                return self._resolve(selection, title, found.files, titles, False).view
+            except OSError as exc:
+                app_logger.warning("No deletion plan for %s: %s", title.title, exc)
+                return LibraryDeletionPlan(
+                    item_id=title.item_id,
+                    title=title.title,
+                    media_type=title.media_type,
+                    refused=FILES_UNREADABLE,
+                )
 
-        return await asyncio.to_thread(resolve)
+        return await asyncio.to_thread(lambda: [resolve(found) for found in wanted])
 
     async def titles(self, *, details: bool = False) -> LibraryTitlesResponse:
         found = await self._jellyfin.library_titles(details=details)

@@ -13,6 +13,7 @@ from medialab_contracts import MediaType, Notification, NotificationKind
 from medialab_orchestrator.store.jobs import JobStore
 
 RETENTION = timedelta(days=90)
+_NO_POSTER = ""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification (
@@ -94,7 +95,7 @@ class NotificationStore:
                 tmdb_id=row["tmdb_id"],
                 title=row["title"],
                 text=row["text"],
-                poster_path=row["poster_path"],
+                poster_path=row["poster_path"] or None,
                 created_at=row["created_at"],
                 is_new=row["id"] > seen,
             )
@@ -121,12 +122,24 @@ class NotificationStore:
                 (min(up_to, newest),),
             )
 
-    def set_poster(self, media_type: MediaType, tmdb_id: int, poster_path: str) -> None:
+    def without_poster(self, limit: int) -> Sequence[tuple[MediaType, int]]:
+        """The newest titles whose poster was not looked up yet."""
+        with self._jobs.transaction() as cur:
+            rows = cur.execute(
+                "SELECT media_type, tmdb_id FROM notification"
+                " WHERE poster_path IS NULL AND tmdb_id IS NOT NULL"
+                " GROUP BY media_type, tmdb_id ORDER BY MAX(id) DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [(MediaType(row["media_type"]), row["tmdb_id"]) for row in rows]
+
+    def set_poster(self, media_type: MediaType, tmdb_id: int, poster_path: str | None) -> None:
+        """``None`` for a title that has no poster, which is not looked up again."""
         with self._jobs.transaction() as cur:
             cur.execute(
                 "UPDATE notification SET poster_path = ?"
                 " WHERE media_type = ? AND tmdb_id = ? AND poster_path IS NULL",
-                (poster_path, media_type.value, tmdb_id),
+                (poster_path or _NO_POSTER, media_type.value, tmdb_id),
             )
 
     @staticmethod

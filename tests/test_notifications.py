@@ -127,6 +127,17 @@ def test_without_posters_the_updates_are_still_listed(finish, listing, torrent_c
         status_code=503, code=ErrorCode.TMDB_UNAVAILABLE, detail="down"
     )
     assert [n["poster_path"] for n in listing()] == [None]
+    torrent_client.title_detail.side_effect = ValueError("not what was expected")
+    assert [n["poster_path"] for n in listing()] == [None]
+
+
+def test_a_title_without_a_poster_is_not_looked_up_again(finish, listing, torrent_client):
+    finish()
+    torrent_client.title_detail.return_value = torrent_client.title_detail.return_value.model_copy(
+        update={"poster_path": None}
+    )
+    assert [n["poster_path"] for n in listing() + listing()] == [None, None]
+    torrent_client.title_detail.assert_awaited_once()
 
 
 def test_seen_up_to_the_newest_shown_leaves_later_ones_new(finish, listing, app_client):

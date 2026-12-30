@@ -75,9 +75,9 @@ def show_releases(show: SeriesEpisodesResponse, today: date) -> list[Release]:
     ]
 
 
-def last_season_of(show: SeriesEpisodesResponse) -> int:
-    """The highest season TMDB lists, with or without a date; 0 for none."""
-    return max([s.season for s in show.seasons] + [e.season for e in show.episodes], default=0)
+def seasons_of(show: SeriesEpisodesResponse) -> frozenset[int]:
+    """Every season TMDB lists, with or without a date."""
+    return frozenset({s.season for s in show.seasons} | {e.season for e in show.episodes})
 
 
 def awaited_of(show: SeriesEpisodesResponse) -> Awaited:
@@ -96,8 +96,7 @@ def awaited_of(show: SeriesEpisodesResponse) -> Awaited:
     )
     if current and has_rest:
         return Awaited(season=current, is_rest=True, last_episode_on=last_on)
-    listed = {s.season for s in show.seasons} | {e.season for e in show.episodes}
-    following = min((season for season in listed if season > current), default=None)
+    following = min((season for season in seasons_of(show) if season > current), default=None)
     return Awaited(season=following, last_episode_on=last_on)
 
 
@@ -198,7 +197,7 @@ class ReleaseReader:
             show_releases(show, today),
             _ENDINGS.get(show.status),
             awaited=awaited_of(show),
-            last_season=last_season_of(show),
+            seasons=seasons_of(show),
         )
 
     def with_release(self, items: list[WatchlistItem]) -> list[WatchlistItem]:

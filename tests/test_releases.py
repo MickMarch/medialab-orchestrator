@@ -302,6 +302,20 @@ async def test_a_season_without_a_date_is_announced_once(world):
     assert await world.next_day() == [*told, "Silo: season 4 starts 14 May."]
 
 
+async def test_only_the_seasons_that_are_listed_are_announced(world):
+    world.show((3, 1, on(1, 1)))
+    await world.read()
+    before = world.torrent.series_episodes.return_value
+    # A mistake on TMDB, corrected the day after.
+    _with_season(world, Season(season=2027))
+    told = ["Silo: season 2027 was announced, no date yet."]
+    assert await world.next_day() == told
+    world.torrent.series_episodes.return_value = before
+    assert await world.next_day() == told
+    _with_season(world, Season(season=4))
+    assert await world.next_day() == [*told, "Silo: season 4 was announced, no date yet."]
+
+
 async def test_a_season_announced_with_its_date_is_one_update(world):
     world.show((3, 1, on(1, 1)))
     await world.read()
@@ -314,7 +328,7 @@ async def test_a_season_known_only_since_an_update_is_no_news(world, store):
     _with_season(world, Season(season=4))
     await world.read()
     with store.transaction() as cur:
-        cur.execute("UPDATE release_reading SET last_season = NULL")
+        cur.execute("UPDATE release_reading SET seasons = NULL")
     assert await world.next_day() == []
 
 

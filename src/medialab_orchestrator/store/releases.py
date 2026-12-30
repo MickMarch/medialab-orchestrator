@@ -5,6 +5,7 @@ reading leads to, so a change is told once. A date that TMDB no longer lists is
 kept, unlisted: when it returns elsewhere it has moved, and is not new.
 """
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -55,7 +56,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "is_rest": "INTEGER NOT NULL DEFAULT 0",
     "last_episode_on": "TEXT",
     "is_complete": "INTEGER NOT NULL DEFAULT 0",
-    "last_season": "INTEGER",
+    "seasons": "TEXT",
 }
 
 TitleKey = tuple[MediaType, int]
@@ -81,8 +82,8 @@ class Reading:
     out_since: date | None = None
     """Set for a movie that is out at home."""
     awaited: Awaited = Awaited()
-    last_season: int | None = None
-    """The highest season of a show, with or without a date."""
+    seasons: frozenset[int] | None = None
+    """Every season listed of a show, with or without a date."""
 
 
 @dataclass(frozen=True)
@@ -97,8 +98,9 @@ class KnownTitle:
     awaited: Awaited
     is_complete: bool
     """False for a reading of an older version, which lacks ``awaited``."""
-    last_season: int | None
-    """``None`` for a movie, and for a reading of an older version."""
+    seasons: frozenset[int] | None
+    """Every season ever listed; ``None`` for a movie, and for a reading of an
+    older version."""
 
 
 def _number(stored: int) -> int | None:
@@ -113,12 +115,12 @@ def _is_out(reading: Reading, known: KnownTitle | None, today: date) -> bool:
     return known is not None and known.is_out and not is_ahead
 
 
-def _last_season(reading: Reading, known: KnownTitle | None) -> int | None:
+def _seasons(reading: Reading, known: KnownTitle | None) -> str | None:
     """A season that vanishes and returns is not announced twice."""
-    before = known.last_season if known is not None else None
-    if reading.last_season is None or before is None:
-        return reading.last_season
-    return max(before, reading.last_season)
+    if reading.seasons is None:
+        return None
+    before = (known.seasons if known is not None else None) or frozenset()
+    return json.dumps(sorted(before | reading.seasons))
 
 
 class ReleaseStore:
@@ -153,7 +155,7 @@ class ReleaseStore:
                     ),
                 ),
                 is_complete=bool(row["is_complete"]),
-                last_season=row["last_season"],
+                seasons=frozenset(json.loads(row["seasons"])) if row["seasons"] else None,
             )
             for row in readings
         }
@@ -205,16 +207,14 @@ class ReleaseStore:
                         today=today,
                         is_out=reading.out_since is not None,
                     )
-                    news += announced_news(
-                        item, reading.releases, reading.last_season, known.last_season
-                    )
+                    news += announced_news(item, reading.releases, reading.seasons, known.seasons)
                     news += movie_out_news(
                         item, reading.out_since, was_out=known.is_out, today=today
                     )
                     news += ending_news(item, reading.ending, known.ending, today=today)
                 cur.execute(
                     "INSERT OR REPLACE INTO release_reading (media_type, tmdb_id, read_at, read_on,"
-                    " ending, is_out, awaited_season, is_rest, last_episode_on, last_season,"
+                    " ending, is_out, awaited_season, is_rest, last_episode_on, seasons,"
                     " is_complete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (
                         *title,
@@ -225,7 +225,7 @@ class ReleaseStore:
                         awaited.season,
                         awaited.is_rest,
                         awaited.last_episode_on and awaited.last_episode_on.isoformat(),
-                        _last_season(reading, known),
+                        _seasons(reading, known),
                     ),
                 )
                 cur.execute(

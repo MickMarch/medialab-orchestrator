@@ -3,7 +3,7 @@ moved one, a season without one, that it is out, and that it was cancelled or
 has ended. The notification centre shows all of it; Discord leaves out what
 another message already says."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -112,14 +112,14 @@ def news_of(
 def announced_news(
     item: WatchlistItem,
     releases: Sequence[Release],
-    last_season: int | None,
-    known_last_season: int | None,
+    seasons: Collection[int] | None,
+    known_seasons: Collection[int] | None,
 ) -> list[News]:
     """Seasons that were not listed before and have no date; one with a date is
     told by that date. ``None`` for what was known: an older version did not look."""
-    if last_season is None or known_last_season is None:
+    if seasons is None or known_seasons is None:
         return []
-    dated = {release.season for release in releases}
+    dated = {release.season for release in releases if release.season is not None}
     return [
         News(
             key=_key(item, NotificationKind.ANNOUNCED.value, season),
@@ -127,8 +127,7 @@ def announced_news(
             item=item,
             text=f"{item.title}: season {season} was announced, no date yet.",
         )
-        for season in range(known_last_season + 1, last_season + 1)
-        if season not in dated
+        for season in sorted(set(seasons) - set(known_seasons) - dated)
     ]
 
 

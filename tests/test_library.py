@@ -646,6 +646,20 @@ async def test_one_refused_title_does_not_hold_up_the_others(library, service):
     assert [bool(plan.refused) for plan in plans] == [True, False]
 
 
+async def test_a_title_that_cannot_be_read_does_not_hold_up_the_others(library, service, mocker):
+    bad, good = library.movie("Bad/Bad.mkv"), library.movie("Dune/Dune.mkv")
+    real = service._resolve
+
+    def resolve(selection, *args):
+        if selection.item_id == bad:
+            raise PermissionError("locked")
+        return real(selection, *args)
+
+    mocker.patch.object(service, "_resolve", side_effect=resolve)
+    plans = await service.plans([bad, good])
+    assert [(bool(p.refused), bool(p.fingerprint)) for p in plans] == [(True, False), (False, True)]
+
+
 def test_plans_route(app_client, library):
     movie = library.movie("Dune/Dune.mkv")
     url = "/api/v1/library/deletion-plans"
