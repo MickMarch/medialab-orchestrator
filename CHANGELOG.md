@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.23.2] - 2026-12-31
+
 ### Fixed
 
 - Auto-download took another show with a similar name, such as "Love Island US" for the Czech "Love Island", and renamed it to the wanted episode. The title, year, country and air date are checked now, as is the country for a download started with one press (MickMarch/medialab#274).
