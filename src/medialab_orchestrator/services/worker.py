@@ -26,7 +26,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.attention import step_error_message
 from medialab_orchestrator.services.copies import LibraryCopies
-from medialab_orchestrator.services.deletion import SETTLED_STATUSES
+from medialab_orchestrator.services.deletion import SETTLED_STATUSES, names_of_other_downloads
 from medialab_orchestrator.services.library_folder import existing_folder
 from medialab_orchestrator.services.metadata import (
     ORPHAN_TMDB_ID,
@@ -49,6 +49,7 @@ from medialab_orchestrator.services.rename import (
     list_files,
     load_plan,
     plan_rename,
+    roots_in_use,
     source_root_name,
     staging_root,
     usable_root_name,
@@ -253,10 +254,21 @@ class PipelineWorker:
         staging = staging_root(media_root)
         source = staging / root_name
         files = await asyncio.to_thread(list_files, source)
-        if not files and (around := await asyncio.to_thread(folder_around, root_name, staging)):
-            self._store.update_job(job.id, source_path=around)
-            source = staging / around
-            files = await asyncio.to_thread(list_files, source)
+        in_use = roots_in_use(await self._torrent.transfers(), job.media_type, but=job.torrent_hash)
+        if not files:
+            taken = in_use | names_of_other_downloads(self._store, job)
+            around = await asyncio.to_thread(folder_around, root_name, staging, taken=taken)
+            if around is not None:
+                self._store.update_job(job.id, source_path=around)
+                source = staging / around
+                files = await asyncio.to_thread(list_files, source)
+        if source.name in in_use:
+            # Placing takes the whole folder, unfinished files of the other included.
+            raise AppException(
+                status_code=fastapi_status.HTTP_409_CONFLICT,
+                code=ErrorCode.INVALID_INPUT,
+                detail=f"Another download still uses the folder {source.name}. Try again later.",
+            )
         if not files:
             raise AppException(
                 status_code=fastapi_status.HTTP_404_NOT_FOUND,

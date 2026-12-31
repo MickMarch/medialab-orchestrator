@@ -291,6 +291,50 @@ class TestSourceRoot:
         assert [Path(path).read_text() for path in job.placed_paths] == ["ep"]
         assert not folder.exists()
 
+    @pytest.mark.parametrize("stored", [None, "Show.Name.S01E08.mkv"])
+    async def test_a_folder_another_torrent_still_writes_to_is_left_alone(
+        self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker, stored
+    ):
+        mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
+        folder = tmp_path / STAGING_SUBDIR / "Shows" / "Show Name S01"
+        folder.mkdir(parents=True)
+        names = ["Show.Name.S01E08.mkv", "Show.Name.S01E09.mkv"]
+        for name in names:
+            (folder / name).write_text(name)
+        _seed_tv_job(store, release="Show Name S01E08")
+        store.update_job(store.get_job_by_hash(HASH).id, source_path=stored)
+        _wire_downstream(torrent_client, jellyfin_client)
+        torrent_client.transfers.return_value = {
+            "data": [
+                {"hash": owner, "content_path": f"/media/_incoming/Shows/{folder.name}/{name}"}
+                for owner, name in zip((HASH, "f" * 40), names, strict=True)
+            ]
+        }
+
+        job = await worker.process(HASH)
+
+        assert job.status is JobStatus.FAILED
+        assert sorted(f.name for f in folder.iterdir()) == names
+
+    async def test_the_folder_of_another_job_is_not_taken(
+        self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
+    ):
+        mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
+        folder = tmp_path / STAGING_SUBDIR / "Shows" / "Other"
+        folder.mkdir(parents=True)
+        (folder / "episode.S01E01.mkv").write_text("other")
+        store.create_job(
+            torrent_hash="f" * 40, release_name="Other", media_type=MediaType.SHOW, tmdb_id=7
+        )
+        _seed_tv_job(store, release="Show Name S01E01")
+        store.update_job(store.get_job_by_hash(HASH).id, source_path="episode.S01E01.mkv")
+        _wire_downstream(torrent_client, jellyfin_client)
+
+        job = await worker.process(HASH)
+
+        assert job.status is JobStatus.FAILED
+        assert (folder / "episode.S01E01.mkv").exists()
+
     async def test_a_file_that_two_folders_hold_is_not_guessed(
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
     ):

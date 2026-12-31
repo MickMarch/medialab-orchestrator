@@ -32,13 +32,14 @@ import itertools
 import json
 import re
 import shutil
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Container, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import PTN
 from fastapi import status as fastapi_status
-from medialab_contracts import STAGING_SUBDIR, MediaType, ShowNumbering
+from medialab_contracts import MEDIA_TYPE_SUBDIRS, STAGING_SUBDIR, MediaType, ShowNumbering
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
@@ -143,13 +144,28 @@ def source_root_name(content_path: str) -> str:
     return parts[-1]
 
 
-def folder_around(name: str, staging: Path) -> str | None:
+def roots_in_use(
+    transfers: dict[str, Any] | None, media_type: MediaType, *, but: str | None
+) -> set[str]:
+    """The names right below the staging folder that torrents still in qBittorrent
+    write to, without the torrent ``but``. Two torrents can share one folder."""
+    library = f"/{STAGING_SUBDIR}/{MEDIA_TYPE_SUBDIRS[media_type]}/"
+    paths = (
+        str(transfer.get("content_path") or "").replace("\\", "/")
+        for transfer in (transfers or {}).get("data", [])
+        if str(transfer.get("hash", "")).lower() != (but or "").lower()
+    )
+    return {source_root_name(path) for path in paths if library in path}
+
+
+def folder_around(name: str, staging: Path, *, taken: Container[str] = ()) -> str | None:
     """The one download folder that holds a file of this name, for a job that has
-    the file on record instead of the folder. None when it is not certain."""
+    the file on record instead of the folder. None when it is not certain, or when
+    the folder is ``taken`` by another download."""
     if usable_root_name(name) is None or not staging.is_dir():
         return None
     found = [d.name for d in staging.iterdir() if d.is_dir() and (d / name).is_file()]
-    return found[0] if len(found) == 1 else None
+    return found[0] if len(found) == 1 and found[0] not in taken else None
 
 
 def staging_root(media_root: Path) -> Path:
