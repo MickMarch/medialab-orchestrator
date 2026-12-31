@@ -74,6 +74,8 @@ class ReplacedFile(BaseModel):
 class Verdict(str, Enum):
     RIGHT = "right"
     WRONG = "wrong"
+    DEAD = "dead"
+    """Nobody shared it. Said by medialab itself."""
 
 
 class PipelineJob(BaseModel):
@@ -132,6 +134,8 @@ class PipelineJob(BaseModel):
     person. ``release_name`` becomes the name on disk."""
     verdict: Verdict | None = None
     """What a person said about whether it is for the right title."""
+    wait_until: str | None = None
+    """Until then a person waits for somebody to share it."""
     created_at: str
     updated_at: str
 
@@ -208,6 +212,7 @@ _UPDATABLE_COLUMNS = frozenset(
         "recording",
         "picked_name",
         "verdict",
+        "wait_until",
     }
 )
 
@@ -231,6 +236,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "tries": "INTEGER NOT NULL DEFAULT 0",
     "picked_name": "TEXT",
     "verdict": "TEXT",
+    "wait_until": "TEXT",
 }
 
 # A DELETED job must not hold the unique torrent_hash: the same torrent may be
@@ -625,6 +631,7 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         tries=row["tries"],
         picked_name=row["picked_name"],
         verdict=Verdict(row["verdict"]) if row["verdict"] else None,
+        wait_until=row["wait_until"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

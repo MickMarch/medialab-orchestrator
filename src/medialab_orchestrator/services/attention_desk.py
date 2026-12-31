@@ -13,6 +13,7 @@ from fastapi import status as fastapi_status
 from medialab_contracts import (
     ATTENTION_CHOICES,
     AttentionAction,
+    AttentionCause,
     AttentionItem,
     AttentionKind,
     AttentionResult,
@@ -53,7 +54,7 @@ from medialab_orchestrator.services.household import EMERGENCY, Asker, admin_onl
 from medialab_orchestrator.services.movies import movie_stage, retry
 from medialab_orchestrator.services.redo import delete_stuck
 from medialab_orchestrator.services.release_news import level_of
-from medialab_orchestrator.services.retry import retry_job
+from medialab_orchestrator.services.retry import KEEP_WAITING_FOR, retry_job
 from medialab_orchestrator.store import JobStatus, PipelineJob, Verdict
 from medialab_orchestrator.store.attention import DoneWith, Mark
 
@@ -160,6 +161,14 @@ async def _try_again(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     return f"{scoped_title(item)} goes on."
 
 
+async def _keep_waiting(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
+    await _try_again(ctx, asker, item)
+    return (
+        f"The download of {scoped_title(item)} goes on. If nobody shares it within"
+        f" {KEEP_WAITING_FOR.days} days, it is back here."
+    )
+
+
 async def _right_show(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     ctx.store.update_job(_held(ctx, item).id, verdict=Verdict.RIGHT)
     return await _try_again(ctx, asker, item)
@@ -203,7 +212,10 @@ async def _delete(ctx: AppContext, job: PipelineJob) -> None:
 
 async def _give_up(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     if item.kind is AttentionKind.STUCK_DOWNLOAD:
-        dismiss_job(_job(ctx, item), store=ctx.store, watchlist=ctx.watchlist)
+        job = dismiss_job(_job(ctx, item), store=ctx.store, watchlist=ctx.watchlist)
+        if item.cause is AttentionCause.NOBODY_SHARES and job.torrent_hash:
+            # It still runs, and would go into the library if it ever finished.
+            await ctx.torrent.remove_transfer(job.torrent_hash, delete_files=True)
     if item.media_type is MediaType.MOVIE:
         _stop_looking_for(ctx, item.tmdb_id)
     ctx.attention.forget(item.id)
@@ -277,6 +289,7 @@ async def _refuse(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
 
 
 _HANDLERS: dict[AttentionAction, Callable[[AppContext, Asker, AttentionItem], Awaitable[str]]] = {
+    AttentionAction.KEEP_WAITING: _keep_waiting,
     AttentionAction.TRY_ANOTHER: _try_another,
     AttentionAction.TRY_AGAIN: _try_again,
     AttentionAction.GIVE_UP: _give_up,

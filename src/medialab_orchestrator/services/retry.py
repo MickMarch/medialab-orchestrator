@@ -3,6 +3,8 @@ after it again."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi import status as fastapi_status
 from medialab_contracts import AttentionCause
 
@@ -18,11 +20,18 @@ from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, index_tra
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
+KEEP_WAITING_FOR = timedelta(days=7)
+"""How long a download that nobody shares goes on before somebody is asked again."""
+
 CLOSED_STATUSES = frozenset({JobStatus.DELETED, JobStatus.DISMISSED})
 
 
 def _refused(code: ErrorCode, detail: str) -> AppException:
     return AppException(status_code=fastapi_status.HTTP_409_CONFLICT, code=code, detail=detail)
+
+
+def is_kept_waiting(job: PipelineJob) -> bool:
+    return job.wait_until is not None and datetime.fromisoformat(job.wait_until) > datetime.now(UTC)
 
 
 async def retry_job(
@@ -46,8 +55,10 @@ async def retry_job(
             ErrorCode.JOB_NOT_RETRYABLE,
             "This may be another show. Say under Needs attention whether it is the right one.",
         )
-    is_unfinished = job.status in AWAITING_DOWNLOAD or attention_cause(job) in (
+    cause = attention_cause(job)
+    is_unfinished = job.status in AWAITING_DOWNLOAD or cause in (
         AttentionCause.DOWNLOAD_ERROR,
+        AttentionCause.NOBODY_SHARES,
         AttentionCause.TORRENT_GONE,
     )
     if is_unfinished:
@@ -62,6 +73,9 @@ async def retry_job(
             )
         if not is_complete(transfer):
             await torrent.resume_transfer(job.torrent_hash)
+            if cause is AttentionCause.NOBODY_SHARES:
+                until = (datetime.now(UTC) + KEEP_WAITING_FOR).isoformat(timespec="seconds")
+                store.update_job(job.id, verdict=None, wait_until=until)
             return store.update_job(
                 job.id, status=JobStatus.DOWNLOADING, last_error=None, attempts=0, remediations=0
             )

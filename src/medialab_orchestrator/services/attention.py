@@ -25,6 +25,9 @@ NO_HASH_MESSAGE = (
 MAY_BE_WRONG_PREFIX = "May be another show: "
 """Written by the worker when the files do not fit the show they were picked for."""
 
+NOBODY_SHARES_MESSAGE = "nobody is sharing it"
+"""Written when a download got no data for hours and nobody has a whole copy."""
+
 _DOWNLOAD_ERROR_PREFIX = "qBittorrent state "
 _STEP_SEPARATOR = ": "
 
@@ -77,6 +80,8 @@ def attention_cause(job: PipelineJob) -> AttentionCause | None:
     error = job.last_error or ""
     if error == TORRENT_GONE_MESSAGE:
         return AttentionCause.TORRENT_GONE if not job.placed_paths else AttentionCause.OTHER
+    if error == NOBODY_SHARES_MESSAGE:
+        return AttentionCause.NOBODY_SHARES
     if error.startswith(_DOWNLOAD_ERROR_PREFIX):
         return AttentionCause.DOWNLOAD_ERROR
     if error.startswith(MAY_BE_WRONG_PREFIX):

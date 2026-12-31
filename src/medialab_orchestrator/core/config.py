@@ -42,6 +42,9 @@ class AppConfig(BaseSettings):
     # qBittorrent; the health poll flags it NEEDS_ATTENTION.
     unsubmitted_grace_seconds: float = Field(default=600.0)
 
+    # A download without any data for so long that nobody shares; 0 never replaces one.
+    dead_copy_hours: int = Field(default=6)
+
     # Resolution of a one-tap download, unless the title's own options say another.
     preferred_resolution: str = Field(default=DEFAULT_FOLLOW_RESOLUTION)
 
