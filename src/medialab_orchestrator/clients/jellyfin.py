@@ -6,6 +6,8 @@ from typing import Any
 
 from medialab_contracts import (
     API_PREFIX,
+    JellyfinAccount,
+    JellyfinAccountsResponse,
     LibraryEpisodesResponse,
     LibraryFilesResponse,
     LibraryListingResponse,
@@ -16,6 +18,7 @@ from medialab_contracts import (
     PlayStatesResponse,
     PlayStatesRestoreRequest,
     PlayStatesRestoreResult,
+    SignInRequest,
 )
 
 from medialab_orchestrator.clients.base import DownstreamClient
@@ -24,6 +27,7 @@ from medialab_orchestrator.core.errors import ErrorCode
 
 _SCAN_UPDATE_TYPE_CREATED = "Created"
 _RELAYED = frozenset({ErrorCode.TITLE_NOT_FOUND})
+_PICTURE_RELAYED = frozenset({ErrorCode.ACCOUNT_NOT_FOUND, ErrorCode.NOT_A_PICTURE})
 
 
 class JellyfinClient(DownstreamClient):
@@ -95,3 +99,36 @@ class JellyfinClient(DownstreamClient):
         if response is None:
             return b"", ""
         return response.content, response.headers.get("Content-Type", "")
+
+    async def check_account(self, request: SignInRequest) -> JellyfinAccount:
+        """Whose name and password these are. Raises ``SIGN_IN_REFUSED``."""
+        body = await self.post(
+            f"{API_PREFIX}/accounts/check",
+            json=request.model_dump(mode="json"),
+            relay=frozenset({ErrorCode.SIGN_IN_REFUSED}),
+        )
+        return JellyfinAccount.model_validate(body)
+
+    async def accounts(self) -> list[JellyfinAccount]:
+        body = await self.get(f"{API_PREFIX}/accounts")
+        return JellyfinAccountsResponse.model_validate(body).accounts
+
+    async def account_picture(self, account_id: str) -> tuple[bytes, str]:
+        """The image and its content type."""
+        response = await self.send("GET", _picture_path(account_id), relay=_PICTURE_RELAYED)
+        assert response is not None
+        return response.content, response.headers.get("Content-Type", "")
+
+    async def save_account_picture(self, account_id: str, raw: bytes) -> JellyfinAccount:
+        response = await self.send(
+            "PUT", _picture_path(account_id), content=raw, relay=_PICTURE_RELAYED
+        )
+        assert response is not None
+        return JellyfinAccount.model_validate(response.json())
+
+    async def remove_account_picture(self, account_id: str) -> None:
+        await self.delete(_picture_path(account_id))
+
+
+def _picture_path(account_id: str) -> str:
+    return f"{API_PREFIX}/accounts/{account_id}/picture"

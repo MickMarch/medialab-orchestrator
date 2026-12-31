@@ -1,0 +1,119 @@
+"""Calling off what was added, and an admin's answer about what is over a limit."""
+
+from __future__ import annotations
+
+from fastapi import status as fastapi_status
+from medialab_contracts import (
+    BestDownloadRequest,
+    CancelResult,
+    MediaType,
+    OverLimitDecision,
+)
+
+from medialab_orchestrator.core.deps import AppContext
+from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services.best_download import download_best
+from medialab_orchestrator.services.deletion import DeletionService
+from medialab_orchestrator.services.household import Asker
+from medialab_orchestrator.store import JobStatus, PipelineJob
+from medialab_orchestrator.store.limit_requests import LimitRequest
+
+_NOT_THERE_YET = frozenset(
+    {
+        JobStatus.DOWNLOAD_SUBMITTED,
+        JobStatus.DOWNLOADING,
+        JobStatus.FAILED,
+        JobStatus.NEEDS_ATTENTION,
+    }
+)
+
+
+def _is_unfinished(job: PipelineJob) -> bool:
+    """Nothing of it is in the library, or on its way there."""
+    return job.status in _NOT_THERE_YET and not job.placed_paths and job.rename_plan is None
+
+
+async def cancel(
+    ctx: AppContext, asker: Asker, media_type: MediaType, tmdb_id: int
+) -> CancelResult:
+    """Take the title off the list and delete its unfinished downloads, for a
+    general user only their own. What is in the library stays."""
+    is_removed = ctx.watchlist.get(media_type, tmdb_id) is not None
+    # First, so that nothing new starts.
+    ctx.watchlist.remove(media_type, tmdb_id)
+    ctx.limits.requests.drop_title(media_type, tmdb_id, None if asker.is_admin else asker.id)
+    deletion = DeletionService(
+        store=ctx.store, torrent_client=ctx.torrent, jellyfin_client=ctx.jellyfin
+    )
+    downloads = 0
+    for job in ctx.store.list_jobs_for_title(media_type, tmdb_id):
+        if not _is_unfinished(job) or not (asker.is_admin or job.added_by == asker.id):
+            continue
+        await deletion.execute(job)
+        ctx.watchlist.ignore_submission_for_job(job.id)
+        downloads += 1
+    return CancelResult(is_removed=is_removed, downloads=downloads)
+
+
+async def decide_over_limit(
+    ctx: AppContext, media_type: MediaType, tmdb_id: int, decision: OverLimitDecision
+) -> None:
+    request = ctx.limits.requests.get(media_type, tmdb_id, decision.season, decision.episode)
+    if request is None:
+        raise _conflict("Already taken care of.")
+    if request.is_listed:
+        _decide_rest(ctx, request, is_allowed=decision.is_allowed)
+    elif decision.is_allowed:
+        await _download(ctx, request)
+    ctx.limits.requests.drop(request)
+
+
+def _decide_rest(ctx: AppContext, request: LimitRequest, *, is_allowed: bool) -> None:
+    if ctx.watchlist.get(request.media_type, request.tmdb_id) is None:
+        return
+    if not is_allowed:
+        # Still on the list, for news.
+        ctx.watchlist.set_paused(request.media_type, request.tmdb_id, True)
+        return
+    ctx.watchlist.allow_rest(request.media_type, request.tmdb_id)
+    if request.media_type is MediaType.MOVIE:
+        ctx.follow_poller.movies.wake()
+    else:
+        ctx.follow_poller.wake(request.tmdb_id)
+
+
+async def _download(ctx: AppContext, request: LimitRequest) -> None:
+    # Taken first: a second press finds nothing, and does not download it again.
+    if not ctx.limits.requests.drop(request):
+        raise _conflict("Already taken care of.")
+    try:
+        result = await download_best(
+            BestDownloadRequest(
+                media_type=request.media_type,
+                tmdb_id=request.tmdb_id,
+                title=request.title,
+                year=request.year,
+                season=request.season,
+                episode=request.episode,
+            ),
+            store=ctx.store,
+            watchlist=ctx.watchlist,
+            torrent=ctx.torrent,
+            copies=ctx.follow_poller.copies,
+            limits=ctx.limits,
+            owner_id=request.owner_id,
+            is_simple=True,
+            is_allowed=True,
+        )
+    except Exception:
+        ctx.limits.requests.ask(request)
+        raise
+    if result.job_id is None:
+        ctx.limits.requests.ask(request)
+        raise _conflict("No good copy can be found right now. Try again later.")
+
+
+def _conflict(detail: str) -> AppException:
+    return AppException(
+        status_code=fastapi_status.HTTP_409_CONFLICT, code=ErrorCode.INVALID_INPUT, detail=detail
+    )

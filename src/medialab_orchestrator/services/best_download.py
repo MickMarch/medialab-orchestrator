@@ -10,6 +10,8 @@ from medialab_contracts import (
     BestDownloadRequest,
     BestDownloadResult,
     DownloadOffer,
+    ExistingCopy,
+    LimitReason,
     MediaType,
     MovieAvailability,
 )
@@ -18,7 +20,13 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.services.copies import LibraryCopies
-from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.download import (
+    create_submitted_job,
+    pick_request,
+    pick_size,
+    submit_job,
+)
+from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.services.movies import is_not_out_yet, movie_query, note_submitted
 from medialab_orchestrator.services.numbering import (
@@ -26,6 +34,7 @@ from medialab_orchestrator.services.numbering import (
     numbering_group,
 )
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.limit_requests import LimitRequest
 
 
 def preferred_resolution(request: BestDownloadRequest, watchlist: WatchlistStore) -> str:
@@ -50,7 +59,16 @@ async def download_best(
     watchlist: WatchlistStore,
     torrent: TorrentDownloaderClient,
     copies: LibraryCopies,
+    limits: Limits,
+    owner_id: str | None = None,
+    is_simple: bool = False,
+    is_allowed: bool = False,
 ) -> BestDownloadResult:
+    """``is_simple`` is for a general user, who chooses nothing: a lower resolution
+    is taken at once, a copy in the library stays, and the limits count unless
+    ``is_allowed``."""
+    if is_simple:
+        request = request.model_copy(update={"existing": ExistingCopy.ASK})
     replaces = await copies.to_replace(request.media_type, request.tmdb_id, request.existing)
     resolution = preferred_resolution(request, watchlist)
 
@@ -88,7 +106,25 @@ async def download_best(
         )
 
     found = await pick(fallback=False)
+    if found is None and is_simple:
+        found = await pick(fallback=True)
     if found is not None:
+        size = pick_size(found)
+        if is_simple and not is_allowed and owner_id is not None:
+            wish = LimitRequest(
+                media_type=request.media_type,
+                tmdb_id=request.tmdb_id,
+                season=request.season,
+                episode=request.episode,
+                is_listed=False,
+                title=request.title,
+                year=year,
+                owner_id=owner_id,
+                reason=LimitReason.SIZE,
+                size_bytes=size,
+            )
+            if not await limits.is_kept(wish):
+                return BestDownloadResult(resolution=resolution, waits_for_admin=True)
         download = pick_request(
             found,
             media_type=request.media_type,
@@ -96,13 +132,15 @@ async def download_best(
             season=request.season,
             episode=request.episode,
         )
-        job = create_submitted_job(store, download, replaces=replaces)
+        job = create_submitted_job(
+            store, download, replaces=replaces, added_by=owner_id, size_bytes=size
+        )
         job = await submit_job(job, download, store=store, torrent=torrent, refuse_known=True)
         note_submitted(watchlist, job)
         return BestDownloadResult(
             resolution=resolution, job_id=job.id, release_name=job.release_name
         )
-    lower = await pick(fallback=True)
+    lower = None if is_simple else await pick(fallback=True)
     offer = None
     if lower is not None:
         offer = DownloadOffer(

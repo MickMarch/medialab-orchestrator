@@ -115,6 +115,11 @@ class PipelineJob(BaseModel):
     file the user puts in their place is not taken for the recording."""
     dismissed_at: str | None = None
     """When a human dismissed the job; set with ``DISMISSED``."""
+    added_by: str | None = None
+    """The person, or ``discord:<id>``, whose download this is. ``None`` belongs
+    to the admins."""
+    size_bytes: int | None = None
+    """How large the release says it is; ``None`` when that was not known."""
     created_at: str
     updated_at: str
 
@@ -155,6 +160,8 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     replaces       TEXT,
     recording      TEXT,
     dismissed_at   TEXT,
+    added_by       TEXT,
+    size_bytes     INTEGER,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
 );
@@ -201,6 +208,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "recording": "TEXT",
     "deleted_hash": "TEXT",
     "dismissed_at": "TEXT",
+    "added_by": "TEXT",
+    "size_bytes": "INTEGER",
 }
 
 # A DELETED job must not hold the unique torrent_hash: the same torrent may be
@@ -339,6 +348,8 @@ class JobStore:
         episode: int | None = None,
         redo_of: str | None = None,
         replaces: Iterable[ReplacedFile] = (),
+        added_by: str | None = None,
+        size_bytes: int | None = None,
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -356,8 +367,8 @@ class JobStore:
                 """
                 INSERT INTO pipeline_job
                     (id, torrent_hash, release_name, media_type, tmdb_id, season, episode,
-                     redo_of, replaces, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     redo_of, replaces, added_by, size_bytes, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -369,6 +380,8 @@ class JobStore:
                     episode,
                     redo_of,
                     _dump_files(replaces),
+                    added_by,
+                    size_bytes,
                     status.value,
                     now,
                     now,
@@ -443,6 +456,26 @@ class JobStore:
                 (media_type.value, tmdb_id),
             ).fetchall()
         return [_row_to_job(row) for row in rows]
+
+    def bytes_added(self, owner_id: str, media_type: MediaType, tmdb_id: int) -> int:
+        """How much this person has added of a title, without what was called off."""
+        with self._cursor() as cur:
+            row = cur.execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM pipeline_job"
+                " WHERE added_by = ? AND media_type = ? AND tmdb_id = ? AND status NOT IN (?, ?)",
+                (
+                    owner_id,
+                    media_type.value,
+                    tmdb_id,
+                    JobStatus.DELETED.value,
+                    JobStatus.DISMISSED.value,
+                ),
+            ).fetchone()
+        return int(row[0])
+
+    def change_owner(self, before: str, after: str) -> None:
+        with self._cursor() as cur:
+            cur.execute("UPDATE pipeline_job SET added_by = ? WHERE added_by = ?", (after, before))
 
     def redone_by(self, job_ids: Iterable[str]) -> dict[str, str]:
         """Map each given job id to the id of the newest job that redoes it.
@@ -553,6 +586,8 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         replaces=json.loads(row["replaces"]) if row["replaces"] else [],
         recording=json.loads(row["recording"]) if row["recording"] else [],
         dismissed_at=row["dismissed_at"],
+        added_by=row["added_by"],
+        size_bytes=row["size_bytes"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

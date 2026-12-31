@@ -33,6 +33,13 @@ bind-mounts the host media dir and a volume for the SQLite file; see the
 All paths under `/api/v1`. Every endpoint except `/health` requires
 `X-API-Key: <API_KEY>`.
 
+`X-Medialab-Person` says for whom a call is made: the session of somebody who
+signed in, `discord:<user id>`, or `emergency` for the emergency key of the web
+UI. A call without it is one of the bot, the web UI or setup for itself, and may
+only do what those need. `core/access.py` lists who may use each address:
+everyone who was let in, whoever added the title, or only an admin. Refusals are
+`401 SIGNED_OUT`, `403 ADMIN_ONLY` and `403 NOT_YOURS`.
+
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/health` | Public. Reachability of both downstream services, `needs_attention` (jobs waiting on a human), `vpn_interface_bound` (torrent-downloader's VPN assertion; `false` whenever the downloader is unreachable) and `credentials`: per-key health (`ok`, `invalid`, `unreachable`, `unknown`) for the TMDB, qBittorrent and Jellyfin keys as the workers report them, plus the bot's Discord login result. Only `invalid` needs a human. |
@@ -41,13 +48,19 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `GET` | `/notices` | Undelivered and recent messages, and any warnings. |
 | `POST` | `/notices/{id}/retry`, `/notices/test` | Send a failed message again; queue a test message. |
 | `PUT`, `DELETE` | `/notices/recipients/{discord_user_id}` | Turn messages on or off for one person. |
+| `POST` | `/household/sign-in` | Checks a Jellyfin name and password. Answers the session of somebody who was let in; anyone new waits, and gets the names of the admins. At most 5 wrong passwords for a name and 20 from an address in 15 minutes, then `429 TOO_MANY_TRIES`. |
+| `GET` | `/household/me` | Who the call is for, and their role. |
+| `GET` | `/household` | Everyone who signed in. |
+| `POST` | `/household/{person_id}/approve` | Let somebody in as `admin` or `general`. |
+| `PUT`, `DELETE` | `/household/{person_id}` | Change the name, and for an admin the role and the Discord person; remove, which signs them out everywhere and keeps what they added. The last admin stays (`409`). |
+| `GET`, `PUT`, `DELETE` | `/household/{person_id}/picture` | Their picture, kept in Jellyfin. `PUT` takes the file itself. |
 | `GET` | `/bot/people` | Who may use the Discord bot, then the latest people who wrote to it and may not. |
 | `PUT` | `/bot/people/{discord_user_id}` | The bot notes who wrote to it; answers whether they are approved. |
 | `POST`, `DELETE` | `/bot/people/{discord_user_id}/approve`, `/bot/people/{discord_user_id}` | Approve; remove or forget. Removing stops their messages too. |
 | `POST` | `/credentials/{name}` | The bot reports its Discord login result as a `CredentialState`; worker-owned names are refused with 422. |
 | `GET` | `/search/tmdb?query=` | Proxy to torrent-downloader; each result gains `on_watchlist`, `watchlist_kind` and best-effort `in_library` (TMDB `tv` matches `show`). No job created. |
 | `GET` | `/search/tmdb/{movie|show}/{tmdb_id}` | Proxy. Show detail carries the season list. |
-| `GET` | `/search/tmdb/{movie|show}/{tmdb_id}/videos?season=` | Proxy: YouTube trailers and teasers, official first; `season` narrows a show to one season. |\|show}/{tmdb_id}` | Proxy. Show detail carries the season list. |
+| `GET` | `/search/tmdb/{movie|show}/{tmdb_id}/videos?season=` | Proxy: YouTube trailers and teasers, official first; `season` narrows a show to one season. |
 | `DELETE` | `/search/cache` | Proxy to torrent-downloader `DELETE /cache`: drops cached search and TMDB result sets. |
 | `GET` | `/search/torrents?query=&media_type=[&season=&episode=&alt_query=&title=&year=]` | Proxy; scope validated via `TorrentSearchScope`. `title` and `year` make each result carry `titleMatch`. |
 | `GET` | `/search/torrents/progress?query=&media_type=[&season=&episode=&alt_query=]` | Proxy; where the search with the same parameters stands (`TorrentSearchProgress`). Default rate limit, polled by the web. |
@@ -59,7 +72,9 @@ All paths under `/api/v1`. Every endpoint except `/health` requires
 | `GET` | `/shows/{tmdb_id}` | A show's header, seasons and episodes (`ShowBrowseResponse`). Each episode carries `aired`, `in_library` (best effort, false on failure), `release_season`/`release_episode` when the show's numbering maps it, and `queued_job_id`, the newest non-terminal job whose `season`/`episode` scope (release numbering) covers it. The header carries `on_watchlist` and `watchlist_kind`. `503` `TMDB_UNAVAILABLE` when TMDB is down. No job created. |
 | `GET` | `/library[?details=]` | Every title in Jellyfin. `details=true` adds genres, people, rating, length, whether a show ended, and whether anyone watched it. |
 | `POST` | `/library/deletion-plans` | What deleting each of up to 50 whole titles (`item_ids`) would remove, from one listing of the library. A title Jellyfin no longer has is left out. No side effects. |
-| `GET` | `/coming-up` | The Coming Up page: what needs attention, then one card per title under `downloading`, `waiting`, `ready` (7 days), `out_now` or `not_out`, the first that applies. |
+| `GET` | `/coming-up` | The Coming Up page: what needs attention, then one card per title under `downloading`, `waiting`, `ready` (7 days), `out_now` or `not_out`, the first that applies. A general user sees no attention, only that a title is delayed or waits for an admin. |
+| `DELETE` | `/coming-up/{movie\|show}/{tmdb_id}` | Cancel: takes the title off the list and deletes its unfinished downloads, for a general user their own. What is in the library stays. |
+| `POST` | `/coming-up/{movie\|show}/{tmdb_id}/over-limit` | An admin's answer about a download over a limit. |
 | `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. |
 | `GET` | `/notifications/count` | How many are new. |
 | `POST` | `/notifications/seen` | Body `{up_to}`: that one and all before it were seen. `204`. |

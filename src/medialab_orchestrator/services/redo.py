@@ -92,7 +92,9 @@ async def redo_job(
     request = _replacement_request(old, payload)
     replacement = store.find_replacement(old.id)
     if replacement is None:
-        replacement = create_submitted_job(store, request, redo_of=old.id, replaces=old.replaces)
+        replacement = create_submitted_job(
+            store, request, redo_of=old.id, replaces=old.replaces, added_by=old.added_by
+        )
     elif replacement.status is not JobStatus.DOWNLOAD_SUBMITTED:
         replacement = store.update_job(
             replacement.id, status=JobStatus.DOWNLOAD_SUBMITTED, last_error=None

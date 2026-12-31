@@ -29,7 +29,13 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.copies import LibraryCopies, is_cam_name
-from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.download import (
+    create_submitted_job,
+    pick_request,
+    pick_size,
+    submit_job,
+)
+from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.store import (
     JobNotFoundError,
@@ -190,11 +196,13 @@ class MovieFollower:
         watchlist: WatchlistStore,
         torrent_client: TorrentDownloaderClient,
         copies: LibraryCopies,
+        limits: Limits,
     ) -> None:
         self._store = store
         self._watchlist = watchlist
         self._torrent = torrent_client
         self._copies = copies
+        self._limits = limits
         self._one_at_a_time = asyncio.Lock()
         self._woken: asyncio.Event | None = None
 
@@ -286,8 +294,19 @@ class MovieFollower:
         self._watchlist.mark_movie_checked(item.tmdb_id, now, availability)
         if found is None:
             return []
+        size = pick_size(found)
+        is_allowed = self._watchlist.is_rest_allowed(MediaType.MOVIE, item.tmdb_id)
+        if not await self._limits.is_rest_kept(item, is_allowed=is_allowed, size_bytes=size):
+            return []
+        self._limits.requests.drop_listed(MediaType.MOVIE, item.tmdb_id)
         request = pick_request(found, media_type=MediaType.MOVIE, tmdb_id=item.tmdb_id)
-        job = create_submitted_job(self._store, request, replaces=self._copies.as_replaced(copies))
+        job = create_submitted_job(
+            self._store,
+            request,
+            replaces=self._copies.as_replaced(copies),
+            added_by=item.added_by.id if item.added_by else None,
+            size_bytes=size,
+        )
         # Before it is sent: a refused download stops here until the user retries.
         note_submitted(self._watchlist, job, is_capture=wanted is ReleaseQuality.CAPTURE)
         job = await submit_job(

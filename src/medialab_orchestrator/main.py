@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from medialab_contracts import API_PREFIX, HEALTH_PATH
 from slowapi.errors import RateLimitExceeded
 
+from medialab_orchestrator.core.access import get_asker
 from medialab_orchestrator.core.auth import verify_api_key
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import build_context
@@ -27,6 +28,7 @@ from medialab_orchestrator.routers import (
     credentials,
     discover,
     gateway,
+    household,
     leftovers,
     library,
     notices,
@@ -56,6 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks.append(asyncio.create_task(context.follow_poller.run_added()))
     tasks.append(asyncio.create_task(context.follow_poller.movies.run()))
     tasks.append(asyncio.create_task(context.releases.run()))
+    tasks.append(asyncio.create_task(context.household.run()))
     if context.credentials is not None:
         tasks.append(asyncio.create_task(context.credentials.run()))
         app_logger.info("Credential health on the health poll cadence.")
@@ -78,7 +81,8 @@ app: FastAPI = FastAPI(
         "The Discord bot talks only to this service; it brokers search, download, "
         "status, and the post-download pipeline, fanning out to torrent-downloader "
         "and medialab-jellyfin. A SQLite job table spans the full lifecycle.\n\n"
-        "All endpoints except `/api/v1/health` require an `X-API-Key` header."
+        "All endpoints except `/api/v1/health` require an `X-API-Key` header, and "
+        "`X-Medialab-Person` for whom the call is made."
     ),
     contact={"name": "Michael Marchand", "url": "https://github.com/MickMarch"},
     openapi_tags=[
@@ -89,6 +93,7 @@ app: FastAPI = FastAPI(
         {"name": "Watchlist", "description": "One shared list of titles saved for later."},
         {"name": "Gateway", "description": "Download submission, transfers, jobs, storage."},
         {"name": "Notices", "description": "Media-ready Discord messages and their delivery."},
+        {"name": "Household", "description": "Signing in, and who may do what."},
         {"name": "Webhooks", "description": "qBittorrent completion entry point."},
     ],
     lifespan=lifespan,
@@ -134,30 +139,42 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
+    # Without what was sent: that can be a password.
+    detail = "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
+    )
     return JSONResponse(
         status_code=422,
-        content={"status": "error", "code": ErrorCode.INVALID_INPUT.value, "detail": str(exc)},
+        content={"status": "error", "code": ErrorCode.INVALID_INPUT.value, "detail": detail},
     )
 
 
-# System router stays public (health, no key). The rest require the gateway key.
+# Health stays public. Everything else takes the gateway key, and says for whom.
 app.include_router(system.router, prefix=API_PREFIX)
-app.include_router(search.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(discover.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(leftovers.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(tidy.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(library.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(shows.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(watchlist.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(gateway.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(settings.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(webhooks.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(bot_people.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(notices.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(coming_up.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(notifications.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
-app.include_router(credentials.router, prefix=API_PREFIX, dependencies=[Depends(verify_api_key)])
+for module in (
+    search,
+    discover,
+    people,
+    leftovers,
+    tidy,
+    library,
+    shows,
+    watchlist,
+    gateway,
+    settings,
+    webhooks,
+    bot_people,
+    notices,
+    coming_up,
+    notifications,
+    credentials,
+    household,
+):
+    app.include_router(
+        module.router,
+        prefix=API_PREFIX,
+        dependencies=[Depends(verify_api_key), Depends(get_asker)],
+    )
 
 
 def custom_openapi() -> dict:

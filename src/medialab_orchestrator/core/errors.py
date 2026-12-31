@@ -2,7 +2,7 @@
 
 from enum import Enum
 
-from medialab_contracts import CommonErrorCode
+from medialab_contracts import AccessCode, CommonErrorCode
 
 
 class ErrorCode(str, Enum):
@@ -16,6 +16,15 @@ class ErrorCode(str, Enum):
     INTERNAL_ERROR = CommonErrorCode.INTERNAL_ERROR.value
     PATH_NOT_FOUND = CommonErrorCode.PATH_NOT_FOUND.value
     PERMISSION_DENIED = CommonErrorCode.PERMISSION_DENIED.value
+    SIGNED_OUT = AccessCode.SIGNED_OUT.value
+    ADMIN_ONLY = AccessCode.ADMIN_ONLY.value
+    NOT_YOURS = AccessCode.NOT_YOURS.value
+    SIGN_IN_REFUSED = AccessCode.SIGN_IN_REFUSED.value
+    TOO_MANY_TRIES = AccessCode.TOO_MANY_TRIES.value
+    PERSON_NOT_FOUND = "PERSON_NOT_FOUND"
+    # Relayed from medialab-jellyfin.
+    ACCOUNT_NOT_FOUND = "ACCOUNT_NOT_FOUND"
+    NOT_A_PICTURE = "NOT_A_PICTURE"
     JOB_NOT_FOUND = "JOB_NOT_FOUND"
     TITLE_NOT_FOUND = "TITLE_NOT_FOUND"
     WATCHLIST_ITEM_NOT_FOUND = "WATCHLIST_ITEM_NOT_FOUND"

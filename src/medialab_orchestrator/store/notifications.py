@@ -14,6 +14,8 @@ from medialab_orchestrator.store.jobs import JobStore
 
 RETENTION = timedelta(days=90)
 _NO_POSTER = ""
+_NOBODY = ""
+"""Whoever has no name, such as with the emergency key."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification (
@@ -29,6 +31,10 @@ CREATE TABLE IF NOT EXISTS notification (
 );
 CREATE TABLE IF NOT EXISTS notification_seen (
     id    INTEGER PRIMARY KEY CHECK (id = 1),
+    up_to INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_seen_by (
+    who   TEXT PRIMARY KEY,
     up_to INTEGER NOT NULL
 );
 """
@@ -79,11 +85,11 @@ class NotificationStore:
             ],
         )
 
-    def list(self) -> list[Notification]:
-        """Newest first."""
+    def list(self, who: str | None = None) -> list[Notification]:
+        """Newest first, with what is new to this person."""
         oldest = _stamp(datetime.now(UTC) - RETENTION)
         with self._jobs.transaction() as cur:
-            seen = self._seen(cur)
+            seen = self._seen(cur, who)
             rows = cur.execute(
                 "SELECT * FROM notification WHERE created_at >= ? ORDER BY id DESC", (oldest,)
             ).fetchall()
@@ -112,24 +118,24 @@ class NotificationStore:
             ).fetchall()
         return {row["source"]: datetime.fromisoformat(row["created_at"]) for row in rows}
 
-    def new_count(self) -> int:
+    def new_count(self, who: str | None = None) -> int:
         oldest = _stamp(datetime.now(UTC) - RETENTION)
         with self._jobs.transaction() as cur:
             return int(
                 cur.execute(
                     "SELECT COUNT(*) FROM notification WHERE id > ? AND created_at >= ?",
-                    (self._seen(cur), oldest),
+                    (self._seen(cur, who), oldest),
                 ).fetchone()[0]
             )
 
-    def mark_seen(self, up_to: int) -> None:
+    def mark_seen(self, up_to: int, who: str | None = None) -> None:
         """Never backwards, and never past what exists: ids to come stay new."""
         with self._jobs.transaction() as cur:
             newest = cur.execute("SELECT COALESCE(MAX(id), 0) FROM notification").fetchone()[0]
             cur.execute(
-                "INSERT INTO notification_seen (id, up_to) VALUES (1, ?)"
-                " ON CONFLICT (id) DO UPDATE SET up_to = MAX(up_to, excluded.up_to)",
-                (min(up_to, newest),),
+                "INSERT INTO notification_seen_by (who, up_to) VALUES (?, ?)"
+                " ON CONFLICT (who) DO UPDATE SET up_to = MAX(up_to, excluded.up_to)",
+                (who or _NOBODY, min(up_to, newest)),
             )
 
     def without_poster(self, limit: int) -> Sequence[tuple[MediaType, int]]:
@@ -153,6 +159,11 @@ class NotificationStore:
             )
 
     @staticmethod
-    def _seen(cur: sqlite3.Cursor) -> int:
-        row = cur.execute("SELECT up_to FROM notification_seen").fetchone()
+    def _seen(cur: sqlite3.Cursor, who: str | None) -> int:
+        """Until somebody looked themselves, what was seen before people had names."""
+        row = cur.execute(
+            "SELECT up_to FROM notification_seen_by WHERE who = ?", (who or _NOBODY,)
+        ).fetchone()
+        if row is None:
+            row = cur.execute("SELECT up_to FROM notification_seen").fetchone()
         return int(row["up_to"]) if row is not None else 0

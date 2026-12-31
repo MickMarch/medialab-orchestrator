@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- People sign in with their Jellyfin account and are let in by an admin, as admin or general user; names, roles, pictures and their Discord person under `/household` (MickMarch/medialab#262).
+- Titles and downloads remember who added them (MickMarch/medialab#262).
+- A general user can add up to `limit_request_gb` of a title while `limit_free_disk_gb` stays free; an admin decides about the rest (MickMarch/medialab#262).
+- `DELETE /coming-up/{media_type}/{tmdb_id}` cancels a title: off the list, and its unfinished downloads deleted (MickMarch/medialab#262).
+
+### Changed
+
+- Every address except `/health` has a rule for who may use it, checked with the `X-Medialab-Person` header. A call without it can no longer change anything for somebody (MickMarch/medialab#262).
+- What is new under notifications is counted for each person (MickMarch/medialab#262).
+- An invalid request is answered without repeating what was sent (MickMarch/medialab#262).
+
 ## [2.21.0] - 2026-12-30
 
 ### Added

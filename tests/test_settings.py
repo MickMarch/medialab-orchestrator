@@ -33,6 +33,8 @@ class TestEngine:
             "auto_resume_max",
             "auto_retry_max",
             "preferred_resolution",
+            "limit_request_gb",
+            "limit_free_disk_gb",
             "follow_poll_interval_seconds",
             "follow_max_submissions_per_tick",
             "follow_delay_hours",

@@ -45,6 +45,10 @@ class AppConfig(BaseSettings):
     # Resolution of a one-tap download, unless the title's own options say another.
     preferred_resolution: str = Field(default=DEFAULT_FOLLOW_RESOLUTION)
 
+    # What a general user may add without an admin.
+    limit_request_gb: int = Field(default=100)
+    limit_free_disk_gb: int = Field(default=50)
+
     # Follow poll (auto-download of shows and movies). 0 pauses the poll.
     follow_poll_interval_seconds: int = Field(default=21600)
     follow_max_submissions_per_tick: int = Field(default=3)

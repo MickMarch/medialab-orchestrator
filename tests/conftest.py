@@ -11,13 +11,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
-from medialab_contracts import ShowNumbering
+from medialab_contracts import EMERGENCY_CALLER, PERSON_HEADER, ShowNumbering
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core import auth
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.services.coming_up import ComingUpReader
 from medialab_orchestrator.services.follow import FollowPoller
+from medialab_orchestrator.services.household import Household
 from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
@@ -29,6 +30,7 @@ from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
 TEST_API_KEY = "test-api-key"
+ADMIN_HEADERS = {"X-API-Key": TEST_API_KEY, PERSON_HEADER: EMERGENCY_CALLER}
 
 
 @pytest.fixture
@@ -124,12 +126,19 @@ def context(
             torrent_client=torrent_client,
             jellyfin_client=jellyfin_client,
         ),
+        household=Household(
+            store=store,
+            watchlist=watchlist,
+            bot_people=bot_people,
+            jellyfin_client=jellyfin_client,
+            limits=follow_poller.limits,
+        ),
     )
 
 
 @pytest.fixture
 def app_client(context: AppContext, mocker) -> Iterator[TestClient]:
-    """A TestClient wired to the test context, authenticated by default.
+    """A TestClient wired to the test context, signed in with the emergency key.
 
     Patches the auth config so ``X-API-Key`` matches ``TEST_API_KEY``, overrides
     ``get_context`` to return the test context, and disables the real lifespan so
@@ -145,7 +154,7 @@ def app_client(context: AppContext, mocker) -> Iterator[TestClient]:
     mocker.patch.object(main, "build_context", return_value=context)
 
     app.dependency_overrides[get_context] = lambda: context
-    with TestClient(app, headers={"X-API-Key": TEST_API_KEY}) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         yield client
     app.dependency_overrides.clear()
 

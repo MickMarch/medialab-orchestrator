@@ -62,6 +62,8 @@ class JobView(BaseModel):
     attention_cause: AttentionCause | None = None
     """Why a FAILED or NEEDS_ATTENTION job waits on a human; derived on read
     from ``last_error`` so clients can offer the action that resolves it."""
+    added_by: str | None = None
+    """Whose download it is; ``None`` belongs to the admins."""
     created_at: str
     updated_at: str
     progress: JobProgress | None = None
