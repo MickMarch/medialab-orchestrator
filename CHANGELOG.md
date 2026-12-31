@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-12-31
+
 ### Added
 
 - `GET /attention` and `POST /attention/{id}/{action}`: one list of what needs somebody, with what can be done about each item. A general user sees their own stuck downloads and can try another copy or ask an admin (MickMarch/medialab#263).
