@@ -4,7 +4,7 @@ A title is in the first group that applies: downloading, waiting, ready to
 watch, not out yet. See "Part 2" in ``docs/specs/household.md``."""
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,6 +22,7 @@ from medialab_contracts import (
     MediaType,
     MovieStage,
     PartState,
+    ShowOrigin,
     TitleDetail,
     UpcomingRelease,
     UpcomingResponse,
@@ -50,6 +51,7 @@ READY_FOR = timedelta(days=7)
 _LOOKUPS_PER_VISIT = 10
 _LOOKUP_TIMEOUT_SECONDS = 3.0
 _LOOKUP_RETRY = timedelta(minutes=10)
+_ORIGIN_KEPT_FOR = timedelta(days=1)
 _COMPLETE = 1.0
 # Several open pages share one reading.
 _KEPT_FOR = timedelta(seconds=3)
@@ -188,7 +190,15 @@ class _Page:
     next_release: dict[TitleKey, UpcomingRelease]
     in_cinemas: set[TitleKey]
     looking_for: dict[TitleKey, int]
+    countries: dict[TitleKey, str | None] = field(default_factory=dict)
+    """Of shows that share their name with another."""
     attention: list[AttentionItem] = field(default_factory=list)
+
+    def with_country[T: (AttentionItem, ComingUpCard, FollowedTitle)](self, entry: T) -> T:
+        country = (
+            self.countries.get((entry.media_type, entry.tmdb_id)) if entry.media_type else None
+        )
+        return entry.model_copy(update={"country": country}) if country else entry
 
     def name(self, key: TitleKey, job: JobView | None = None) -> tuple[str, str | None]:
         known = self.items.get(key) or self.details.get(key)
@@ -243,6 +253,34 @@ class _Page:
         )
 
 
+class _LookUps[T]:
+    """Something TMDB knows of titles, asked a few at a time and kept."""
+
+    def __init__(self, what: str, kept_for: timedelta | None = None) -> None:
+        """What is older than ``kept_for`` is used until it was asked again."""
+        self.known: dict[TitleKey, T] = {}
+        self._kept_for = kept_for
+        self._what = what
+        self._ask_after: dict[TitleKey, datetime] = {}
+
+    async def read(self, keys: set[TitleKey], ask: Callable[[TitleKey], Awaitable[T]]) -> None:
+        async def one(key: TitleKey) -> None:
+            try:
+                async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
+                    self.known[key] = await ask(key)
+                if self._kept_for is not None:
+                    self._ask_after[key] = datetime.now(UTC) + self._kept_for
+            except (AppException, TimeoutError, ValueError) as exc:
+                self._ask_after[key] = datetime.now(UTC) + _LOOKUP_RETRY
+                app_logger.info("No %s for %s %s: %s", self._what, key[0].value, key[1], exc)
+
+        now = datetime.now(UTC)
+        settled = set(self.known) if self._kept_for is None else set()
+        unknown = {k for k in keys - settled if self._ask_after.get(k, now) <= now}
+        wanted = sorted(unknown)[:_LOOKUPS_PER_VISIT]
+        await asyncio.gather(*(one(key) for key in wanted))
+
+
 class ComingUpReader:
     def __init__(
         self,
@@ -259,8 +297,8 @@ class ComingUpReader:
         self._notifications = notifications
         self._releases = releases
         self._torrent = torrent_client
-        self._details: dict[TitleKey, TitleDetail] = {}
-        self._look_up_after: dict[TitleKey, datetime] = {}
+        self._details = _LookUps[TitleDetail]("details")
+        self._origins = _LookUps[ShowOrigin]("origin", kept_for=_ORIGIN_KEPT_FOR)
         self._last: tuple[datetime, ComingUpPage] | None = None
         self._reading = asyncio.Lock()
         self._changes = 0
@@ -290,8 +328,11 @@ class ComingUpReader:
         }
         over_limit = [r for r in self._limit_requests.all() if _still_counts(r, items)]
         asked = {(r.media_type, r.tmdb_id) for r in over_limit}
-        await self._look_up(
-            asked.union((j.media_type, j.tmdb_id) for j in jobs if j.tmdb_id) - set(items)
+        titles = asked.union((j.media_type, j.tmdb_id) for j in jobs if j.tmdb_id)
+        shows = {key for key in titles | set(items) if key[0] is MediaType.SHOW}
+        await asyncio.gather(
+            self._details.read(titles - set(items), lambda key: self._torrent.title_detail(*key)),
+            self._origins.read(shows, lambda key: self._torrent.show_origin(key[1])),
         )
         upcoming = self._releases.upcoming()
         next_release: dict[TitleKey, UpcomingRelease] = {}
@@ -299,10 +340,11 @@ class ComingUpReader:
             next_release.setdefault((release.media_type, release.tmdb_id), release)
         page = _Page(
             items=items,
-            details=self._details,
+            details=self._details.known,
             next_release=next_release,
             in_cinemas={(m.media_type, m.tmdb_id) for m in upcoming.in_cinemas},
             looking_for={},
+            countries={key: origin.country for key, origin in self._origins.known.items()},
         )
         page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
         page.attention += [_over_limit_item(request) for request in over_limit]
@@ -317,20 +359,6 @@ class ComingUpReader:
         shown = [job for job in jobs if job.status not in SETTLED_STATUSES]
         shown += [done[job_id] for job_id in finished if job_id in done]
         return await with_progress(shown, store=self._store, torrent=self._torrent)
-
-    async def _look_up(self, keys: set[TitleKey]) -> None:
-        async def one(key: TitleKey) -> None:
-            try:
-                async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
-                    self._details[key] = await self._torrent.title_detail(*key)
-            except (AppException, TimeoutError, ValueError) as exc:
-                self._look_up_after[key] = datetime.now(UTC) + _LOOKUP_RETRY
-                app_logger.info("No details for %s %s: %s", key[0].value, key[1], exc)
-
-        now = datetime.now(UTC)
-        unknown = {k for k in keys - set(self._details) if self._look_up_after.get(k, now) <= now}
-        wanted = sorted(unknown)[:_LOOKUPS_PER_VISIT]
-        await asyncio.gather(*(one(key) for key in wanted))
 
     def _add_shows(self, page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
         """How many episodes a show still wants. That is from when it was last read,
@@ -431,7 +459,7 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
 
     downloading, waiting, ready = [], [], []
     for (media_type, tmdb_id, _), of_title in by_title.items():
-        card = page.card((media_type, tmdb_id), of_title)
+        card = page.with_country(page.card((media_type, tmdb_id), of_title))
         states = {part.state for part in card.parts}
         if states & {PartState.DOWNLOADING, PartState.FINISHING}:
             downloading.append(card)
@@ -456,14 +484,26 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
         if key not in placed
     ]
     problems = {(a.media_type, a.tmdb_id): a for a in reversed(page.attention)}
+    not_out = _without(upcoming, shown)
     return ComingUpPage(
-        delayed=[page.problem_card(a) for key, a in problems.items() if key not in shown],
+        delayed=[
+            page.with_country(page.problem_card(a))
+            for key, a in problems.items()
+            if key not in shown
+        ],
         attention=sorted(
-            page.attention, key=lambda a: (a.title.casefold(), a.season or 0, a.episode or 0)
+            map(page.with_country, page.attention),
+            key=lambda a: (a.title.casefold(), a.season or 0, a.episode or 0),
         ),
         downloading=downloading,
         waiting=waiting,
         ready=ready,
         out_now=out_now,
-        not_out=_without(upcoming, shown),
+        not_out=not_out.model_copy(
+            update={
+                "releases": [page.with_country(title) for title in not_out.releases],
+                "undated": [page.with_country(title) for title in not_out.undated],
+                "ended": [page.with_country(title) for title in not_out.ended],
+            }
+        ),
     )

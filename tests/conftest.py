@@ -12,7 +12,14 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 from household_helpers import ALEX, KEY, SAM, Usage, account, found, refused
-from medialab_contracts import API_PREFIX, EMERGENCY_CALLER, PERSON_HEADER, Role, ShowNumbering
+from medialab_contracts import (
+    API_PREFIX,
+    EMERGENCY_CALLER,
+    PERSON_HEADER,
+    Role,
+    ShowNumbering,
+    ShowOrigin,
+)
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core import auth
@@ -74,6 +81,7 @@ def torrent_client() -> AsyncMock:
     client.show_numbering.side_effect = lambda tmdb_id, group: ShowNumbering(
         tmdb_id=tmdb_id, episodes=[]
     )
+    client.show_origin.return_value = ShowOrigin(tmdb_id=0)
     return client
 
 

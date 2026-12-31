@@ -44,6 +44,7 @@ from medialab_orchestrator.services.attention_items import (
     items_for,
     job_of,
     message_line,
+    name_of,
     only_admin,
     scoped_title,
 )
@@ -124,7 +125,7 @@ async def _try_another(ctx: AppContext, asker: Asker, item: AttentionItem) -> st
         ctx.watchlist.clear_submissions_of_job(stuck.tmdb_id, stuck.id)
         ctx.attention.forget(item.id)
         ctx.follow_poller.wake(stuck.tmdb_id)
-        return f"{item.title} is looked for season by season."
+        return f"{name_of(item)} is looked for season by season."
     try:
         return await _other_copy(ctx, asker, item, stuck)
     except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
@@ -244,7 +245,7 @@ async def _allow(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
 
 async def _decline(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     await _decide_limit(ctx, item, is_allowed=False)
-    return f"Nothing more of {item.title} is added."
+    return f"Nothing more of {name_of(item)} is added."
 
 
 async def _keep(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:

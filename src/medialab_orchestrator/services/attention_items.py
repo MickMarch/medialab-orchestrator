@@ -66,13 +66,21 @@ def size_text(size_bytes: int) -> str:
     return f"{size:.0f} GB" if size >= 1 else f"{size:.1f} GB"
 
 
+def name_of(item: AttentionItem) -> str:
+    """``The Office (UK, 2001)`` when another show has the name, else the title."""
+    if not item.country:
+        return item.title
+    return f"{item.title} ({', '.join(part for part in (item.country, item.year) if part)})"
+
+
 def scoped_title(item: AttentionItem) -> str:
     """``Severance S2 E6``, ``Severance season 2`` or ``Arrival``."""
+    name = name_of(item)
     if item.season is None:
-        return item.title
+        return name
     if item.episode is None:
-        return f"{item.title} season {item.season}"
-    return f"{item.title} S{item.season} E{item.episode}"
+        return f"{name} season {item.season}"
+    return f"{name} S{item.season} E{item.episode}"
 
 
 def job_of(ctx: AppContext, item: AttentionItem) -> PipelineJob | None:
@@ -257,7 +265,7 @@ def _over_limit(
         added = ctx.store.bytes_added(item.added_by.id, item.media_type, item.tmdb_id)
     if is_listed and added:
         text = (
-            f"{who} wants all of {item.title}. {size_text(added)} was added,"
+            f"{who} wants all of {name_of(item)}. {size_text(added)} was added,"
             f" and the next part is {size}."
         )
     else:
