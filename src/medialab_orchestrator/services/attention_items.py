@@ -68,11 +68,12 @@ def size_text(size_bytes: int) -> str:
 
 def scoped_title(item: AttentionItem) -> str:
     """``Severance S2 E6``, ``Severance season 2`` or ``Arrival``."""
+    name = f"{item.title} ({item.country})" if item.country else item.title
     if item.season is None:
-        return item.title
+        return name
     if item.episode is None:
-        return f"{item.title} season {item.season}"
-    return f"{item.title} S{item.season} E{item.episode}"
+        return f"{name} season {item.season}"
+    return f"{name} S{item.season} E{item.episode}"
 
 
 def job_of(ctx: AppContext, item: AttentionItem) -> PipelineJob | None:

@@ -19,6 +19,8 @@ from household_helpers import (
 )
 from medialab_contracts import (
     AttentionAction,
+    AttentionItem,
+    AttentionKind,
     FollowLevel,
     FollowRequest,
     FollowStart,
@@ -49,6 +51,7 @@ from medialab_orchestrator.services.attention_desk import (
     drop_what_is_gone,
     tell_admins,
 )
+from medialab_orchestrator.services.attention_items import scoped_title
 from medialab_orchestrator.services.household import EMERGENCY
 from medialab_orchestrator.services.movies import note_submitted
 from medialab_orchestrator.services.storage import BYTES_PER_GB
@@ -703,3 +706,22 @@ async def test_a_refused_download_can_be_asked_about(call, home):
     [own] = ours(call, ALEX)
     assert own["text"] == "Dune S2 E6 is stuck. The download did not start."
     assert own["actions"] == ["try_another", "ask_admin"]
+
+
+@pytest.mark.parametrize(
+    ("season", "episode", "text"),
+    [
+        (2, 6, "The Office (UK) S2 E6"),
+        (2, None, "The Office (UK) season 2"),
+        (None, None, "The Office (UK)"),
+    ],
+)
+def test_a_name_that_is_shared_says_its_country(season, episode, text):
+    item = AttentionItem(
+        kind=AttentionKind.STUCK_DOWNLOAD,
+        title="The Office",
+        country="UK",
+        season=season,
+        episode=episode,
+    )
+    assert scoped_title(item) == text

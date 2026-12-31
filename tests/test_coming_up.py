@@ -19,6 +19,7 @@ from medialab_contracts import (
     PartState,
     Season,
     SeriesEpisodesResponse,
+    ShowOrigin,
     TitleDetail,
     WatchlistAddRequest,
 )
@@ -355,3 +356,58 @@ def test_the_endpoint_needs_the_key_and_answers(app_client, world):
     body = app_client.get("/api/v1/coming-up").json()
     assert body["downloading"][0]["parts"][0]["state"] == "downloading"
     assert app_client.get("/api/v1/coming-up", headers={"X-API-Key": "no"}).status_code == 403
+
+
+def _from(country: str | None):
+    return lambda tmdb_id: ShowOrigin(tmdb_id=tmdb_id, country=country)
+
+
+async def test_a_show_that_shares_its_name_has_its_country_everywhere(world):
+    world.torrent.show_origin.side_effect = _from("UK")
+    world.show()
+    world.job(JobStatus.DOWNLOADING, 1, 1)
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
+    page = await world.page()
+    assert [entry.country for entry in (*page.downloading, *page.attention)] == ["UK", "UK"]
+
+
+async def test_a_show_with_only_a_problem_has_its_country(world):
+    world.torrent.show_origin.side_effect = _from("UK")
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
+    assert [card.country for card in (await world.page()).delayed] == ["UK"]
+
+
+async def test_a_show_that_is_not_out_yet_has_its_country(world):
+    world.torrent.show_origin.side_effect = _from("UK")
+    world.show()
+    await world.dates((3, 1, SOON))
+    assert {title.country for title in (await world.page()).not_out.releases} == {"UK"}
+
+
+@pytest.mark.parametrize("status", ["Ended", "Returning Series"])
+async def test_a_show_without_a_date_has_its_country(world, status):
+    world.torrent.show_origin.side_effect = _from("UK")
+    world.show()
+    await world.dates((1, 1, LONG_AGO), status=status)
+    not_out = (await world.page()).not_out
+    assert [title.country for title in (*not_out.undated, *not_out.ended)] == ["UK"]
+
+
+async def test_a_movie_is_never_asked_for_its_country_and_a_show_once(world):
+    world.show()
+    world.movie()
+    world.job(JobStatus.DOWNLOADING, 1, 1)
+    world.job(JobStatus.DOWNLOADING, tmdb_id=DUNE, kind=MediaType.MOVIE)
+    await world.page()
+    await world.page()
+    world.torrent.show_origin.assert_awaited_once_with(SEVERANCE)
+
+
+async def test_the_page_is_there_when_no_country_can_be_read(world):
+    world.torrent.show_origin.side_effect = AppException(
+        status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down"
+    )
+    world.show()
+    world.job(JobStatus.DOWNLOADING, 1, 1)
+    [card] = (await world.page()).downloading
+    assert (card.title, card.country) == ("Severance", None)

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Coming Up and Needs attention name the country of a show that shares its name with another (MickMarch/medialab#274).
+
 ## [2.25.0] - 2026-12-31
 
 ### Added
