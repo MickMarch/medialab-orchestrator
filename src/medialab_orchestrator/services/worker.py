@@ -42,6 +42,7 @@ from medialab_orchestrator.services.rename import (
     RenamePlan,
     apply_plan,
     dump_plan,
+    folder_around,
     free_beside,
     is_started,
     is_unplaceable,
@@ -249,8 +250,13 @@ class PipelineWorker:
         # The on-disk root recorded from qBittorrent's content path; the display
         # name is only a fallback for jobs that predate it.
         root_name = usable_root_name(job.source_path) or job.release_name
-        source = staging_root(media_root) / root_name
+        staging = staging_root(media_root)
+        source = staging / root_name
         files = await asyncio.to_thread(list_files, source)
+        if not files and (around := await asyncio.to_thread(folder_around, root_name, staging)):
+            self._store.update_job(job.id, source_path=around)
+            source = staging / around
+            files = await asyncio.to_thread(list_files, source)
         if not files:
             raise AppException(
                 status_code=fastapi_status.HTTP_404_NOT_FOUND,

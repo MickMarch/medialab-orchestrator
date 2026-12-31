@@ -538,6 +538,11 @@ class TestSourceRootName:
             ("F:\\Media\\Movies\\Foo (2021) [5.1]", "Foo (2021) [5.1]"),
             ("/media/Shows/Show.S01/", "Show.S01"),
             ("F:\\Media\\Movies\\single.mkv", "single.mkv"),
+            ("/media/_incoming/Shows/Show.S01/Show.S01E01.mkv", "Show.S01"),
+            ("/media/_incoming/Shows/Show.S01/Season 1/Show.S01E01.mkv", "Show.S01"),
+            ("F:\\Media\\_incoming\\Movies\\Foo\\foo.mkv", "Foo"),
+            ("/media/_incoming/Movies/single.mkv", "single.mkv"),
+            ("/media/_incoming/Movies/Foo/", "Foo"),
         ],
     )
     def test_basename_from_either_separator(self, content_path: str, expected: str):
@@ -616,6 +621,7 @@ class TestUsableRootName:
             ("F:\Media\Movies", None),
             ("/media/Movies", None),
             ("", None),
+            ("..", None),
             (None, None),
         ],
     )

@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A download with a single file in its own folder could not be put into the library. Trying such a job again finds the file now (MickMarch/medialab#270).
+- `DCPRip` releases count as cinema recordings: the movie stays on the list until the home release (MickMarch/medialab#270).
+
 ## [2.23.0] - 2026-12-31
 
 ### Added

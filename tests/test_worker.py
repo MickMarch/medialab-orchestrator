@@ -266,6 +266,48 @@ class TestSourceRoot:
         assert (tmp_path / "Shows" / SERIES / "Season 01" / EPISODE).exists()
         assert job.last_error is None
 
+    @pytest.mark.parametrize("stored", [None, "Show.Name.S01E08.x265-GRP.mkv"])
+    async def test_a_single_file_in_a_folder_is_placed(
+        self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker, stored
+    ):
+        mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
+        folder = tmp_path / STAGING_SUBDIR / "Shows" / "Show.Name.S01E08.x265-GRP"
+        folder.mkdir(parents=True)
+        video = folder / "Show.Name.S01E08.x265-GRP.mkv"
+        video.write_text("ep")
+        _seed_tv_job(store, release="Show Name S01E08 x265")
+        store.update_job(store.get_job_by_hash(HASH).id, source_path=stored)
+        _wire_downstream(torrent_client, jellyfin_client)
+        torrent_client.transfers.return_value = {
+            "data": [
+                {"hash": HASH, "content_path": f"/media/_incoming/Shows/{folder.name}/{video.name}"}
+            ]
+        }
+
+        job = await worker.process(HASH)
+
+        assert job.status is JobStatus.DONE
+        assert job.source_path == folder.name
+        assert [Path(path).read_text() for path in job.placed_paths] == ["ep"]
+        assert not folder.exists()
+
+    async def test_a_file_that_two_folders_hold_is_not_guessed(
+        self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
+    ):
+        mocker.patch.object(worker_module.config, "media_mount_path", str(tmp_path))
+        name = "Show.Name.S01E08.mkv"
+        for folder in ("one", "two"):
+            (tmp_path / STAGING_SUBDIR / "Shows" / folder).mkdir(parents=True)
+            (tmp_path / STAGING_SUBDIR / "Shows" / folder / name).write_text(folder)
+        _seed_tv_job(store, release="Show Name S01E08")
+        store.update_job(store.get_job_by_hash(HASH).id, source_path=name)
+        _wire_downstream(torrent_client, jellyfin_client)
+
+        job = await worker.process(HASH)
+
+        assert job.status is JobStatus.FAILED
+        assert job.source_path == name
+
     async def test_a_download_without_a_video_is_kept_and_reported(
         self, worker, store, torrent_client, jellyfin_client, tmp_path, mocker
     ):
