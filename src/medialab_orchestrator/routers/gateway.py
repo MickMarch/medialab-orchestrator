@@ -41,6 +41,7 @@ from medialab_orchestrator.services.deletion import (
 from medialab_orchestrator.services.dismiss import dismiss_job
 from medialab_orchestrator.services.download import create_submitted_job, submit_job
 from medialab_orchestrator.services.household import Asker, admin_only
+from medialab_orchestrator.services.metadata import known_title
 from medialab_orchestrator.services.movies import note_submitted
 from medialab_orchestrator.services.progress import with_progress
 from medialab_orchestrator.services.redo import attach_redone_by, redo_job
@@ -120,6 +121,9 @@ async def submit_best_download(
             code=ErrorCode.INVALID_INPUT,
             detail="Pick a season or an episode of the show first.",
         )
+    if not asker.is_admin:
+        title, year = await known_title(ctx.torrent, payload.media_type, payload.tmdb_id)
+        payload = payload.model_copy(update={"title": title, "year": year})
     return await download_best(
         payload,
         store=ctx.store,

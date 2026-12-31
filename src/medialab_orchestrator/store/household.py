@@ -234,6 +234,12 @@ class HouseholdStore:
             )
             return _person(self._row(cur, person_id))
 
+    def end_sessions(self, person_id: str) -> None:
+        with self._jobs.transaction() as cur:
+            cur.execute(
+                "UPDATE household_person SET session_key = ? WHERE id = ?", (_new_key(), person_id)
+            )
+
     def remove(self, person_id: str) -> HouseholdPerson:
         """Forget this person, which ends their sessions. What they added stays."""
         with self._jobs.transaction() as cur:
@@ -243,7 +249,8 @@ class HouseholdStore:
         return person
 
     def follow_accounts(self, accounts: Sequence[JellyfinAccount]) -> None:
-        """What Jellyfin says now. Whoever waits and has no account anymore is dropped."""
+        """What Jellyfin says now. Whoever waits and has no account anymore is dropped.
+        Being disabled ends the sessions, also for when the account is enabled again."""
         known = {account.id: account for account in accounts}
         with self._jobs.transaction() as cur:
             for row in cur.execute("SELECT * FROM household_person").fetchall():
@@ -252,13 +259,20 @@ class HouseholdStore:
                     cur.execute("DELETE FROM household_person WHERE id = ?", (row["id"],))
                 elif account is None:
                     cur.execute(
-                        "UPDATE household_person SET is_enabled = 0 WHERE id = ?", (row["id"],)
+                        "UPDATE household_person SET is_enabled = 0, session_key = ? WHERE id = ?",
+                        (_new_key(), row["id"]),
                     )
                 else:
                     cur.execute(
                         "UPDATE household_person SET is_enabled = ?, account_name = ?,"
-                        " picture_tag = ? WHERE id = ?",
-                        (account.is_enabled, account.name, account.picture_tag, account.id),
+                        " picture_tag = ?, session_key = ? WHERE id = ?",
+                        (
+                            account.is_enabled,
+                            account.name,
+                            account.picture_tag,
+                            row["session_key"] if account.is_enabled else _new_key(),
+                            account.id,
+                        ),
                     )
 
     @staticmethod

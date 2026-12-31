@@ -26,6 +26,9 @@ class Access(Enum):
     SELF = "self"
     """The person the address names, and an admin."""
     ADMIN = "admin"
+    ADMIN_ON_WEB = "admin on web"
+    """Who may use medialab is never decided from Discord, where an account that is
+    not the person's anymore would let others in."""
 
 
 ACCESS: dict[tuple[str, str], Access] = {
@@ -53,7 +56,8 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("PUT", "/watchlist/{media_type}/{tmdb_id}/follow"): Access.GENERAL,
     # What was added
     ("GET", "/coming-up"): Access.GENERAL,
-    ("DELETE", "/coming-up/{media_type}/{tmdb_id}"): Access.OWNER,
+    # Only their own downloads when the title is not theirs.
+    ("DELETE", "/coming-up/{media_type}/{tmdb_id}"): Access.GENERAL,
     ("POST", "/coming-up/{media_type}/{tmdb_id}/over-limit"): Access.ADMIN,
     ("GET", "/watchlist"): Access.GENERAL,
     ("GET", "/watchlist/upcoming"): Access.GENERAL,
@@ -104,16 +108,17 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("POST", "/household/sign-in"): Access.SERVICE,
     ("GET", "/household/me"): Access.GENERAL,
     ("GET", "/household"): Access.ADMIN,
-    ("POST", "/household/{person_id}/approve"): Access.ADMIN,
+    ("POST", "/household/{person_id}/approve"): Access.ADMIN_ON_WEB,
+    ("POST", "/household/{person_id}/sign-out"): Access.SELF,
     ("PUT", "/household/{person_id}"): Access.SELF,
-    ("DELETE", "/household/{person_id}"): Access.ADMIN,
+    ("DELETE", "/household/{person_id}"): Access.ADMIN_ON_WEB,
     ("GET", "/household/{person_id}/picture"): Access.GENERAL,
     ("PUT", "/household/{person_id}/picture"): Access.SELF,
     ("DELETE", "/household/{person_id}/picture"): Access.SELF,
     ("GET", "/bot/people"): Access.SERVICE,
     ("PUT", "/bot/people/{discord_user_id}"): Access.SERVICE,
-    ("POST", "/bot/people/{discord_user_id}/approve"): Access.ADMIN,
-    ("DELETE", "/bot/people/{discord_user_id}"): Access.ADMIN,
+    ("POST", "/bot/people/{discord_user_id}/approve"): Access.ADMIN_ON_WEB,
+    ("DELETE", "/bot/people/{discord_user_id}"): Access.ADMIN_ON_WEB,
     # Messages
     ("GET", "/notifications"): Access.GENERAL,
     ("GET", "/notifications/count"): Access.GENERAL,
@@ -147,6 +152,8 @@ async def get_asker(request: Request, ctx: Annotated[AppContext, Depends(get_con
         app_logger.error("Refused: nobody may use %s %s yet", request.method, path)
         raise admin_only()
     asker = ctx.household.asker(request.headers.get(PERSON_HEADER))
+    if access is Access.ADMIN_ON_WEB and asker.is_from_discord:
+        raise admin_only()
     if asker.is_admin:
         return asker
     if access is Access.SERVICE:
@@ -155,7 +162,7 @@ async def get_asker(request: Request, ctx: Annotated[AppContext, Depends(get_con
         return asker
     if asker.is_service:
         raise signed_out()
-    if access is Access.ADMIN:
+    if access in (Access.ADMIN, Access.ADMIN_ON_WEB):
         raise admin_only()
     if access is Access.SELF and not _is_self(asker, request.path_params):
         raise admin_only()

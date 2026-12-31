@@ -84,8 +84,10 @@ class LimitRequestStore:
                 " title, year, owner_id, reason, size_bytes, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT (media_type, tmdb_id, season, episode) DO UPDATE SET"
-                " is_listed = excluded.is_listed, title = excluded.title, year = excluded.year,"
-                " owner_id = excluded.owner_id, reason = excluded.reason,"
+                # Whoever asked first keeps it, unless it is about the title on the list.
+                " owner_id = CASE WHEN excluded.is_listed THEN excluded.owner_id ELSE owner_id END,"
+                " is_listed = is_listed OR excluded.is_listed,"
+                " title = excluded.title, year = excluded.year, reason = excluded.reason,"
                 " size_bytes = excluded.size_bytes",
                 (
                     request.media_type.value,

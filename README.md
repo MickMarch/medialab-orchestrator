@@ -52,7 +52,8 @@ everyone who was let in, whoever added the title, or only an admin. Refusals are
 | `GET` | `/household/me` | Who the call is for, and their role. |
 | `GET` | `/household` | Everyone who signed in. |
 | `POST` | `/household/{person_id}/approve` | Let somebody in as `admin` or `general`. |
-| `PUT`, `DELETE` | `/household/{person_id}` | Change the name, and for an admin the role and the Discord person; remove, which signs them out everywhere and keeps what they added. The last admin stays (`409`). |
+| `PUT`, `DELETE` | `/household/{person_id}` | Change the name, and for an admin the role and the Discord person; remove, which signs them out everywhere and keeps what they added. Who may use medialab is only decided on the website, so these are refused from Discord, except a name. The last admin stays (`409`). |
+| `POST` | `/household/{person_id}/sign-out` | Sign this person out of the web UI on every device. |
 | `GET`, `PUT`, `DELETE` | `/household/{person_id}/picture` | Their picture, kept in Jellyfin. `PUT` takes the file itself. |
 | `GET` | `/bot/people` | Who may use the Discord bot, then the latest people who wrote to it and may not. |
 | `PUT` | `/bot/people/{discord_user_id}` | The bot notes who wrote to it; answers whether they are approved. |
@@ -73,7 +74,7 @@ everyone who was let in, whoever added the title, or only an admin. Refusals are
 | `GET` | `/library[?details=]` | Every title in Jellyfin. `details=true` adds genres, people, rating, length, whether a show ended, and whether anyone watched it. |
 | `POST` | `/library/deletion-plans` | What deleting each of up to 50 whole titles (`item_ids`) would remove, from one listing of the library. A title Jellyfin no longer has is left out. No side effects. |
 | `GET` | `/coming-up` | The Coming Up page: what needs attention, then one card per title under `downloading`, `waiting`, `ready` (7 days), `out_now` or `not_out`, the first that applies. A general user sees no attention, only that a title is delayed or waits for an admin. |
-| `DELETE` | `/coming-up/{movie\|show}/{tmdb_id}` | Cancel: takes the title off the list and deletes its unfinished downloads, for a general user their own. What is in the library stays. |
+| `DELETE` | `/coming-up/{movie\|show}/{tmdb_id}` | Cancel: takes the title off the list and deletes its unfinished downloads, for a general user their own. A title that somebody else added stays on the list. What is in the library stays. |
 | `POST` | `/coming-up/{movie\|show}/{tmdb_id}/over-limit` | An admin's answer about a download over a limit. |
 | `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. |
 | `GET` | `/notifications/count` | How many are new. |

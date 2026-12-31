@@ -114,9 +114,10 @@ async def submit_job(
         # The row exists but no torrent does: flag it so it is not left
         # DOWNLOAD_SUBMITTED forever, then let the caller see the error.
         detail = exc.detail if isinstance(exc, AppException) else str(exc)
-        store.update_job(
-            job.id, status=JobStatus.NEEDS_ATTENTION, last_error=not_submitted_message(detail)
-        )
+        if store.get_job_by_id(job.id).status is not JobStatus.DELETED:  # cancelled meanwhile
+            store.update_job(
+                job.id, status=JobStatus.NEEDS_ATTENTION, last_error=not_submitted_message(detail)
+            )
         raise
     torrent_hash = result.get(_RESPONSE_HASH_KEY) if isinstance(result, dict) else None
     if torrent_hash:

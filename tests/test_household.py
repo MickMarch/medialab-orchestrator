@@ -51,6 +51,9 @@ def home(context, mocker):
         limits_module.shutil, "disk_usage", return_value=Usage(0, 0, 1000 * BYTES_PER_GB)
     )
     context.torrent.transfers.return_value = {"data": []}
+    context.torrent.tmdb_detail.return_value = {
+        "data": {"title": "Dune", "name": "Dune", "release_date": "2021-09-15"}
+    }
     context.jellyfin.accounts.return_value = []
     people = context.household.people
     for person_id, name, role in ((SAM, "Sam", Role.ADMIN), (ALEX, "Alex", Role.GENERAL)):
@@ -99,7 +102,11 @@ def test_every_address_says_who_may_use_it():
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [a for a in addresses() if access_of(*a) in (Access.ADMIN, Access.SERVICE, Access.SELF)],
+    [
+        a
+        for a in addresses()
+        if access_of(*a) in (Access.ADMIN, Access.ADMIN_ON_WEB, Access.SERVICE, Access.SELF)
+    ],
 )
 def test_a_general_user_is_refused(call, method, path):
     response = call(ALEX, method, filled(path))
@@ -255,6 +262,43 @@ async def test_no_answer_from_jellyfin_signs_nobody_out(call, home, answer):
         home.jellyfin.accounts.return_value = answer
     await home.household.follow_accounts()
     assert call(ALEX, "GET", "/household/me").is_success
+
+
+async def test_an_old_session_ends_with_the_account(call, home):
+    before = home.household.people.session(ALEX)
+    for is_enabled in (False, True):
+        home.jellyfin.accounts.return_value = [
+            account(SAM, "Sam"),
+            account(ALEX, "Alex", is_enabled=is_enabled),
+        ]
+        await home.household.follow_accounts()
+    assert call(before, "GET", "/household/me").status_code == 401
+    assert call(ALEX, "GET", "/household/me").is_success
+
+
+def test_signing_out_on_every_device(call, home):
+    before = home.household.people.session(ALEX)
+    assert call(ALEX, "POST", f"/household/{SAM}/sign-out").status_code == 403
+    assert call(ALEX, "POST", f"/household/{ALEX}/sign-out").status_code == 204
+    assert call(before, "GET", "/household/me").status_code == 401
+
+
+def test_who_may_use_medialab_is_not_decided_from_discord(call, home):
+    on_discord(home)
+    call(SAM, "PUT", f"/household/{SAM}", json={"discord_user_id": DISCORD})
+    home.household.people.arrived(account(KIM, "Kim"))
+    admin = f"discord:{DISCORD}"
+    assert call(admin, "GET", "/household").is_success
+    for method, path, body in (
+        ("POST", f"/household/{KIM}/approve", {"role": "admin"}),
+        ("DELETE", f"/household/{ALEX}", None),
+        ("PUT", f"/household/{ALEX}", {"role": "admin"}),
+        ("PUT", f"/household/{ALEX}", {"discord_user_id": ""}),
+        ("POST", "/bot/people/5/approve", None),
+        ("DELETE", f"/bot/people/{DISCORD}", None),
+    ):
+        assert code_of(call(admin, method, path, json=body)) == "ADMIN_ONLY", path
+    assert call(admin, "PUT", f"/household/{SAM}", json={"name": "Sammy"}).is_success
 
 
 def test_the_last_admin_stays(call, home):
@@ -469,6 +513,59 @@ def test_a_download_over_a_limit_waits(call, home, finds, mocker, free, size, re
     assert [c["waits_for_admin"] for c in own["waiting"]] == [True]
 
 
+def test_downloads_that_never_started_do_not_count(call, home, finds):
+    finds(60)
+    home.torrent.download.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+    for _ in range(3):
+        assert not call(ALEX, "POST", "/download/best", json=BEST).is_success
+    home.torrent.download.side_effect = None
+    assert call(ALEX, "POST", "/download/best", json=BEST).json()["job_id"]
+
+
+def test_cancelled_while_the_downloader_refuses(call, home, finds):
+    finds(20)
+
+    async def cancelled_then_refused(**_):
+        [job] = home.store.list_jobs()
+        home.store.update_job(job.id, status=JobStatus.DELETED)
+        raise refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+
+    home.torrent.download.side_effect = cancelled_then_refused
+    assert not call(ALEX, "POST", "/download/best", json=BEST).is_success
+    assert [job.status for job in home.store.list_jobs()] == [JobStatus.DELETED]
+
+
+def test_the_name_of_a_title_comes_from_tmdb(call, home, finds):
+    finds(20)
+    call(ALEX, "POST", "/download/best", json=BEST | {"title": "Something Else", "year": 1990})
+    asked = home.torrent.pick_torrent.await_args
+    assert (asked.kwargs["title"], asked.kwargs["year"]) == ("Dune", 2021)
+    call(ALEX, "PUT", f"/watchlist/movie/{DUNE}", json={"title": "Something Else"})
+    listed = home.watchlist.get(MediaType.MOVIE, DUNE)
+    assert (listed.title, listed.year) == ("Dune", "2021")
+    home.torrent.tmdb_detail.return_value = {"data": {}}
+    assert call(ALEX, "PUT", "/watchlist/movie/5", json={"title": "x"}).status_code == 404
+
+
+def test_a_movie_in_the_library_asks_a_general_user_nothing(call, home, finds):
+    home.follow_poller.copies.to_replace = AsyncMock(side_effect=refused(ErrorCode.COPY_IN_LIBRARY))
+    assert code_of(call(ALEX, "POST", "/download/best", json=BEST)) == "ALREADY_DOWNLOADED"
+    assert code_of(call(SAM, "POST", "/download/best", json=BEST)) == "COPY_IN_LIBRARY"
+
+
+def test_whoever_asked_first_keeps_the_request(home):
+    requests = home.limits.requests
+    single = LimitRequest(
+        MediaType.MOVIE, DUNE, None, None, False, "Dune", 2021, ALEX, LimitReason.SIZE, 1
+    )
+    requests.ask(single)
+    requests.ask(single._replace(owner_id=KIM))
+    assert [r.owner_id for r in requests.all()] == [ALEX]
+    requests.ask(single._replace(owner_id=KIM, is_listed=True))
+    requests.ask(single)
+    assert [(r.owner_id, r.is_listed) for r in requests.all()] == [(KIM, True)]
+
+
 def test_an_admin_has_no_limit(call, home, finds):
     finds(500)
     assert call(SAM, "POST", "/download/best", json=BEST).json()["job_id"]
@@ -596,6 +693,30 @@ def stuck_job(home, owner, torrent_hash="1" * 40):
     )
     home.store.stamp_hash(job.id, torrent_hash)
     return home.store.update_job(job.id, status=JobStatus.NEEDS_ATTENTION, last_error="x")
+
+
+def test_their_own_download_of_a_title_of_somebody_else(call, home):
+    home.jellyfin.scan.return_value = None
+    home.watchlist.add(MediaType.MOVIE, DUNE, WatchlistAddRequest(title="Dune"), added_by=SAM)
+    assert code_of(call(ALEX, "DELETE", f"/coming-up/movie/{DUNE}")) == "NOT_YOURS"
+    mine = stuck_job(home, ALEX)
+    body = call(ALEX, "DELETE", f"/coming-up/movie/{DUNE}").json()
+    assert (body["is_removed"], body["downloads"]) == (False, 1)
+    assert home.store.get_job_by_id(mine.id).status is JobStatus.DELETED
+    assert home.watchlist.get(MediaType.MOVIE, DUNE) is not None
+
+
+def test_what_finishes_while_cancelling_stays(call, home):
+    first, second = stuck_job(home, ALEX), stuck_job(home, ALEX, "2" * 40)
+
+    async def finishes(*_, **__):
+        home.store.update_job(first.id, status=JobStatus.DONE, placed_paths=["/x/Dune.mkv"])
+
+    home.torrent.remove_transfer.side_effect = finishes
+    home.jellyfin.scan.return_value = None
+    assert call(ALEX, "DELETE", f"/coming-up/movie/{DUNE}").json()["downloads"] == 1
+    assert home.store.get_job_by_id(first.id).status is JobStatus.DONE
+    assert home.store.get_job_by_id(second.id).status is JobStatus.DELETED
 
 
 def test_a_problem_is_a_delay_to_a_general_user(call, home):

@@ -458,17 +458,20 @@ class JobStore:
         return [_row_to_job(row) for row in rows]
 
     def bytes_added(self, owner_id: str, media_type: MediaType, tmdb_id: int) -> int:
-        """How much this person has added of a title, without what was called off."""
+        """How much this person has added of a title, without what was called off
+        or never reached qBittorrent."""
         with self._cursor() as cur:
             row = cur.execute(
                 "SELECT COALESCE(SUM(size_bytes), 0) FROM pipeline_job"
-                " WHERE added_by = ? AND media_type = ? AND tmdb_id = ? AND status NOT IN (?, ?)",
+                " WHERE added_by = ? AND media_type = ? AND tmdb_id = ? AND status NOT IN (?, ?)"
+                " AND NOT (status = ? AND torrent_hash IS NULL)",
                 (
                     owner_id,
                     media_type.value,
                     tmdb_id,
                     JobStatus.DELETED.value,
                     JobStatus.DISMISSED.value,
+                    JobStatus.NEEDS_ATTENTION.value,
                 ),
             ).fetchone()
         return int(row[0])

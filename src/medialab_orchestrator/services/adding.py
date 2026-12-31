@@ -37,19 +37,33 @@ async def cancel(
     ctx: AppContext, asker: Asker, media_type: MediaType, tmdb_id: int
 ) -> CancelResult:
     """Take the title off the list and delete its unfinished downloads, for a
-    general user only their own. What is in the library stays."""
-    is_removed = ctx.watchlist.get(media_type, tmdb_id) is not None
-    # First, so that nothing new starts.
-    ctx.watchlist.remove(media_type, tmdb_id)
+    general user only their own. Somebody else's title stays on the list. What is
+    in the library stays."""
+
+    def is_going(job: PipelineJob) -> bool:
+        return _is_unfinished(job) and (asker.is_admin or job.added_by == asker.id)
+
+    going = [job for job in ctx.store.list_jobs_for_title(media_type, tmdb_id) if is_going(job)]
+    is_listed = ctx.watchlist.get(media_type, tmdb_id) is not None
+    is_removed = is_listed and ctx.household.may_change(asker, media_type, tmdb_id)
+    if is_listed and not is_removed:
+        asked = ctx.limits.requests.all()
+        if not going and not any(
+            (r.media_type, r.tmdb_id, r.owner_id) == (media_type, tmdb_id, asker.id) for r in asked
+        ):
+            raise ctx.household.not_yours(media_type, tmdb_id)
+    if is_removed:
+        # First, so that nothing new starts.
+        ctx.watchlist.remove(media_type, tmdb_id)
     ctx.limits.requests.drop_title(media_type, tmdb_id, None if asker.is_admin else asker.id)
     deletion = DeletionService(
         store=ctx.store, torrent_client=ctx.torrent, jellyfin_client=ctx.jellyfin
     )
     downloads = 0
-    for job in ctx.store.list_jobs_for_title(media_type, tmdb_id):
-        if not _is_unfinished(job) or not (asker.is_admin or job.added_by == asker.id):
+    for job in going:
+        after = await deletion.execute(job, only_if=is_going)
+        if after.status is not JobStatus.DELETED:
             continue
-        await deletion.execute(job)
         ctx.watchlist.ignore_submission_for_job(job.id)
         downloads += 1
     return CancelResult(is_removed=is_removed, downloads=downloads)

@@ -96,6 +96,18 @@ async def remove(
     ctx.household.remove(person_id)
 
 
+@router.post(
+    "/{person_id}/sign-out",
+    status_code=fastapi_status.HTTP_204_NO_CONTENT,
+    summary="Sign this person out of the web UI on every device.",
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def sign_out(
+    request: Request, person_id: PersonId, ctx: AppContext = Depends(get_context)
+) -> None:
+    ctx.household.sign_out(person_id)
+
+
 @router.get("/{person_id}/picture", response_class=Response, summary="Their picture.")
 @limiter.limit(RATE_LIMIT_POSTER)
 async def picture(

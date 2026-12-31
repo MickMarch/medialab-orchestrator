@@ -34,6 +34,7 @@ from medialab_orchestrator.schemas.watchlist import FollowCheckResponse, Followe
 from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
 from medialab_orchestrator.services.household import Asker, admin_only
+from medialab_orchestrator.services.metadata import known_title
 from medialab_orchestrator.services.movies import release_state, retry, with_stage
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.shows import browse_show, running_job_ids
@@ -138,6 +139,11 @@ async def add_to_watchlist(
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
     listed = ctx.watchlist.get(media_type, tmdb_id)
+    if listed is None and not asker.is_admin:
+        title, year = await known_title(ctx.torrent, media_type, tmdb_id)
+        payload = payload.model_copy(update={"title": title, "year": str(year) if year else None})
+        # Somebody else can have added it meanwhile.
+        listed = ctx.watchlist.get(media_type, tmdb_id)
     if listed is None or asker.is_admin:
         listed = ctx.watchlist.add(media_type, tmdb_id, payload, added_by=asker.id)
     [shown] = ctx.household.dressed([listed])

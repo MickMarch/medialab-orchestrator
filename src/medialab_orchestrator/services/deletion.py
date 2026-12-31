@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -208,9 +209,16 @@ class DeletionService:
         self._torrent = torrent_client
         self._jellyfin = jellyfin_client
 
-    async def execute(self, job: PipelineJob) -> PipelineJob:
+    async def execute(
+        self, job: PipelineJob, *, only_if: Callable[[PipelineJob], bool] | None = None
+    ) -> PipelineJob:
+        """``only_if`` is asked once nothing else moves files anymore: the job can
+        have finished while this waited. When it says no, nothing is deleted."""
         async with self._store.files_lock:
-            return await self._execute(self._store.get_job_by_id(job.id))
+            now = self._store.get_job_by_id(job.id)
+            if only_if is not None and not only_if(now):
+                return now
+            return await self._execute(now)
 
     def _used_by_another(self, job: PipelineJob, root_name: str) -> bool:
         return any(

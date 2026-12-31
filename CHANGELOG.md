@@ -8,7 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- People sign in with their Jellyfin account and are let in by an admin, as admin or general user; names, roles, pictures and their Discord person under `/household` (MickMarch/medialab#262).
+- People sign in with their Jellyfin account and are let in by an admin, as admin or general user; names, roles, pictures and their Discord person under `/household`. Who may use medialab is only decided on the website, never from Discord (MickMarch/medialab#262).
+- `POST /household/{id}/sign-out` ends the sessions of a person on every device (MickMarch/medialab#262).
 - Titles and downloads remember who added them (MickMarch/medialab#262).
 - A general user can add up to `limit_request_gb` of a title while `limit_free_disk_gb` stays free; an admin decides about the rest (MickMarch/medialab#262).
 - Being kept posted about a title without adding it is for admins; a general user is refused, never given a download instead (MickMarch/medialab#262).

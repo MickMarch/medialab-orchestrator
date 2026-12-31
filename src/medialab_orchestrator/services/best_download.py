@@ -18,8 +18,8 @@ from medialab_contracts import (
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.config import config
-from medialab_orchestrator.core.errors import AppException
-from medialab_orchestrator.services.copies import LibraryCopies
+from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services.copies import ALREADY_THERE, LibraryCopies
 from medialab_orchestrator.services.download import (
     create_submitted_job,
     pick_request,
@@ -69,7 +69,15 @@ async def download_best(
     ``is_allowed``."""
     if is_simple:
         request = request.model_copy(update={"existing": ExistingCopy.ASK})
-    replaces = await copies.to_replace(request.media_type, request.tmdb_id, request.existing)
+    try:
+        replaces = await copies.to_replace(request.media_type, request.tmdb_id, request.existing)
+    except AppException as exc:
+        if is_simple and exc.code is ErrorCode.COPY_IN_LIBRARY:
+            # The other code would offer to keep both or replace it, which is for admins.
+            raise AppException(
+                status_code=exc.status_code, code=ErrorCode.ALREADY_DOWNLOADED, detail=ALREADY_THERE
+            ) from exc
+        raise
     resolution = preferred_resolution(request, watchlist)
 
     year, season, episode, absolute = request.year, request.season, request.episode, None

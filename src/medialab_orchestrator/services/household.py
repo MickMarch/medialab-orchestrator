@@ -11,7 +11,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import status as fastapi_status
 from medialab_contracts import (
@@ -60,6 +60,7 @@ class Asker:
     name: str | None = None
     person: HouseholdPerson | None = None
     discord_user_id: str | None = None
+    is_from_discord: bool = False
     is_service: bool = False
     """The bot or the web UI itself, for nobody in particular."""
 
@@ -225,10 +226,11 @@ class Household:
                 id=f"{DISCORD_CALLER_PREFIX}{discord_user_id}",
                 name=known.display_name,
                 discord_user_id=discord_user_id,
+                is_from_discord=True,
             )
         if person.state is not PersonState.APPROVED or not person.is_enabled:
             raise signed_out()
-        return _as_asker(person)
+        return replace(_as_asker(person), is_from_discord=True)
 
     def _discord_person(self, discord_user_id: str) -> BotPerson | None:
         people = self._bot_people.list_people()
@@ -301,17 +303,18 @@ class Household:
             raise _nobody(person_id) from exc
 
     def update(self, asker: Asker, person_id: str, change: PersonUpdate) -> HouseholdPerson:
-        """Anyone may change their own name; the rest takes an admin."""
-        if not asker.is_admin and (change.role is not None or change.discord_user_id is not None):
+        """Anyone may change their own name; the rest takes an admin, on the website."""
+        is_about_access = change.role is not None or change.discord_user_id is not None
+        if is_about_access and (not asker.is_admin or asker.is_from_discord):
             raise admin_only()
         try:
             person = self.people.get(person_id)
             if person.state is not PersonState.APPROVED:
                 raise _conflict("Approve this person first.")
-            if change.role is not None:
-                self.people.set_role(person_id, change.role)
             if change.discord_user_id is not None:
                 self._connect(person_id, change.discord_user_id)
+            if change.role is not None:
+                self.people.set_role(person_id, change.role)
             if change.name is not None:
                 self.people.rename(person_id, change.name)
             return self.people.get(person_id)
@@ -334,6 +337,11 @@ class Household:
         self._watchlist.change_owner(before, person_id)
         self._jobs.change_owner(before, person_id)
         self._limits.requests.change_owner(before, person_id)
+
+    def sign_out(self, person_id: str) -> None:
+        """On every device; Discord stays as it is."""
+        self.require(person_id)
+        self.people.end_sessions(person_id)
 
     def remove(self, person_id: str) -> None:
         """Signs them out everywhere, Discord included. What they added stays."""
