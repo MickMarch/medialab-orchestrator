@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.22.0] - 2026-12-30
+
 ### Added
 
 - People sign in with their Jellyfin account and are let in by an admin, as admin or general user; names, roles, pictures and their Discord person under `/household`. Who may use medialab is only decided on the website, never from Discord (MickMarch/medialab#262).
