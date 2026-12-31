@@ -711,9 +711,9 @@ async def test_a_refused_download_can_be_asked_about(call, home):
 @pytest.mark.parametrize(
     ("season", "episode", "text"),
     [
-        (2, 6, "The Office (UK) S2 E6"),
-        (2, None, "The Office (UK) season 2"),
-        (None, None, "The Office (UK)"),
+        (2, 6, "The Office (UK, 2001) S2 E6"),
+        (2, None, "The Office (UK, 2001) season 2"),
+        (None, None, "The Office (UK, 2001)"),
     ],
 )
 def test_a_name_that_is_shared_says_its_country(season, episode, text):
@@ -721,6 +721,7 @@ def test_a_name_that_is_shared_says_its_country(season, episode, text):
         kind=AttentionKind.STUCK_DOWNLOAD,
         title="The Office",
         country="UK",
+        year="2001",
         season=season,
         episode=episode,
     )

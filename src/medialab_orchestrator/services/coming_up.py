@@ -51,6 +51,7 @@ READY_FOR = timedelta(days=7)
 _LOOKUPS_PER_VISIT = 10
 _LOOKUP_TIMEOUT_SECONDS = 3.0
 _LOOKUP_RETRY = timedelta(minutes=10)
+_ORIGIN_KEPT_FOR = timedelta(days=1)
 _COMPLETE = 1.0
 # Several open pages share one reading.
 _KEPT_FOR = timedelta(seconds=3)
@@ -255,8 +256,10 @@ class _Page:
 class _LookUps[T]:
     """Something TMDB knows of titles, asked a few at a time and kept."""
 
-    def __init__(self, what: str) -> None:
+    def __init__(self, what: str, kept_for: timedelta | None = None) -> None:
+        """What is older than ``kept_for`` is used until it was asked again."""
         self.known: dict[TitleKey, T] = {}
+        self._kept_for = kept_for
         self._what = what
         self._ask_after: dict[TitleKey, datetime] = {}
 
@@ -265,12 +268,15 @@ class _LookUps[T]:
             try:
                 async with asyncio.timeout(_LOOKUP_TIMEOUT_SECONDS):
                     self.known[key] = await ask(key)
+                if self._kept_for is not None:
+                    self._ask_after[key] = datetime.now(UTC) + self._kept_for
             except (AppException, TimeoutError, ValueError) as exc:
                 self._ask_after[key] = datetime.now(UTC) + _LOOKUP_RETRY
                 app_logger.info("No %s for %s %s: %s", self._what, key[0].value, key[1], exc)
 
         now = datetime.now(UTC)
-        unknown = {k for k in keys - set(self.known) if self._ask_after.get(k, now) <= now}
+        settled = set(self.known) if self._kept_for is None else set()
+        unknown = {k for k in keys - settled if self._ask_after.get(k, now) <= now}
         wanted = sorted(unknown)[:_LOOKUPS_PER_VISIT]
         await asyncio.gather(*(one(key) for key in wanted))
 
@@ -292,7 +298,7 @@ class ComingUpReader:
         self._releases = releases
         self._torrent = torrent_client
         self._details = _LookUps[TitleDetail]("details")
-        self._origins = _LookUps[ShowOrigin]("origin")
+        self._origins = _LookUps[ShowOrigin]("origin", kept_for=_ORIGIN_KEPT_FOR)
         self._last: tuple[datetime, ComingUpPage] | None = None
         self._reading = asyncio.Lock()
         self._changes = 0

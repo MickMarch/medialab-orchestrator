@@ -25,6 +25,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services import coming_up
 from medialab_orchestrator.services import releases as release_service
 from medialab_orchestrator.services.coming_up import READY_FOR
 from medialab_orchestrator.store import JobStatus
@@ -411,3 +412,26 @@ async def test_the_page_is_there_when_no_country_can_be_read(world):
     world.job(JobStatus.DOWNLOADING, 1, 1)
     [card] = (await world.page()).downloading
     assert (card.title, card.country) == ("Severance", None)
+
+
+async def test_a_country_is_asked_again_after_a_day_and_kept_until_then(world, mocker):
+    world.torrent.show_origin.side_effect = _from("UK")
+    world.show()
+    world.job(JobStatus.DOWNLOADING, 1, 1)
+    await world.page()
+    mocker.patch.object(coming_up, "datetime", wraps=datetime).now.return_value = datetime.now(
+        UTC
+    ) + timedelta(days=2)
+    world.torrent.show_origin.side_effect = AppException(
+        status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down"
+    )
+    [card] = (await world.page()).downloading
+    assert (card.country, world.torrent.show_origin.await_count) == ("UK", 2)
+
+
+async def test_more_shows_than_one_visit_asks_for_all_get_their_country(world):
+    world.torrent.show_origin.side_effect = _from("UK")
+    for tmdb_id in range(1, 13):
+        world.job(JobStatus.DOWNLOADING, 1, 1, tmdb_id=tmdb_id)
+    await world.page()
+    assert {card.country for card in (await world.page()).downloading} == {"UK"}
