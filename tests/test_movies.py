@@ -912,7 +912,7 @@ def test_an_unknown_resolution_is_refused(app_client, movies, follow):
     assert app_client.put(f"{BASE}/follow", json=body).status_code == 422
 
 
-@pytest.mark.parametrize("tag", ["WEB.SCR", "WEBSCREENER", "HDTSRip", "DVDScr", "HDCAM"])
+@pytest.mark.parametrize("tag", ["WEB.SCR", "WEBSCREENER", "HDTSRip", "DVDScr", "HDCAM", "DCPRip"])
 def test_recordings_are_known_by_name(tag):
     assert is_certainly_cam(f"Dune.2021.{tag}.1080p")
 

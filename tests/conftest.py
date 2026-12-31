@@ -70,6 +70,7 @@ def bot_people(store: JobStore, notices: NoticeStore) -> BotPeopleStore:
 def torrent_client() -> AsyncMock:
     """Numbering defaults to unmapped (TMDB numbering) so only numbering tests see a map."""
     client = AsyncMock(spec=TorrentDownloaderClient)
+    client.transfers.return_value = {"data": []}
     client.show_numbering.side_effect = lambda tmdb_id, group: ShowNumbering(
         tmdb_id=tmdb_id, episodes=[]
     )

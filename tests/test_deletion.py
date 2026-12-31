@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from medialab_contracts import STAGING_SUBDIR, MediaType
 
-from medialab_orchestrator.core.errors import AppException
+from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import deletion as deletion_module
 from medialab_orchestrator.services.deletion import DeletionService, plan_deletion
 from medialab_orchestrator.store import JobStatus, JobStore
@@ -216,3 +216,24 @@ class TestDeletionReleasesTheHash:
         assert deleted.status is JobStatus.DELETED
         assert deleted.torrent_hash is None
         assert deleted.deleted_hash == HASH
+
+
+@pytest.mark.parametrize("is_reachable", [True, False])
+async def test_a_folder_another_torrent_uses_stays(
+    service, store, torrent_client, media, is_reachable
+):
+    folder = media / STAGING_SUBDIR / "Movies" / "Movie.2021-GRP"
+    folder.mkdir(parents=True)
+    (folder / "other.mkv").write_text("other")
+    other = {"hash": "f" * 40, "content_path": "/media/_incoming/Movies/Movie.2021-GRP/other.mkv"}
+    torrent_client.transfers.return_value = {"data": [other]}
+    if not is_reachable:
+        torrent_client.transfers.side_effect = AppException(
+            status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down"
+        )
+    job = _job(store, JobStatus.FAILED, source_path=folder.name)
+
+    deleted = await service.execute(job)
+
+    assert deleted.status is JobStatus.DELETED
+    assert (folder / "other.mkv").exists()

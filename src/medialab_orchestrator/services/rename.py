@@ -32,13 +32,14 @@ import itertools
 import json
 import re
 import shutil
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Container, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import PTN
 from fastapi import status as fastapi_status
-from medialab_contracts import STAGING_SUBDIR, MediaType, ShowNumbering
+from medialab_contracts import MEDIA_TYPE_SUBDIRS, STAGING_SUBDIR, MediaType, ShowNumbering
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
@@ -65,7 +66,7 @@ _YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\b")
 _ENDS_IN_YEAR = re.compile(r"(?<=.)\b(?:19|20)\d\d\W*$")
 _CAM = re.compile(
     r"(?i)\b(?:(?:hd|hq)[ ._-]?cam(?:[ ._-]?rip)?|cam[ ._-]?rip|hd[ ._-]?t[sc](?:[ ._-]?rip)?"
-    r"|telesync|(?:dvd|web)[ ._-]?scr(?:eener)?|pre[ ._-]?dvd(?:[ ._-]?rip)?"
+    r"|dcp[ ._-]?rip|telesync|(?:dvd|web)[ ._-]?scr(?:eener)?|pre[ ._-]?dvd(?:[ ._-]?rip)?"
     r"|pdvd(?:[ ._-]?rip)?)\b"
 )
 _CAM_WORD = re.compile(r"(?i)\b(?:cam|screener|telecine)\b")
@@ -88,6 +89,8 @@ DISC_FOLDERS = frozenset({"video_ts", "bdmv"})
 EXTRAS_DIR = "extras"
 """Jellyfin lists videos in this subfolder as extras: not as versions of a
 movie, not as episodes of a series."""
+
+_RELATIVE_NAMES = frozenset({".", ".."})
 
 MAX_ABSOLUTE_DIGITS = 4
 _ABSOLUTE_EPISODE = re.compile(
@@ -130,8 +133,39 @@ class RenamePlan:
 
 def source_root_name(content_path: str) -> str:
     """The on-disk root name (file or folder) from qBittorrent's content path,
-    whichever separator the host used."""
-    return content_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    whichever separator the host used. The content path of a torrent with a single
+    file in a folder is that file, so the name is taken from right below the
+    staging folder of the library when the path goes through it."""
+    parts = content_path.replace("\\", "/").rstrip("/").split("/")
+    if STAGING_SUBDIR in parts:
+        below = parts[parts.index(STAGING_SUBDIR) + 1 :][1:]
+        if below:
+            return below[0]
+    return parts[-1]
+
+
+def roots_in_use(
+    transfers: dict[str, Any] | None, media_type: MediaType, *, but: str | None
+) -> set[str]:
+    """The names right below the staging folder that torrents still in qBittorrent
+    write to, without the torrent ``but``. Two torrents can share one folder."""
+    library = f"/{STAGING_SUBDIR}/{MEDIA_TYPE_SUBDIRS[media_type]}/"
+    paths = (
+        str(transfer.get("content_path") or "").replace("\\", "/")
+        for transfer in (transfers or {}).get("data", [])
+        if str(transfer.get("hash", "")).lower() != (but or "").lower()
+    )
+    return {source_root_name(path) for path in paths if library in path}
+
+
+def folder_around(name: str, staging: Path, *, taken: Container[str] = ()) -> str | None:
+    """The one download folder that holds a file of this name, for a job that has
+    the file on record instead of the folder. None when it is not certain, or when
+    the folder is ``taken`` by another download."""
+    if usable_root_name(name) is None or not staging.is_dir():
+        return None
+    found = [d.name for d in staging.iterdir() if d.is_dir() and (d / name).is_file()]
+    return found[0] if len(found) == 1 and found[0] not in taken else None
 
 
 def staging_root(media_root: Path) -> Path:
@@ -146,7 +180,7 @@ def usable_root_name(value: str | None) -> str | None:
     that onto the media root produces nonsense, so anything with a separator or
     a drive is ignored and the caller falls back to the release name.
     """
-    if not value or "/" in value or "\\" in value or ":" in value:
+    if not value or value in _RELATIVE_NAMES or "/" in value or "\\" in value or ":" in value:
         return None
     return value
 
