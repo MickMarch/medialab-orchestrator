@@ -4,6 +4,7 @@ there to answer. ``pick_resolution_fallback`` is for picks nobody sees."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from medialab_contracts import (
@@ -52,6 +53,57 @@ async def _availability(torrent: TorrentDownloaderClient, tmdb_id: int) -> Movie
         return MovieAvailability()
 
 
+@dataclass(frozen=True)
+class CopySearch:
+    """The automatic pick for one movie, season or episode."""
+
+    torrent: TorrentDownloaderClient
+    request: BestDownloadRequest
+    year: int | None
+    resolution: str
+    season: int | None
+    episode: int | None
+    absolute: int | None
+
+    @classmethod
+    async def of(
+        cls,
+        request: BestDownloadRequest,
+        *,
+        year: int | None,
+        resolution: str,
+        watchlist: WatchlistStore,
+        torrent: TorrentDownloaderClient,
+    ) -> CopySearch:
+        """``episode`` is numbered as TMDB does, and searched as releases do."""
+        season, episode, absolute = request.season, request.episode, None
+        if request.media_type is MediaType.SHOW and season is not None and episode is not None:
+            item = watchlist.get(MediaType.SHOW, request.tmdb_id)
+            group = numbering_group(item.follow if item is not None else None)
+            numbering = await fetch_numbering(torrent, request.tmdb_id, group)
+            number = numbering.for_canonical(season, episode) if numbering is not None else None
+            if number is not None and numbering is not None and numbering.is_mapped:
+                absolute = number.absolute
+                season, episode = number.release_season, number.release_episode
+        return cls(torrent, request, year, resolution, season, episode, absolute)
+
+    async def pick(self, *, fallback: bool, **more: Any) -> dict[str, Any] | None:
+        title = self.request.title
+        is_movie = self.request.media_type is MediaType.MOVIE
+        return await self.torrent.pick_torrent(
+            movie_query(title, self.year) if is_movie else title,
+            media_type=self.request.media_type,
+            season=self.season,
+            episode=self.episode,
+            absolute=self.absolute,
+            resolution=self.resolution,
+            title=title,
+            year=self.year,
+            fallback=fallback,
+            **more,
+        )
+
+
 async def download_best(
     request: BestDownloadRequest,
     *,
@@ -80,7 +132,7 @@ async def download_best(
         raise
     resolution = preferred_resolution(request, watchlist)
 
-    year, season, episode, absolute = request.year, request.season, request.episode, None
+    year = request.year
     if request.media_type is MediaType.MOVIE:
         if is_not_out_yet(await _availability(torrent, request.tmdb_id)):
             return BestDownloadResult(resolution=resolution, not_out_yet=True)
@@ -89,33 +141,12 @@ async def download_best(
             _, year = await resolve_title_year(torrent, request.media_type, request.tmdb_id)
             if not year:
                 return BestDownloadResult(resolution=resolution)
-    elif season is not None and episode is not None:
-        item = watchlist.get(MediaType.SHOW, request.tmdb_id)
-        group = numbering_group(item.follow if item is not None else None)
-        numbering = await fetch_numbering(torrent, request.tmdb_id, group)
-        number = numbering.for_canonical(season, episode) if numbering is not None else None
-        if number is not None and numbering is not None and numbering.is_mapped:
-            absolute = number.absolute
-            season, episode = number.release_season, number.release_episode
-
-    async def pick(*, fallback: bool) -> dict[str, Any] | None:
-        is_movie = request.media_type is MediaType.MOVIE
-        query = movie_query(request.title, year) if is_movie else request.title
-        return await torrent.pick_torrent(
-            query,
-            media_type=request.media_type,
-            season=season,
-            episode=episode,
-            absolute=absolute,
-            resolution=resolution,
-            title=request.title,
-            year=year,
-            fallback=fallback,
-        )
-
-    found = await pick(fallback=False)
+    search = await CopySearch.of(
+        request, year=year, resolution=resolution, watchlist=watchlist, torrent=torrent
+    )
+    found = await search.pick(fallback=False)
     if found is None and is_simple:
-        found = await pick(fallback=True)
+        found = await search.pick(fallback=True)
     if found is not None:
         size = pick_size(found)
         if is_simple and not is_allowed and owner_id is not None:
@@ -148,7 +179,7 @@ async def download_best(
         return BestDownloadResult(
             resolution=resolution, job_id=job.id, release_name=job.release_name
         )
-    lower = None if is_simple else await pick(fallback=True)
+    lower = None if is_simple else await search.pick(fallback=True)
     offer = None
     if lower is not None:
         offer = DownloadOffer(

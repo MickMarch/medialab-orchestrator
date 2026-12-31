@@ -6,6 +6,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /attention` and `POST /attention/{id}/{action}`: one list of what needs somebody, with what can be done about each item. A general user sees their own stuck downloads and can try another copy or ask an admin (MickMarch/medialab#263).
+- "Try another copy" looks for the best copy again and leaves out those that failed. A general user has two tries, within their limits; after that the download goes to an admin (MickMarch/medialab#263).
+- `POST /library/{item_id}/done-with` tells the admins that a title is not needed anymore (MickMarch/medialab#263).
+- Admins get one Discord message about each item that needs them. A stuck download of somebody else is theirs for a day first, unless they hand it over (MickMarch/medialab#263).
+
+### Changed
+
+- "Ready to watch" messages go to whoever added the title, and to the admins with the name of who that was. Discord people without an account still hear about everything (MickMarch/medialab#263).
+- `people_waiting` of `GET /coming-up` is empty; new people are part of `attention` (MickMarch/medialab#263).
+
+### Removed
+
+- `POST /coming-up/{media_type}/{tmdb_id}/over-limit`, replaced by the actions of `/attention` (MickMarch/medialab#263).
+
+### Fixed
+
+- Retrying a download that was not complete put the unfinished file into the library. It now goes on downloading, or says that the torrent is gone (MickMarch/medialab#263).
+- Names and titles in Discord messages are shown as they are written, on one line: a name could hold a link that reads as something else (MickMarch/medialab#263).
+- Whose account is switched off in Jellyfin gets no more "ready to watch" messages (MickMarch/medialab#263).
+- Another copy of a cinema recording is still known as one (MickMarch/medialab#263).
+- Lists of downloads wait at most a few seconds for the progress of downloads that run (MickMarch/medialab#263).
+
 ## [2.22.0] - 2026-12-30
 
 ### Added

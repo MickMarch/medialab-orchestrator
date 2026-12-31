@@ -82,7 +82,8 @@ scope; both null is the whole title), `resolved_title`, `resolved_year`,
 `remediations`, `seeding_removed_at`, `placed_paths`, `deleted_at`, `redo_of`
 (nullable; the id of the job this one replaces, its inverse `redone_by` is
 computed on read from one query per listing), `dismissed_at`, `added_by` (a person id,
-`discord:<id>`, or null for the admins), `size_bytes`, `created_at`,
+`discord:<id>`, or null for the admins), `size_bytes`, `tries` (other copies that a
+general user tried), `created_at`,
 `updated_at`. `attention_cause` on the view is derived from `last_error` by
 `services/attention.py`, which owns the message shapes the poll and the worker
 write. A
@@ -125,6 +126,12 @@ Jellyfin recursively scans them and 404s on a sub-path of a registered root.
   user are checked on the pick, right before its job is created
   (`services/limits.py`); one over a limit becomes a `limit_request` that an
   admin decides about.
+- **One attention list, checked at every press.** `services/attention_items.py`
+  words the items and says which actions are possible; `attention_desk.act` builds
+  the list of the asker anew and refuses what is not on it, so a stale button, a
+  second press or somebody else's item does nothing. The rights are in that list,
+  not in the access rule of the address. `store/attention.py` only remembers when an
+  item was first seen, told and handed over.
 - **Webhook plus poll.** The completion webhook is the fast path; the health
   poll (`services/health_poll.py`, every `HEALTH_POLL_INTERVAL_SECONDS`) is the
   safety net: resume errored downloads, run the pipeline for missed
@@ -173,6 +180,7 @@ src/medialab_orchestrator/
 │                bot_people (who may use the bot; removing one drops their messages in the same step),
 │                household (who signed in: role, state, session key, Discord person),
 │                limit_requests (downloads over a limit, until an admin decides),
+│                attention (since when an item is open, and the titles people are done with),
 │                tidy (runs of Tidy names: the moves, items and play states of each title,
 │                written before its first file moves),
 │                watchlist (WatchlistStore, same DB file: watchlist_item, renamed from
@@ -193,6 +201,9 @@ src/medialab_orchestrator/
 │                leftovers (what belongs to nothing anymore, and removing it),
 │                household (sign-in and its tries, who is asking, changing people),
 │                limits (what a general user may add), adding (cancel, over-limit answers),
+│                attention_items (what needs somebody: wording and possible actions),
+│                attention_desk (doing them, and telling the admins), another_copy (the best
+│                copy that did not fail before), retry (from the last good state),
 │                discover (watchlist kind + best-effort library annotation),
 │                coming_up (jobs, the list and release dates as one card per title, by group),
 │                shows (episodes joined with library presence and queued jobs),
@@ -204,7 +215,7 @@ src/medialab_orchestrator/
 │                group, release codes),
 │                notify (Discord wording and the webhook; the one httpx use outside clients/),
 │                notices (warnings for failed or overdue messages and a silent bot)
-├── routers/     system (/health), search (proxies), discover (annotated proxies), people (title and person pages, people search), shows, watchlist
+├── routers/     system (/health), attention, search (proxies), discover (annotated proxies), people (title and person pages, people search), shows, watchlist
 │                (the list, follow / stop / pause / resume / check for both kinds, the episode view
 │                with submitted + wanted, Retry),
 │                settings (suite settings, local + relayed),

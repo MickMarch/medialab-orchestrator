@@ -704,8 +704,11 @@ class WatchlistStore:
                 (SubmissionState.IGNORED.value, job_id),
             )
 
-    def repoint_submission(self, old_job_id: str, new_job_id: str) -> None:
-        """A redo moves the submission to the replacement job."""
+    def repoint_submission(
+        self, old_job_id: str, new_job_id: str, *, is_capture: bool = False
+    ) -> None:
+        """A redo moves the submission to the replacement job, which for a movie is a
+        cinema recording only when that is said."""
         with self._cursor() as cur:
             cur.execute(
                 f"UPDATE {SUBMISSION_TABLE} SET job_id = ? WHERE job_id = ?",
@@ -713,9 +716,16 @@ class WatchlistStore:
             )
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = ?, "
-                "movie_cam_job_id = NULLIF(movie_cam_job_id, ?) "
+                "movie_cam_job_id = "
+                "CASE WHEN movie_cam_job_id = ? THEN ? ELSE movie_cam_job_id END "
                 "WHERE movie_job_id = ? OR movie_cam_job_id = ?",
-                (new_job_id, old_job_id, old_job_id, old_job_id),
+                (
+                    new_job_id,
+                    old_job_id,
+                    new_job_id if is_capture else None,
+                    old_job_id,
+                    old_job_id,
+                ),
             )
 
     def clear_submission(self, tmdb_id: int, season: int, episode: int) -> None:

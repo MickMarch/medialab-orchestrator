@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from medialab_contracts import (
@@ -220,6 +221,7 @@ class TorrentDownloaderClient(DownstreamClient):
         title: str | None = None,
         year: int | None = None,
         fallback: bool | None = None,
+        exclude: Sequence[str] = (),
     ) -> Any:
         """The downloader's automatic pick: a movie, one episode, or a season's
         pack when ``episode`` is unset. A bare torrent result, or ``None`` when
@@ -227,7 +229,8 @@ class TorrentDownloaderClient(DownstreamClient):
         search wait longer. ``absolute`` also admits fansub names carrying it;
         ``prefer_multi_audio`` ranks dual audio first. ``title`` and ``year``
         refuse a release of another title; ``fallback`` decides about a lower
-        resolution instead of the downloader's setting. Any other failure
+        resolution instead of the downloader's setting. ``exclude`` are the
+        hashes and release names of copies that failed. Any other failure
         (qBittorrent down, unreachable) raises as usual."""
         params: dict[str, Any] = {
             "query": query,
@@ -249,6 +252,8 @@ class TorrentDownloaderClient(DownstreamClient):
             params["absolute"] = absolute
         if prefer_multi_audio:
             params["prefer_multi_audio"] = _QUERY_TRUE
+        if exclude:
+            params["exclude"] = list(exclude)
         return await self.request(
             "GET", f"{API_PREFIX}/search/torrents/pick", params=params, accept=(_NOT_FOUND,)
         )

@@ -44,6 +44,12 @@ def not_submitted_message(detail: str) -> str:
     return f"{NOT_SUBMITTED_PREFIX}{detail}"
 
 
+def never_started(job: PipelineJob) -> bool:
+    """The download was refused before it reached qBittorrent, for example without
+    the VPN. That says nothing about the copy."""
+    return job.torrent_hash is None and (job.last_error or "").startswith(NOT_SUBMITTED_PREFIX)
+
+
 def _step_prefix(step: JobStatus) -> str:
     return f"{step.value}{_STEP_SEPARATOR}"
 

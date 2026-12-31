@@ -6,6 +6,7 @@ with a key and an error envelope, so the downstream client base does not fit.
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 import httpx
@@ -16,10 +17,12 @@ from medialab_orchestrator.store.jobs import PipelineJob
 
 _TIMEOUT_SECONDS = 10.0
 _CONTENT_KEY = "content"
+_MARKDOWN = re.compile(r"([\\*_~`|>\[\]])")
 # Discord refuses a longer message.
 MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
 _DISCREET_NEWS = "There is news about something you added."
+_DISCREET_ATTENTION = "Something needs you."
 TEST_MESSAGE = "Test message: media notices reach you here"
 WELCOME_MESSAGE = "Fine, you may talk to me. Write a title to search for it, or use the menu."
 MESSAGES_ARE_ON = (
@@ -37,14 +40,20 @@ class Arrival(Enum):
     REPLACES_CAM = "is ready to watch as home release, replacing the cam"
 
 
-def media_notice(job: PipelineJob, arrival: Arrival = Arrival.PLAIN) -> str:
-    """One finished download, such as ``Stick Season 2 Episode 3 is ready to watch``."""
+def media_notice(
+    job: PipelineJob, arrival: Arrival = Arrival.PLAIN, added_by: str | None = None
+) -> str:
+    """One finished download, such as ``Stick Season 2 Episode 3 is ready to watch``,
+    with ``, added by Alex`` when the reader is told who added it."""
     parts = [job.resolved_title or job.release_name]
     if job.media_type is MediaType.SHOW and job.season is not None:
         parts.append(f"Season {job.season}")
         if job.episode is not None:
             parts.append(f"Episode {job.episode}")
-    return f"{' '.join(parts)} {arrival.value}"
+    what, *more = arrival.value.split(". ", 1)
+    if added_by:
+        what = f"{what}, added by {added_by}"
+    return ". ".join([f"{' '.join(parts)} {what}", *more])
 
 
 def media_message(lines: list[str], detail: NoticeDetail) -> str:
@@ -57,7 +66,19 @@ def news_message(lines: list[str], detail: NoticeDetail) -> str:
     return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_NEWS
 
 
+def attention_message(lines: list[str], detail: NoticeDetail) -> str:
+    """As ``media_message``, for what an admin has to look at."""
+    return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_ATTENTION
+
+
+def _plain(line: str) -> str:
+    """Shown as it is written, on one line: names and titles come from outside, and
+    could hold a link that reads as something else."""
+    return _MARKDOWN.sub(r"\\\1", " ".join(line.split()))
+
+
 def _joined(lines: list[str]) -> str:
+    lines = [_plain(line) for line in lines]
     message = "\n".join(lines)
     shown = len(lines)
     while len(message) > MESSAGE_MAX_LENGTH and shown:

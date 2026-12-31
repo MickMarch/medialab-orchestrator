@@ -55,6 +55,7 @@ from medialab_orchestrator.services.media_files import (
     within_any,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store.attention import DoneWithStore
 
 _PATH_SEPARATORS = re.compile(r"[\\/]+")
 NOTHING_SELECTED = "Jellyfin has no files for this."
@@ -408,6 +409,8 @@ class LibraryService:
             # Following it again later starts over.
             for season, episode in plan.episodes:
                 self._watchlist.clear_submission(followed, season, episode)
+        if request.season is None and request.episode is None and request.path is None:
+            DoneWithStore(self._store).drop(request.item_id)
         app_logger.info("Deleted %d library files", len(plan.view.files))
         return LibraryDeleteResult(
             title=plan.view.title,

@@ -52,6 +52,7 @@ def create_submitted_job(
     replaces: Iterable[ReplacedFile] = (),
     added_by: str | None = None,
     size_bytes: int | None = None,
+    tries: int = 0,
 ) -> PipelineJob:
     """The ``DOWNLOAD_SUBMITTED`` row for a download request, before any
     downstream call. Completion overwrites ``release_name`` with the on-disk name."""
@@ -65,6 +66,7 @@ def create_submitted_job(
         replaces=replaces,
         added_by=added_by,
         size_bytes=size_bytes,
+        tries=tries,
     )
 
 

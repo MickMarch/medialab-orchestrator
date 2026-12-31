@@ -11,18 +11,23 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
-from medialab_contracts import EMERGENCY_CALLER, PERSON_HEADER, ShowNumbering
+from household_helpers import ALEX, KEY, SAM, Usage, account, found, refused
+from medialab_contracts import API_PREFIX, EMERGENCY_CALLER, PERSON_HEADER, Role, ShowNumbering
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core import auth
 from medialab_orchestrator.core.deps import AppContext, get_context
+from medialab_orchestrator.core.errors import ErrorCode
+from medialab_orchestrator.services import limits as limits_module
 from medialab_orchestrator.services.coming_up import ComingUpReader
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.household import Household
 from medialab_orchestrator.services.releases import ReleaseReader
+from medialab_orchestrator.services.storage import BYTES_PER_GB
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.attention import AttentionStore, DoneWithStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
 from medialab_orchestrator.store.notifications import NotificationStore
@@ -133,6 +138,8 @@ def context(
             jellyfin_client=jellyfin_client,
             limits=follow_poller.limits,
         ),
+        attention=AttentionStore(store),
+        done_with=DoneWithStore(store),
     )
 
 
@@ -173,3 +180,46 @@ def unauthed_client(context: AppContext, mocker) -> Iterator[TestClient]:
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def home(context, mocker):
+    """Sam is the admin, Alex a general user."""
+    mocker.patch.object(
+        limits_module.shutil, "disk_usage", return_value=Usage(0, 0, 1000 * BYTES_PER_GB)
+    )
+    context.torrent.transfers.return_value = {"data": []}
+    context.torrent.tmdb_detail.return_value = {
+        "data": {"title": "Dune", "name": "Dune", "release_date": "2021-09-15"}
+    }
+    context.jellyfin.accounts.return_value = []
+    people = context.household.people
+    for person_id, name, role in ((SAM, "Sam", Role.ADMIN), (ALEX, "Alex", Role.GENERAL)):
+        people.arrived(account(person_id, name))
+        people.approve(person_id, role)
+    return context
+
+
+@pytest.fixture
+def call(home, unauthed_client):
+    """A call for somebody: a person, a header, or the service itself."""
+
+    def send(who: str | None, method: str, path: str, **more):
+        header = home.household.people.session(who) if who in (SAM, ALEX) else who
+        headers = KEY | ({PERSON_HEADER: header} if header is not None else {})
+        return unauthed_client.request(method, f"{API_PREFIX}{path}", headers=headers, **more)
+
+    return send
+
+
+@pytest.fixture
+def finds(home, mocker):
+    home.torrent.download.return_value = {"torrent_hash": "e" * 40}
+    home.torrent.title_detail.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+    home.torrent.movie_availability.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+    mocker.patch.object(home.follow_poller.copies, "of_movie", AsyncMock(return_value=[]))
+
+    def of(gigabytes):
+        home.torrent.pick_torrent.return_value = found(gigabytes)
+
+    return of

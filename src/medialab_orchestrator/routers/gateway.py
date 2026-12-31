@@ -45,13 +45,11 @@ from medialab_orchestrator.services.metadata import known_title
 from medialab_orchestrator.services.movies import note_submitted
 from medialab_orchestrator.services.progress import with_progress
 from medialab_orchestrator.services.redo import attach_redone_by, redo_job
+from medialab_orchestrator.services.retry import retry_job as try_again
 from medialab_orchestrator.services.storage import disk_usage
 from medialab_orchestrator.store import JobNotFoundError, JobStatus, PipelineJob
 
 router = APIRouter(tags=["Gateway"])
-
-_CLOSED = frozenset({JobStatus.DELETED, JobStatus.DISMISSED})
-"""Statuses a human already closed; retry has nothing to re-enter."""
 
 _COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorResponse, "description": "Missing or invalid API key."},
@@ -451,24 +449,7 @@ async def retry_job(
             code=ErrorCode.JOB_NOT_FOUND,
             detail=f"No job {job_id}.",
         ) from exc
-    if existing.status in _CLOSED:
-        raise AppException(
-            status_code=fastapi_status.HTTP_409_CONFLICT,
-            code=ErrorCode.JOB_NOT_RETRYABLE,
-            detail=f"Job {job_id} is {existing.status.value}; a closed job cannot be retried.",
-        )
-    if existing.torrent_hash is None:
-        # The pipeline needs the info-hash (transfer_info, stop-seeding). A job
-        # whose hash never got stamped cannot be advanced; the completion webhook
-        # is what stamps + drives it.
-        raise AppException(
-            status_code=fastapi_status.HTTP_409_CONFLICT,
-            code=ErrorCode.INVALID_INPUT,
-            detail=f"Job {job_id} has no torrent hash yet; cannot retry.",
-        )
-    # A human retry restarts the automatic budgets the health poll spends.
-    ctx.store.update_job(existing.id, attempts=0, remediations=0)
-    job = await ctx.worker.process(existing.torrent_hash)
+    job = await try_again(existing, store=ctx.store, torrent=ctx.torrent, worker=ctx.worker)
     return JobView.from_job(job)
 
 

@@ -9,6 +9,7 @@ downstream failure returns the jobs without progress.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import Any
 
@@ -23,6 +24,9 @@ from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 ACTIVE_DOWNLOAD_STATES = frozenset({"downloading", "stalledDL", "metaDL", "forcedDL"})
 """qBittorrent states where the torrent is started and fetching (stalled
 means started but no peers right now). Queued, paused and checking are not."""
+
+_PROGRESS_TIMEOUT_SECONDS = 5.0
+"""Pages wait for this; without an answer they show no progress."""
 
 AWAITING_DOWNLOAD = frozenset({JobStatus.DOWNLOAD_SUBMITTED, JobStatus.DOWNLOADING})
 """Job statuses still waiting on qBittorrent."""
@@ -90,9 +94,11 @@ async def with_progress(
     if not any(_active_hash(job) for job in jobs):
         return [JobView.from_job(job) for job in jobs]
     try:
-        transfers = index_transfers(await torrent.transfers())
-    except AppException as exc:
-        app_logger.warning("Job progress skipped: %s", exc.detail)
+        async with asyncio.timeout(_PROGRESS_TIMEOUT_SECONDS):
+            transfers = index_transfers(await torrent.transfers())
+    except (AppException, TimeoutError) as exc:
+        detail = exc.detail if isinstance(exc, AppException) else "no answer in time"
+        app_logger.warning("Job progress skipped: %s", detail)
         return [JobView.from_job(job) for job in jobs]
 
     views: list[JobView] = []

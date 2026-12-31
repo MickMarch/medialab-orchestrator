@@ -150,6 +150,15 @@ class HouseholdStore:
                 )
         return person
 
+    @staticmethod
+    def is_admin_on_discord(cur: sqlite3.Cursor, discord_user_id: str) -> bool:
+        """Within a step of another store."""
+        row = cur.execute(
+            f"SELECT 1 FROM household_person WHERE discord_user_id = ? AND {_IS_ADMIN}",
+            (discord_user_id,),
+        ).fetchone()
+        return row is not None
+
     # Changing
 
     def arrived(self, account: JellyfinAccount) -> HouseholdPerson:

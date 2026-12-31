@@ -23,6 +23,7 @@ from medialab_orchestrator.core.limiter import limiter
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.core.middleware import FreshPageMiddleware, RequestLoggingMiddleware
 from medialab_orchestrator.routers import (
+    attention,
     bot_people,
     coming_up,
     credentials,
@@ -42,6 +43,7 @@ from medialab_orchestrator.routers import (
     watchlist,
     webhooks,
 )
+from medialab_orchestrator.services import attention_desk
 
 
 @asynccontextmanager
@@ -62,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if context.credentials is not None:
         tasks.append(asyncio.create_task(context.credentials.run()))
         app_logger.info("Credential health on the health poll cadence.")
+    tasks.append(asyncio.create_task(attention_desk.run(context)))
     app_logger.info("Follow poll every %ds (0 pauses).", config.follow_poll_interval_seconds)
     try:
         yield
@@ -90,6 +93,7 @@ app: FastAPI = FastAPI(
         {"name": "Search", "description": "Stateless TMDB / torrent search proxies."},
         {"name": "Discover", "description": "Trending and popular-by-genre titles from TMDB."},
         {"name": "Shows", "description": "A show's seasons and episodes with library state."},
+        {"name": "Attention", "description": "What needs somebody, and dealing with it."},
         {"name": "Watchlist", "description": "One shared list of titles saved for later."},
         {"name": "Gateway", "description": "Download submission, transfers, jobs, storage."},
         {"name": "Notices", "description": "Media-ready Discord messages and their delivery."},
@@ -166,6 +170,7 @@ for module in (
     bot_people,
     notices,
     coming_up,
+    attention,
     notifications,
     credentials,
     household,
