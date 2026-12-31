@@ -60,6 +60,11 @@ _QUERY_TRUE = "true"
 _QUERY_FALSE = "false"
 
 
+_PICK_WAIT_SECONDS = 300.0
+"""A pick searches several spellings, each for up to the search timeout. Giving
+up sooner would stop a show at the same place on every check."""
+
+
 class TorrentDownloaderClient(DownstreamClient):
     """Wraps the torrent-downloader REST surface the orchestrator depends on."""
 
@@ -265,7 +270,11 @@ class TorrentDownloaderClient(DownstreamClient):
         if exclude:
             params["exclude"] = list(exclude)
         return await self.request(
-            "GET", f"{API_PREFIX}/search/torrents/pick", params=params, accept=(_NOT_FOUND,)
+            "GET",
+            f"{API_PREFIX}/search/torrents/pick",
+            params=params,
+            accept=(_NOT_FOUND,),
+            wait_seconds=_PICK_WAIT_SECONDS,
         )
 
     async def download(self, *, source_url: str, media_type: MediaType, tmdb_id: int) -> Any:

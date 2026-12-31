@@ -976,6 +976,7 @@ class TestPickClient:
                 "min_seeders": MIN_SEEDERS,
             },
             accept=(404,),
+            wait_seconds=300.0,
         )
 
     async def test_season_pick_omits_the_episode_and_carries_the_timeout(self, mocker):

@@ -65,8 +65,10 @@ class DownstreamClient:
         # Tests inject an httpx.MockTransport here; production leaves it None.
         self._transport: httpx.AsyncBaseTransport | None = None
 
-    def _http_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=self._timeout, transport=self._transport)
+    def _http_client(self, timeout_seconds: float | None = None) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=timeout_seconds or self._timeout, transport=self._transport
+        )
 
     async def request(
         self,
@@ -77,10 +79,17 @@ class DownstreamClient:
         json: dict[str, Any] | None = None,
         accept: tuple[int, ...] = (),
         relay: frozenset[ErrorCode] = _NO_RELAY,
+        wait_seconds: float | None = None,
     ) -> Any:
         """The parsed JSON body, or ``None`` when there is none."""
         response = await self.send(
-            method, path, params=params, json=json, accept=accept, relay=relay
+            method,
+            path,
+            params=params,
+            json=json,
+            accept=accept,
+            relay=relay,
+            wait_seconds=wait_seconds,
         )
         if response is None or not response.content:
             return None
@@ -96,14 +105,16 @@ class DownstreamClient:
         content: bytes | None = None,
         accept: tuple[int, ...] = (),
         relay: frozenset[ErrorCode] = _NO_RELAY,
+        wait_seconds: float | None = None,
     ) -> httpx.Response | None:
         """``accept`` lists non-2xx statuses that mean "already in the wanted
         state" for an idempotent action; they return ``None`` instead of raising.
         ``relay`` lists downstream error codes surfaced as-is (status and code)
-        instead of as DOWNSTREAM_UNAVAILABLE."""
+        instead of as DOWNSTREAM_UNAVAILABLE. ``wait_seconds`` replaces the usual
+        timeout for a call that takes long by nature."""
         url = f"{self._base_url}{path}"
         try:
-            async with self._http_client() as client:
+            async with self._http_client(wait_seconds) as client:
                 response = await client.request(
                     method,
                     url,

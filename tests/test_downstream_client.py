@@ -221,6 +221,7 @@ class TestDownloaderRequestCalls:
         )
         params = dict(seen[0].url.params)
         assert (params["tmdb_id"], params["aired"]) == ("95396", "2022-02-18")
+        assert seen[0].extensions["timeout"]["read"] == 300
         assert (params["media_type"], params["season"]) == ("show", "1")
 
 
