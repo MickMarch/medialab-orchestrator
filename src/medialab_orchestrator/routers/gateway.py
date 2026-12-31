@@ -51,8 +51,6 @@ from medialab_orchestrator.store import JobNotFoundError, JobStatus, PipelineJob
 
 router = APIRouter(tags=["Gateway"])
 
-"""Statuses a human already closed; retry has nothing to re-enter."""
-
 _COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     403: {"model": ErrorResponse, "description": "Missing or invalid API key."},
     429: {"model": ErrorResponse, "description": "Rate limit exceeded."},

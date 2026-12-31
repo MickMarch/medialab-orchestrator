@@ -6,6 +6,7 @@ with a key and an error envelope, so the downstream client base does not fit.
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 import httpx
@@ -16,6 +17,7 @@ from medialab_orchestrator.store.jobs import PipelineJob
 
 _TIMEOUT_SECONDS = 10.0
 _CONTENT_KEY = "content"
+_MARKDOWN = re.compile(r"([\\*_~`|>\[\]])")
 # Discord refuses a longer message.
 MESSAGE_MAX_LENGTH = 2000
 _DISCREET_MESSAGE = "Check web UI for new media"
@@ -69,7 +71,14 @@ def attention_message(lines: list[str], detail: NoticeDetail) -> str:
     return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_ATTENTION
 
 
+def _plain(line: str) -> str:
+    """Shown as it is written, on one line: names and titles come from outside, and
+    could hold a link that reads as something else."""
+    return _MARKDOWN.sub(r"\\\1", " ".join(line.split()))
+
+
 def _joined(lines: list[str]) -> str:
+    lines = [_plain(line) for line in lines]
     message = "\n".join(lines)
     shown = len(lines)
     while len(message) > MESSAGE_MAX_LENGTH and shown:

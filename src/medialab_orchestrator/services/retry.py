@@ -37,8 +37,9 @@ async def retry_job(
         raise _refused(
             ErrorCode.INVALID_INPUT, f"Job {job.id} has no torrent hash yet; cannot retry."
         )
-    is_unfinished = (
-        job.status in AWAITING_DOWNLOAD or attention_cause(job) is AttentionCause.DOWNLOAD_ERROR
+    is_unfinished = job.status in AWAITING_DOWNLOAD or attention_cause(job) in (
+        AttentionCause.DOWNLOAD_ERROR,
+        AttentionCause.TORRENT_GONE,
     )
     if is_unfinished:
         # The steps after the download would put half a file in the library.

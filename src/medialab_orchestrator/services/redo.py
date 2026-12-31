@@ -36,9 +36,20 @@ def attach_redone_by(views: Iterable[JobView], *, store: JobStore) -> list[JobVi
 
 def is_redoable(job: PipelineJob) -> bool:
     """DONE, or flagged with nothing in the library to replace."""
-    if job.status is JobStatus.DONE:
-        return True
+    return job.status is JobStatus.DONE or is_stuck(job)
+
+
+def is_stuck(job: PipelineJob) -> bool:
+    """Waiting for a person, with nothing in the library that could be lost."""
     return job.status is JobStatus.NEEDS_ATTENTION and not job.placed_paths
+
+
+def _recovered(job: PipelineJob) -> AppException:
+    return AppException(
+        status_code=fastapi_status.HTTP_409_CONFLICT,
+        code=ErrorCode.JOB_NOT_DONE,
+        detail=f"The download goes on by itself: it is {job.status.value} now.",
+    )
 
 
 def _check_redoable(old: PipelineJob, payload: DownloadRequest) -> None:
@@ -84,13 +95,19 @@ async def redo_job(
     jellyfin: JellyfinClient,
     size_bytes: int | None = None,
     is_users_try: bool = False,
+    is_capture: bool = False,
+    only_stuck: bool = False,
 ) -> PipelineJob:
     """Replace ``old`` with the download in ``payload``; returns the new job.
-    ``is_users_try`` counts it as a try of a general user.
+    ``is_users_try`` counts it as a try of a general user, unless it never started.
+    ``is_capture`` says that the new one is a cinema recording. With ``only_stuck`` a
+    download that recovered meanwhile is left alone, and refused.
 
     A follow's submission for the episode moves to the replacement as soon as
     it exists, so a redo that stalls at deletion still counts as submitted.
     """
+    if only_stuck and not is_stuck(old):
+        raise _recovered(old)
     _check_redoable(old, payload)
     request = _replacement_request(old, payload)
     replacement = store.find_replacement(old.id)
@@ -109,10 +126,10 @@ async def redo_job(
         replacement = store.update_job(
             replacement.id, status=JobStatus.DOWNLOAD_SUBMITTED, last_error=None
         )
-    watchlist.repoint_submission(old.id, replacement.id)
+    watchlist.repoint_submission(old.id, replacement.id, is_capture=is_capture)
     deletion = DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin)
     try:
-        await deletion.execute(old)
+        after = await deletion.execute(old, only_if=is_stuck if only_stuck else None)
     except (AppException, OSError) as exc:
         app_logger.warning("Redo of %s: deleting the original failed: %s", old.id, exc)
         raise AppException(
@@ -123,4 +140,13 @@ async def redo_job(
                 "Retry the redo."
             ),
         ) from exc
-    return await submit_job(replacement, request, store=store, torrent=torrent)
+    if after.status is not JobStatus.DELETED:
+        # It went on while this waited for its turn with the files.
+        watchlist.repoint_submission(replacement.id, old.id, is_capture=is_capture)
+        store.drop_unsubmitted(replacement.id)
+        raise _recovered(after)
+    try:
+        return await submit_job(replacement, request, store=store, torrent=torrent)
+    except Exception:
+        store.update_job(replacement.id, tries=old.tries)
+        raise

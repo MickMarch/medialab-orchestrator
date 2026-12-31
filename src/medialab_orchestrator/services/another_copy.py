@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from typing import Any
+
 from medialab_contracts import BestDownloadRequest, MediaType, ReleaseQuality
 
 from medialab_orchestrator.core.deps import AppContext
+from medialab_orchestrator.services.attention import never_started
 from medialab_orchestrator.services.best_download import CopySearch, preferred_resolution
 from medialab_orchestrator.services.download import pick_request, pick_size
 from medialab_orchestrator.services.household import Asker
@@ -26,8 +30,9 @@ class OtherCopyTooLargeError(Exception):
         super().__init__("The only other copy is larger than you may add.")
 
 
-def failed_copies(ctx: AppContext, stuck: PipelineJob) -> list[str]:
-    """The hash and the name of every copy of the same that came to nothing."""
+def failed_copies(ctx: AppContext, stuck: PipelineJob) -> tuple[list[str], list[str]]:
+    """The hash and the name of every copy of the same that came to nothing, and the
+    same without the copies that never started, which can still be good."""
     jobs = [
         job
         for job in ctx.store.list_jobs_for_title(stuck.media_type, stuck.tmdb_id)
@@ -42,15 +47,31 @@ def failed_copies(ctx: AppContext, stuck: PipelineJob) -> list[str]:
         # What was only called off did not fail.
         or (job.status is JobStatus.DELETED and job.id in replaced)
     ]
-    marks = [m for job in failed for m in (job.torrent_hash or job.deleted_hash, job.release_name)]
+    return _marks(failed), _marks(job for job in failed if not never_started(job))
+
+
+def _marks(jobs: Iterable[PipelineJob]) -> list[str]:
+    marks = [m for job in jobs for m in (job.torrent_hash or job.deleted_hash, job.release_name)]
     return list(dict.fromkeys(mark for mark in marks if mark))[:_FAILED_MAX]
+
+
+async def _best(
+    search: CopySearch, quality: ReleaseQuality, excluded: Iterable[list[str]]
+) -> dict[str, Any] | None:
+    for exclude in excluded:
+        for fallback in (False, True):
+            found = await search.pick(fallback=fallback, quality=quality, exclude=exclude)
+            if found is not None:
+                return found
+    return None
 
 
 async def try_another_copy(
     ctx: AppContext, asker: Asker, stuck: PipelineJob, *, title: str
 ) -> PipelineJob:
     """Its replacement. A general user stays within their limits."""
-    known, year = await resolve_title_year(ctx.torrent, stuck.media_type, stuck.tmdb_id)
+    known, found_year = await resolve_title_year(ctx.torrent, stuck.media_type, stuck.tmdb_id)
+    year = found_year or None  # TMDB has no date for some movies
     request = BestDownloadRequest(
         media_type=stuck.media_type,
         tmdb_id=stuck.tmdb_id,
@@ -71,20 +92,20 @@ async def try_another_copy(
         and ctx.watchlist.movie_jobs(stuck.tmdb_id).cam_job_id == stuck.id
     )
     quality = ReleaseQuality.CAPTURE if is_cam else ReleaseQuality.HOME
-    exclude = failed_copies(ctx, stuck)
-    found = await search.pick(fallback=False, quality=quality, exclude=exclude)
-    if found is None:
-        found = await search.pick(fallback=True, quality=quality, exclude=exclude)
+    all_failed, surely_bad = failed_copies(ctx, stuck)
+    excluded = [all_failed] if all_failed == surely_bad else [all_failed, surely_bad]
+    found = await _best(search, quality, excluded)
     if found is None:
         raise NoOtherCopyError
     size = pick_size(found)
     if asker.id is not None and ctx.limits.apply_to(asker.id):
-        counted = (stuck.size_bytes or 0) if stuck.torrent_hash else 0
-        more = max(size - counted, 0)
-        if await ctx.limits.passed_by(asker.id, stuck.media_type, stuck.tmdb_id, more):
+        passed = await ctx.limits.passed_by(
+            asker.id, stuck.media_type, stuck.tmdb_id, size, replaces=stuck
+        )
+        if passed is not None:
             raise OtherCopyTooLargeError
     return await redo_job(
-        # It may have been dealt with during the search.
+        # It may have been dealt with, or have recovered, during the search.
         ctx.store.get_job_by_id(stuck.id),
         pick_request(found, media_type=stuck.media_type, tmdb_id=stuck.tmdb_id),
         store=ctx.store,
@@ -93,4 +114,6 @@ async def try_another_copy(
         jellyfin=ctx.jellyfin,
         size_bytes=size,
         is_users_try=not asker.is_admin,
+        is_capture=is_cam,
+        only_stuck=True,
     )

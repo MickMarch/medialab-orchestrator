@@ -28,6 +28,7 @@ from medialab_contracts import (
     NoticeView,
     NotificationKind,
     PendingNotice,
+    PersonState,
     Role,
 )
 
@@ -228,7 +229,11 @@ class NoticeStore:
                     """A general user hears about their own, an admin about whose it is.
                     Who has no account hears about everything."""
                     reader = people.get(discord_user_id)
-                    if reader is None or reader.id == job.added_by:
+                    if reader is None:
+                        return text
+                    if not reader.is_enabled or reader.state is not PersonState.APPROVED:
+                        return None
+                    if reader.id == job.added_by:
                         return text
                     if reader.role is not Role.ADMIN:
                         return None
@@ -360,6 +365,12 @@ class NoticeStore:
             ).fetchall()
             for row in rows:
                 if detail is NoticeDetail.OFF and row["kind"] in _SILENCED_BY_OFF:
+                    continue
+                if row["kind"] == NoticeKind.ATTENTION.value and not (
+                    self._household.is_admin_on_discord(cur, row["recipient_id"])
+                ):
+                    # No admin anymore since it was written.
+                    cur.execute("DELETE FROM notice_message WHERE id = ?", (row["id"],))
                     continue
                 content = self._content(cur, row, detail)
                 nonce = row["nonce"] if content == row["content"] else _new_nonce()

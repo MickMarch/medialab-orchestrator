@@ -25,6 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Retrying a download that was not complete put the unfinished file into the library. It now goes on downloading, or says that the torrent is gone (MickMarch/medialab#263).
+- Names and titles in Discord messages are shown as they are written, on one line: a name could hold a link that reads as something else (MickMarch/medialab#263).
+- Whose account is switched off in Jellyfin gets no more "ready to watch" messages (MickMarch/medialab#263).
+- Another copy of a cinema recording is still known as one (MickMarch/medialab#263).
+- Lists of downloads wait at most a few seconds for the progress of downloads that run (MickMarch/medialab#263).
 
 ## [2.22.0] - 2026-12-30
 

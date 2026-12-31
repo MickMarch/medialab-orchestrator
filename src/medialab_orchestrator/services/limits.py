@@ -18,7 +18,7 @@ from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, index_transfers
 from medialab_orchestrator.services.storage import BYTES_PER_GB
-from medialab_orchestrator.store import JobStore
+from medialab_orchestrator.store import JobStore, PipelineJob
 from medialab_orchestrator.store.household import HouseholdStore
 from medialab_orchestrator.store.limit_requests import LimitRequest, LimitRequestStore
 
@@ -42,16 +42,27 @@ class Limits:
         return owner_id is not None and self._people.role_of(owner_id) is not Role.ADMIN
 
     async def passed_by(
-        self, owner_id: str, media_type: MediaType, tmdb_id: int, size_bytes: int
+        self,
+        owner_id: str,
+        media_type: MediaType,
+        tmdb_id: int,
+        size_bytes: int,
+        *,
+        replaces: PipelineJob | None = None,
     ) -> LimitReason | None:
         """The limit that this download would pass, if any. Create its job without
-        waiting for anything else, so that the next one counts it."""
+        waiting for anything else, so that the next one counts it. The one it
+        ``replaces`` was counted already: whole for the title, and for the disk only
+        what it would still have taken."""
         transfers = await self._transfers()
         free = await asyncio.to_thread(_free_bytes)
         added = self._store.bytes_added(owner_id, media_type, tmdb_id)
-        if added + size_bytes > int(config.limit_request_gb) * BYTES_PER_GB:
+        old_hash = replaces.torrent_hash if replaces is not None else None
+        counted = (replaces.size_bytes or 0) if replaces is not None and old_hash else 0
+        if added + max(size_bytes - counted, 0) > int(config.limit_request_gb) * BYTES_PER_GB:
             return LimitReason.SIZE
-        left = None if free is None else free - self._still_to_come(transfers) - size_bytes
+        others = {key: value for key, value in transfers.items() if key != old_hash}
+        left = None if free is None else free - self._still_to_come(others) - size_bytes
         if left is not None and left < int(config.limit_free_disk_gb) * BYTES_PER_GB:
             return LimitReason.DISK
         return None

@@ -57,6 +57,14 @@ TOLD_AFTER = timedelta(hours=24)
 """When an admin hears about a stuck download that its owner does nothing about."""
 LIBRARY_EVERY = timedelta(minutes=15)
 
+_SAME = {
+    AttentionAction.ALLOW: AttentionAction.ADD_REST,
+    AttentionAction.ADD_REST: AttentionAction.ALLOW,
+    AttentionAction.DECLINE: AttentionAction.LEAVE,
+    AttentionAction.LEAVE: AttentionAction.DECLINE,
+}
+"""The button of one item gets another name once part of the title was added."""
+
 _STILL_STUCK = frozenset({JobStatus.FAILED, JobStatus.NEEDS_ATTENTION})
 
 
@@ -84,7 +92,7 @@ async def act(
         ctx.coming_up.forget()
         items = await attention_for(ctx, asker)
         item = next((i for i in items if i.id == item_id), None)
-        if item is None or action not in item.actions:
+        if item is None or not {action, _SAME.get(action)} & set(item.actions):
             raise _taken_care_of()
         if action in ATTENTION_CHOICES:
             raise _conflict("This needs a choice first.")

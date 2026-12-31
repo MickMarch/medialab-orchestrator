@@ -175,6 +175,7 @@ CREATE INDEX IF NOT EXISTS idx_pipeline_job_status ON pipeline_job (status);
 # immutable after insert, so they are excluded to keep updates safe.
 _UPDATABLE_COLUMNS = frozenset(
     {
+        "tries",
         "release_name",
         "media_type",
         "tmdb_id",
@@ -519,6 +520,11 @@ class JobStore:
                 ),
             ).fetchone()
         return _row_to_job(row) if row is not None else None
+
+    def drop_unsubmitted(self, job_id: str) -> None:
+        """Forget a job that was made for a download which is not needed after all."""
+        with self._cursor() as cur:
+            cur.execute("DELETE FROM pipeline_job WHERE id = ? AND torrent_hash IS NULL", (job_id,))
 
     def release_path(self, path: str, owner_id: str) -> None:
         """Take ``path`` from every job but ``owner_id``: it was free when that one

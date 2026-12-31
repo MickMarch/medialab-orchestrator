@@ -207,9 +207,11 @@ def _stuck(view: _View, item: AttentionItem, job: PipelineJob) -> tuple[str, lis
         if is_with_admin(job, view.marks.get(item.id)):
             return f"{text} {admin_text(view.admin)}", []
         return text, [AttentionAction.TRY_ANOTHER, AttentionAction.ASK_ADMIN]
-    actions = []
+    actions: list[AttentionAction] = []
     if can_try_another(job):
-        actions = [AttentionAction.TRY_ANOTHER, AttentionAction.CHOOSE_VERSION]
+        actions.append(AttentionAction.TRY_ANOTHER)
+    if job.tmdb_id and is_redoable(job):
+        actions.append(AttentionAction.CHOOSE_VERSION)
     if job.torrent_hash and item.cause is not AttentionCause.TORRENT_GONE:
         # A download that is complete needs no other copy.
         first = 0 if item.cause in _PLACING_CAUSES or not actions else 1

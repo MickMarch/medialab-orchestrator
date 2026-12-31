@@ -78,12 +78,12 @@ class AttentionStore:
         }
 
     def keep(self, open_ids: Collection[str]) -> dict[str, Mark]:
-        """Remember these, and forget every other: one that comes back is new."""
+        """Remember these, and forget every other: one that comes back is new. An item
+        can be off the list for as long as somebody deals with it."""
         with self._jobs.transaction() as cur:
             known = {row["id"] for row in cur.execute("SELECT id FROM attention_item")}
-            cur.executemany(
-                "DELETE FROM attention_item WHERE id = ?", [(i,) for i in known - set(open_ids)]
-            )
+            gone = known - set(open_ids) - self.being_handled
+            cur.executemany("DELETE FROM attention_item WHERE id = ?", [(i,) for i in gone])
             self._remember(cur, set(open_ids) - known)
         return self.marks()
 

@@ -4,7 +4,19 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from household_helpers import ALEX, BEST, DISCORD, DUNE, KIM, SAM, SHOW, account, refused, stuck_job
+from household_helpers import (
+    ALEX,
+    BEST,
+    DISCORD,
+    DUNE,
+    KIM,
+    SAM,
+    SHOW,
+    Usage,
+    account,
+    refused,
+    stuck_job,
+)
 from medialab_contracts import (
     AttentionAction,
     FollowLevel,
@@ -26,7 +38,12 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
-from medialab_orchestrator.services.attention import TORRENT_GONE_MESSAGE, download_error_message
+from medialab_orchestrator.services import limits as limits_module
+from medialab_orchestrator.services.attention import (
+    TORRENT_GONE_MESSAGE,
+    download_error_message,
+    not_submitted_message,
+)
 from medialab_orchestrator.services.attention_desk import (
     TOLD_AFTER,
     act,
@@ -59,7 +76,9 @@ def press(call, item_id: str, action: str, who=SAM):
     return call(who, "POST", f"/attention/{item_id}/{action}")
 
 
-def show_job(home, owner=ALEX, *, error=STALLED, season=2, episode=6, torrent_hash="1" * 40):
+def show_job(
+    home, owner=ALEX, *, error=STALLED, season=2, episode=6, torrent_hash="1" * 40, size=5
+):
     job = home.store.create_job(
         release_name="Severance.S02E06.1080p.BAD",
         media_type=MediaType.SHOW,
@@ -68,7 +87,7 @@ def show_job(home, owner=ALEX, *, error=STALLED, season=2, episode=6, torrent_ha
         episode=episode,
         torrent_hash=torrent_hash,
         added_by=owner,
-        size_bytes=5 * BYTES_PER_GB,
+        size_bytes=size * BYTES_PER_GB,
     )
     return home.store.update_job(
         job.id, status=JobStatus.NEEDS_ATTENTION, last_error=error, resolved_title="Severance"
@@ -224,6 +243,18 @@ def test_another_copy_stays_within_the_limits(call, home, finds):
     assert press(call, f"job-{job.id}", "try_another").is_success
 
 
+def test_a_download_that_is_gone_frees_no_space(call, home, finds, mocker):
+    """Nothing of it was still to come, so the new one needs all of its size."""
+    mocker.patch.object(
+        limits_module.shutil, "disk_usage", return_value=Usage(0, 0, 60 * BYTES_PER_GB)
+    )
+    job = show_job(home, error=TORRENT_GONE_MESSAGE, size=50)
+    finds(50)
+    answer = press(call, f"job-{job.id}", "try_another", ALEX).json()["text"]
+    assert answer.startswith("The only other copy is larger than you may add.")
+    home.torrent.download.assert_not_awaited()
+
+
 def test_another_recording_for_a_recording(call, home):
     job = stuck_job(home, ALEX)
     home.watchlist.add(MediaType.MOVIE, DUNE, WatchlistAddRequest(title="Dune"), added_by=ALEX)
@@ -231,6 +262,76 @@ def test_another_recording_for_a_recording(call, home):
     note_submitted(home.watchlist, job, is_capture=True)
     press(call, f"job-{job.id}", "try_another")
     assert home.torrent.pick_torrent.await_args.kwargs["quality"] is ReleaseQuality.CAPTURE
+
+
+def test_a_recording_stays_one_after_a_try(call, home):
+    job = stuck_job(home, ALEX)
+    home.watchlist.add(MediaType.MOVIE, DUNE, WatchlistAddRequest(title="Dune"), added_by=ALEX)
+    home.watchlist.follow_movie(DUNE, MovieFollowRequest(level=FollowLevel.DOWNLOAD))
+    note_submitted(home.watchlist, job, is_capture=True)
+    home.torrent.download.return_value = {"torrent_hash": "2" * 40}
+    assert press(call, f"job-{job.id}", "try_another").is_success
+    jobs = home.watchlist.movie_jobs(DUNE)
+    assert jobs.job_id == jobs.cam_job_id != job.id
+
+
+@pytest.mark.parametrize("when", ["search", "files"])
+@pytest.mark.parametrize("now", [JobStatus.DONE, JobStatus.DOWNLOADING])
+async def test_a_download_that_recovers_meanwhile_is_left_alone(home, mocker, when, now):
+    job = show_job(home)
+    follow_show(home)
+    best = home.torrent.pick_torrent.return_value
+
+    def recovers():
+        placed = ["/x/a.mkv"] if now is JobStatus.DONE else []
+        home.store.update_job(job.id, status=now, last_error=None, placed_paths=placed)
+
+    async def pick(*_, **__):
+        if when == "search":
+            recovers()
+        else:
+            asyncio.get_running_loop().call_soon(recovers)
+        return best
+
+    home.torrent.pick_torrent.side_effect = pick
+    if when == "files":
+        await home.store.files_lock.acquire()
+        asyncio.get_running_loop().call_later(0.05, home.store.files_lock.release)
+    with pytest.raises(AppException) as refusal:
+        await act(home, EMERGENCY, f"job-{job.id}", AttentionAction.TRY_ANOTHER)
+    assert refusal.value.status_code == 409
+    [left] = home.store.list_jobs()
+    assert (left.id, left.status) == (job.id, now)
+    home.torrent.download.assert_not_awaited()
+
+
+def test_a_copy_that_never_started_can_still_be_good(call, home):
+    """Without the VPN nothing starts, however often it is tried."""
+    job = show_job(home, torrent_hash=None, error=not_submitted_message("no VPN"))
+    best = home.torrent.pick_torrent.return_value
+
+    async def only_one(*_, exclude, **__):
+        return None if "Severance.S02E06.1080p.BAD" in exclude else best
+
+    home.torrent.pick_torrent.side_effect = only_one
+    home.torrent.download.side_effect = AppException(502, ErrorCode.DOWNSTREAM_UNAVAILABLE, "no")
+    assert press(call, f"job-{job.id}", "try_another", ALEX).status_code == 502
+    [again] = [j for j in home.store.list_jobs() if j.status is not JobStatus.DELETED]
+    assert again.tries == 0
+    assert "try_another" in ours(call, ALEX)[0]["actions"]
+
+
+def test_a_movie_without_a_date(call, home, mocker):
+    mocker.patch(
+        "medialab_orchestrator.services.another_copy.resolve_title_year", return_value=("Dune", 0)
+    )
+    press(call, f"job-{stuck_job(home, ALEX).id}", "try_another")
+    assert home.torrent.pick_torrent.await_args.kwargs["year"] is None
+
+
+def test_a_whole_show_can_be_chosen_by_hand(call, home):
+    show_job(home, season=None, episode=None, error=TORRENT_GONE_MESSAGE)
+    assert ours(call)[0]["actions"] == ["choose_version", "give_up"]
 
 
 async def test_two_presses_at_once_do_it_once(home):
@@ -280,6 +381,9 @@ def test_trying_again_never_places_half_a_file(call, home, progress, status):
     after = home.store.get_job_by_id(job.id)
     assert after.status.value == status
     home.torrent.remove_transfer.assert_not_awaited()
+    if not progress:
+        assert call(SAM, "POST", f"/jobs/{job.id}/retry").status_code == 409
+        assert home.store.get_job_by_id(job.id).last_error == TORRENT_GONE_MESSAGE
     if progress:
         home.torrent.resume_transfer.assert_awaited_once_with("1" * 40)
     else:
@@ -361,7 +465,7 @@ def test_over_the_limit(call, home, finds):
         "Alex wants Dune, 120 GB. That is more than they may add without asking."
     )
     assert item["actions"] == ["allow", "decline"]
-    assert press(call, item["id"], "allow").json()["text"] == "Dune is being added."
+    assert press(call, item["id"], "add_rest").json()["text"] == "Dune is being added."
     assert press(call, item["id"], "allow").status_code == 409
     assert home.torrent.download.await_count == 1
 
@@ -491,6 +595,19 @@ async def test_what_comes_back_is_told_again(sam_on_discord):
     assert text.splitlines() == ["Severance S2 E6 is stuck."] * 2
 
 
+async def test_it_is_not_told_again_while_somebody_deals_with_it(sam_on_discord):
+    home = sam_on_discord
+    show_job(home, SAM)
+    await tell_admins(home)
+    [item_id] = home.attention.marks()
+    home.attention.being_handled.add(item_id)
+    home.attention.keep([])
+    assert home.attention.marks()[item_id].is_told
+    home.attention.being_handled.clear()
+    home.attention.keep([])
+    assert home.attention.marks() == {}
+
+
 async def test_no_name_or_title_at_discreet(sam_on_discord):
     home = sam_on_discord
     show_job(home, SAM)
@@ -515,6 +632,36 @@ async def test_it_waits_until_an_admin_can_be_told(home, mocker):
     connect(home, SAM, DISCORD)
     await tell_admins(home)
     assert len(messages(home)) == 1
+
+
+@pytest.mark.parametrize("change", ["role", "discord", "account"])
+async def test_who_is_no_admin_anymore_gets_nothing_that_waited(sam_on_discord, change):
+    home = sam_on_discord
+    home.household.people.set_role(ALEX, Role.ADMIN)
+    show_job(home, None)
+    await tell_admins(home)
+    if change == "role":
+        home.household.people.set_role(SAM, Role.GENERAL)
+    elif change == "discord":
+        home.household.people.connect_discord(SAM, None)
+    else:
+        home.household.people.follow_accounts(
+            [account(ALEX, "alex"), account(SAM, "sam", is_enabled=False)]
+        )
+        assert DISCORD not in ready(home, ALEX)
+    assert DISCORD not in [recipient for recipient, _ in messages(home)]
+
+
+async def test_a_name_cannot_hold_a_link(sam_on_discord):
+    home = sam_on_discord
+    home.household.people.rename(ALEX, "[Sign in](https://x.test)\n**medialab**")
+    home.household.people.set_role(ALEX, Role.ADMIN)
+    show_job(home, ALEX)
+    await tell_admins(home)
+    [text] = [text for recipient, text in messages(home) if recipient == DISCORD]
+    assert text == (
+        r"\[Sign in\](https://x.test) \*\*medialab\*\* needs you: Severance S2 E6 is stuck."
+    )
 
 
 def ready(home, owner) -> dict[str, str]:
