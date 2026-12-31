@@ -99,6 +99,7 @@ class CopySearch:
             resolution=self.resolution,
             title=title,
             year=self.year,
+            tmdb_id=self.request.tmdb_id,
             fallback=fallback,
             **more,
         )

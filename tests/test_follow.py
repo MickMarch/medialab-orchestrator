@@ -315,7 +315,23 @@ class TestTick:
             min_seeders=MIN_SEEDERS,
             absolute=None,
             prefer_multi_audio=False,
+            aired=TODAY - timedelta(days=20),
+            title=TITLE,
+            year=2008,
+            tmdb_id=SHOW_ID,
         )
+
+    async def test_a_pack_is_checked_against_the_first_day_of_its_season(
+        self, poller: FollowPoller, torrent_client
+    ):
+        torrent_client.series_episodes.return_value = _listing(
+            _episode(1, 1, 90), _episode(1, 2, 80)
+        )
+        await poller.tick()
+        asked = torrent_client.pick_torrent.await_args_list[0].kwargs
+        assert "episode" not in asked
+        assert (asked["title"], asked["year"], asked["tmdb_id"]) == (TITLE, 2008, SHOW_ID)
+        assert asked["aired"] == TODAY - timedelta(days=90)
 
     async def test_an_airing_season_never_asks_for_a_pack(
         self, poller: FollowPoller, torrent_client, watchlist: WatchlistStore
@@ -529,7 +545,7 @@ class TestAdded:
         self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore
     ) -> None:
         torrent_client.pick_torrent = AsyncMock(
-            side_effect=lambda title, *, season, episode, **_: _pick(season, episode)
+            side_effect=lambda query, *, season, episode, **_: _pick(season, episode)
         )
         checks = (poller.check_show(followed), poller.check_show(followed))
         assert await asyncio.gather(*checks) == [["S01E01", "S01E02"], ["S02E01"]]
