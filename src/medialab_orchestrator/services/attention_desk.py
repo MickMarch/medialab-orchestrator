@@ -13,7 +13,6 @@ from fastapi import status as fastapi_status
 from medialab_contracts import (
     ATTENTION_CHOICES,
     AttentionAction,
-    AttentionCause,
     AttentionItem,
     AttentionKind,
     AttentionResult,
@@ -49,7 +48,7 @@ from medialab_orchestrator.services.attention_items import (
     only_admin,
     scoped_title,
 )
-from medialab_orchestrator.services.dismiss import dismiss_job
+from medialab_orchestrator.services.dismiss import stop_and_dismiss
 from medialab_orchestrator.services.household import EMERGENCY, Asker, admin_only
 from medialab_orchestrator.services.movies import movie_stage, retry
 from medialab_orchestrator.services.redo import delete_stuck
@@ -212,10 +211,9 @@ async def _delete(ctx: AppContext, job: PipelineJob) -> None:
 
 async def _give_up(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     if item.kind is AttentionKind.STUCK_DOWNLOAD:
-        job = dismiss_job(_job(ctx, item), store=ctx.store, watchlist=ctx.watchlist)
-        if item.cause is AttentionCause.NOBODY_SHARES and job.torrent_hash:
-            # It still runs, and would go into the library if it ever finished.
-            await ctx.torrent.remove_transfer(job.torrent_hash, delete_files=True)
+        await stop_and_dismiss(
+            _job(ctx, item), store=ctx.store, watchlist=ctx.watchlist, torrent=ctx.torrent
+        )
     if item.media_type is MediaType.MOVIE:
         _stop_looking_for(ctx, item.tmdb_id)
     ctx.attention.forget(item.id)

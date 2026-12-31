@@ -149,8 +149,15 @@ async def redo_job(
         )
     watchlist.repoint_submission(old.id, replacement.id, is_capture=is_capture)
     deletion = DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin)
+    is_deleted_here = not only_stuck
+
+    def is_still_stuck(job: PipelineJob) -> bool:
+        nonlocal is_deleted_here
+        is_deleted_here = is_stuck(job)
+        return is_deleted_here
+
     try:
-        after = await deletion.execute(old, only_if=is_stuck if only_stuck else None)
+        after = await deletion.execute(old, only_if=is_still_stuck if only_stuck else None)
     except (AppException, OSError) as exc:
         app_logger.warning("Redo of %s: deleting the original failed: %s", old.id, exc)
         raise AppException(
@@ -161,6 +168,13 @@ async def redo_job(
                 "Retry the redo."
             ),
         ) from exc
+    if after.status is JobStatus.DELETED and not is_deleted_here:
+        # Another redo has the replacement now.
+        raise AppException(
+            status_code=fastapi_status.HTTP_409_CONFLICT,
+            code=ErrorCode.INVALID_INPUT,
+            detail="Already taken care of.",
+        )
     if after.status is not JobStatus.DELETED:
         # It went on while this waited for its turn with the files.
         watchlist.repoint_submission(replacement.id, old.id, is_capture=is_capture)

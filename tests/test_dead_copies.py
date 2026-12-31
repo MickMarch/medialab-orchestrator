@@ -1,9 +1,10 @@
 """A download that nobody shares is replaced, or somebody is asked."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from household_helpers import ALEX, DUNE, SAM, SHOW, found
+from household_helpers import ALEX, DUNE, SAM, SHOW, found, refused
 from medialab_contracts import (
     FollowLevel,
     FollowRequest,
@@ -15,7 +16,9 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.core.config import config
+from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import dead_copies
+from medialab_orchestrator.services.another_copy import find_other_copy, take_its_place
 from medialab_orchestrator.services.attention import (
     NOBODY_SHARES_MESSAGE,
     TORRENT_GONE_MESSAGE,
@@ -191,9 +194,22 @@ async def test_a_copy_over_the_limit_is_not_taken(home, clock, finds):
     home.torrent.download.assert_not_awaited()
 
 
-@pytest.mark.parametrize("why", ["has data", "chosen by hand"])
+@pytest.mark.parametrize("why", ["has data", "chosen by hand", "chosen for a followed show"])
 async def test_what_is_not_thrown_away_by_itself(home, clock, why):
-    job = download(home, picked=None if why == "chosen by hand" else "Bad.S02E06")
+    job = download(home, picked="Bad.S02E06" if why == "has data" else None)
+    if why == "chosen for a followed show":
+        home.store.update_job(job.id, status=JobStatus.DELETED)
+        job = home.store.create_job(
+            release_name="Hand.Chosen",
+            media_type=MediaType.SHOW,
+            tmdb_id=SHOW,
+            season=2,
+            episode=6,
+            torrent_hash=HASH,
+            redo_of=job.id,
+        )
+        home.store.update_job(job.id, status=JobStatus.DOWNLOADING)
+        follow(home, job)
     if why == "has data":
         shares(home, state="stalledDL", progress=0.4, availability=0.4)
     await watched(home, clock)
@@ -290,6 +306,7 @@ async def test_the_searches_stop_after_their_time(home, clock):
     ("changed", "status", "error"),
     [
         ({"idle_seconds": 9}, JobStatus.DOWNLOADING, None),
+        ({"idle_seconds": 2 * 3600}, JobStatus.NEEDS_ATTENTION, NOBODY_SHARES_MESSAGE),
         ({"progress": 1.0, "state": "stalledUP"}, JobStatus.DOWNLOADING, None),
         ({"state": "gone"}, JobStatus.NEEDS_ATTENTION, TORRENT_GONE_MESSAGE),
         ({"idle_seconds": None}, JobStatus.NEEDS_ATTENTION, NOBODY_SHARES_MESSAGE),
@@ -335,6 +352,82 @@ def test_giving_up_stops_the_download(home, call):
     assert call(SAM, "POST", f"/attention/job-{job.id}/give_up").is_success
     assert now(home, job).status is JobStatus.DISMISSED
     home.torrent.remove_transfer.assert_awaited_once_with(HASH, delete_files=True)
+
+
+def test_giving_up_can_be_tried_again_when_the_torrent_stays(home, call):
+    job = flagged(home)
+    home.torrent.remove_transfer.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+    assert not call(SAM, "POST", f"/attention/job-{job.id}/give_up").is_success
+    assert now(home, job).status is JobStatus.NEEDS_ATTENTION
+
+
+@pytest.mark.parametrize("path", ["/jobs/{id}/dismiss", "/jobs/dismiss"])
+def test_dismissing_stops_the_download_too(home, call, path):
+    job = flagged(home)
+    body = {"job_ids": [job.id]} if path == "/jobs/dismiss" else None
+    assert call(SAM, "POST", path.format(id=job.id), json=body).is_success
+    assert now(home, job).status is JobStatus.DISMISSED
+    home.torrent.remove_transfer.assert_awaited_once_with(HASH, delete_files=True)
+
+
+async def test_a_dead_movie_is_replaced(home, clock):
+    job = download(home, season=None, episode=None, picked="Bad.Movie")
+    await watched(home, clock)
+    [new] = live(home)
+    assert (new.redo_of, new.media_type) == (job.id, MediaType.MOVIE)
+
+
+async def test_a_search_that_keeps_breaking_off_asks_in_the_end(home, clock):
+    job = download(home)
+    home.torrent.pick_torrent.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
+    dead = await watched(home, clock)
+    assert now(home, job).status is JobStatus.DOWNLOADING
+    for _ in range(dead_copies.FAILURES_MAX):
+        await dead.check()
+    assert now(home, job).last_error == NOBODY_SHARES_MESSAGE
+    assert home.torrent.pick_torrent.await_count == dead_copies.FAILURES_MAX
+
+
+async def test_what_an_admin_allowed_has_no_limit(home, clock, finds, mocker):
+    download(home)
+    finds(500)
+    mocker.patch.object(home.watchlist, "is_rest_allowed", return_value=True)
+    await watched(home, clock)
+    assert [j.torrent_hash for j in live(home)] == [NEW_HASH]
+
+
+async def test_only_one_of_two_gets_to_replace_it(home):
+    job = flagged(home)
+    copy = await find_other_copy(home, job, title="Severance", owner_id=None)
+    home.store.files_lock = asyncio.Lock()
+    await home.store.files_lock.acquire()
+    both = [asyncio.create_task(take_its_place(home, job, copy)) for _ in range(2)]
+    await asyncio.sleep(0)
+    home.store.files_lock.release()
+    results = await asyncio.gather(*both, return_exceptions=True)
+    assert [isinstance(r, AppException) for r in results] == [False, True]
+    home.torrent.download.assert_awaited_once()
+
+
+async def test_a_dismissed_dead_release_is_not_taken_again(home, clock):
+    old = download(home, torrent_hash="2" * 40)
+    home.store.update_job(old.id, status=JobStatus.DISMISSED, verdict=Verdict.DEAD)
+    download(home)
+    home.torrent.download.return_value = {"torrent_hash": "2" * 40}
+    home.torrent.pick_torrent.side_effect = [found(5) | {"fileUrl": "https://example.com/1"}] + [
+        None
+    ] * 9
+    await watched(home, clock)
+    assert [j.last_error for j in live(home) if j.status is JobStatus.NEEDS_ATTENTION] == [
+        NOBODY_SHARES_MESSAGE
+    ]
+
+
+async def test_nothing_happens_while_a_person_deals_with_it(home, clock):
+    job = download(home)
+    home.attention.being_handled.add(f"job-{job.id}")
+    await watched(home, clock)
+    assert now(home, job).status is JobStatus.DOWNLOADING
 
 
 async def test_one_that_finished_after_all_is_not_dead(home):

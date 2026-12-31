@@ -5,6 +5,7 @@ asked. See ``docs/specs/dead-copies.md``.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from time import monotonic
 from typing import Any
 
@@ -43,6 +44,9 @@ SECONDS_PER_CHECK = 20 * 60.0
 COPIES_MAX = 3
 """After so many dead copies of the same, somebody is asked."""
 
+FAILURES_MAX = 3
+"""After so many searches that broke off, somebody is asked."""
+
 _SECONDS_PER_HOUR = 3600
 _RUNNING_STATES = ACTIVE_DOWNLOAD_STATES | {"forcedMetaDL"}
 _WHOLE_COPY = 1.0
@@ -54,6 +58,12 @@ def _has_no_data_lately(transfer: _Transfer) -> bool:
     limit = int(config.dead_copy_hours) * _SECONDS_PER_HOUR
     idle = transfer.get("idle_seconds")
     return bool(limit) and idle is not None and idle >= limit
+
+
+def _has_data_again(transfer: _Transfer) -> bool:
+    """Whatever the setting says now."""
+    idle = transfer.get("idle_seconds")
+    return is_complete(transfer) or (idle is not None and idle < _SECONDS_PER_HOUR)
 
 
 def is_dead(transfer: _Transfer) -> bool:
@@ -75,6 +85,8 @@ class DeadCopies:
         self._seen: dict[str, float] = {}
         """Seconds that each job was seen dead, without a break."""
         self._last_check: float | None = None
+        self._failures: Counter[str] = Counter()
+        """Searches in a row that broke off, by job."""
 
     async def run(self) -> None:
         """Checks as often as the health poll does."""
@@ -100,13 +112,12 @@ class DeadCopies:
                 seen[job.id] = self._seen[job.id] + passed if job.id in self._seen else 0.0
         self._seen = seen
         until = monotonic() + SECONDS_PER_CHECK
-        for job_id in [i for i, seconds in seen.items() if seconds >= SEEN_FOR_SECONDS]:
+        due = [job_id for job_id, seconds in seen.items() if seconds >= SEEN_FOR_SECONDS]
+        self._failures = Counter({i: n for i, n in self._failures.items() if i in seen})
+        for job_id in sorted(due, key=lambda i: self._failures[i]):
             if monotonic() >= until:
                 return
-            try:
-                await self._deal_with(job_id)
-            except Exception as exc:  # noqa: BLE001 - one bad job must not stop the rest
-                app_logger.warning("Dead download %s not dealt with: %s", job_id, exc)
+            await self._deal_with(job_id)
 
     def _passed_since_last_check(self) -> float:
         """Not more than was watched: the computer can have slept."""
@@ -130,9 +141,7 @@ class DeadCopies:
         """It was flagged, and still runs."""
         if transfer is None:
             self._ctx.store.update_job(job.id, last_error=TORRENT_GONE_MESSAGE)
-        elif is_complete(transfer) or (
-            transfer.get("idle_seconds") is not None and not _has_no_data_lately(transfer)
-        ):
+        elif _has_data_again(transfer):
             self._ctx.store.update_job(
                 job.id, status=JobStatus.DOWNLOADING, last_error=None, verdict=None
             )
@@ -142,19 +151,36 @@ class DeadCopies:
         self._ctx.coming_up.forget()
 
     async def _deal_with(self, job_id: str) -> None:
+        """Not while a person does, nor the other way around."""
+        item_id = f"job-{job_id}"
+        handled = self._ctx.attention.being_handled
+        if item_id in handled:
+            return
+        handled.add(item_id)
+        try:
+            await self._replace_or_ask(job_id)
+        except Exception as exc:  # noqa: BLE001 - one bad job must not stop the rest
+            app_logger.warning("Dead download %s not dealt with: %s", job_id, exc)
+            self._failures[job_id] += 1
+        finally:
+            handled.discard(item_id)
+
+    async def _replace_or_ask(self, job_id: str) -> None:
         """The searches before it took a while, so it is looked at afresh."""
         job, transfer = await self._still_dead(job_id)
         if transfer is None:
             return
+        if self._failures[job_id] >= FAILURES_MAX or not self._may_replace(job, transfer):
+            self._flag(job)
+            return
         is_whole = job.media_type is MediaType.SHOW and job.episode is None
-        if self._may_replace(job, transfer):
-            if self._can_search(job) and await self._replace(job):
-                return
-            if is_whole and is_fetched_by_follow(self._ctx, job):
-                if (await self._still_dead(job_id))[1] is not None:
-                    await self._go_on_in_parts(job)
-                return
-        if (await self._still_dead(job_id))[1] is not None:
+        if self._can_search(job) and await self._replace(job):
+            return
+        if (await self._still_dead(job_id))[1] is None:
+            return
+        if is_whole and is_fetched_by_follow(self._ctx, job):
+            await self._go_on_in_parts(job)
+        else:
             self._flag(job)
 
     async def _still_dead(self, job_id: str) -> tuple[PipelineJob, _Transfer | None]:
@@ -166,7 +192,11 @@ class DeadCopies:
 
     def _may_replace(self, job: PipelineJob, transfer: _Transfer) -> bool:
         """Never what a person chose or kept waiting for, nor what has data."""
-        is_own_pick = job.picked_name is not None or is_fetched_by_follow(self._ctx, job)
+        is_own_pick = job.picked_name is not None or (
+            # Auto-download did not write down its picks before. A version that a
+            # person chose instead took the place of one.
+            job.redo_of is None and is_fetched_by_follow(self._ctx, job)
+        )
         has_data = float(transfer.get("progress") or 0) > 0
         return is_own_pick and not has_data and job.wait_until is None
 

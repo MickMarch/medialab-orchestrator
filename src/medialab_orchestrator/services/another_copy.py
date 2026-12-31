@@ -84,7 +84,8 @@ async def try_another_copy(
 async def find_other_copy(
     ctx: AppContext, stuck: PipelineJob, *, title: str, owner_id: str | None
 ) -> OtherCopy:
-    """The best one that did not fail before, within the limits of ``owner_id``."""
+    """The best one that did not fail before, within the limits of ``owner_id``
+    unless an admin allowed the rest of the title."""
     known, found_year = await resolve_title_year(ctx.torrent, stuck.media_type, stuck.tmdb_id)
     year = found_year or None  # TMDB has no date for some movies
     request = BestDownloadRequest(
@@ -114,7 +115,8 @@ async def find_other_copy(
     if found is None:
         raise NoOtherCopyError
     size = pick_size(found)
-    if owner_id is not None and ctx.limits.apply_to(owner_id):
+    is_allowed = ctx.watchlist.is_rest_allowed(stuck.media_type, stuck.tmdb_id)
+    if owner_id is not None and not is_allowed and ctx.limits.apply_to(owner_id):
         passed = await ctx.limits.passed_by(
             owner_id, stuck.media_type, stuck.tmdb_id, size, replaces=stuck
         )

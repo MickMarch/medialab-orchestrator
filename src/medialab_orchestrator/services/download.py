@@ -219,7 +219,10 @@ def _owner(store: JobStore, torrent_hash: str) -> PipelineJob | None:
 
 def _verdict_before(store: JobStore, job: PipelineJob, torrent_hash: str) -> Verdict | None:
     """Why a release that medialab chose again was no good before."""
-    if job.picked_name is None or _owner(store, torrent_hash) is not None:
+    if job.picked_name is None:
+        return None
+    owner = _owner(store, torrent_hash)
+    if owner is not None and owner.status is not JobStatus.DISMISSED:
         return None
     return next(
         (

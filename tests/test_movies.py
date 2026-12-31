@@ -38,7 +38,7 @@ from medialab_orchestrator.services.movies import (
 )
 from medialab_orchestrator.services.notify import Arrival
 from medialab_orchestrator.services.rename import is_certainly_cam
-from medialab_orchestrator.store import JobStatus, ReplacedFile
+from medialab_orchestrator.store import JobStatus, ReplacedFile, Verdict
 from medialab_orchestrator.store.watchlist import MovieJobs
 
 DUNE = 438631
@@ -958,3 +958,17 @@ def test_a_changed_follow_still_says_what_is_in_the_library(
         media_type=MediaType.MOVIE, tmdb_ids=[DUNE]
     )
     assert app_client.post(f"{BASE}/follow/{action}").json()["in_library"] is True
+
+
+async def test_a_movie_nobody_shared_is_left_out_the_next_time(
+    movies, follow, store, torrent_client
+):
+    follow()
+    await movies.check(DUNE)
+    [job] = store.list_jobs()
+    assert job.picked_name == HOME_NAME
+    store.update_job(job.id, status=JobStatus.DISMISSED, verdict=Verdict.DEAD)
+    movies.wake()
+    retry(movies._watchlist, store, DUNE)
+    await movies.check(DUNE)
+    assert HOME_NAME in torrent_client.pick_torrent.await_args.kwargs["exclude"]

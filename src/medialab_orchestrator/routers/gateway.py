@@ -38,7 +38,7 @@ from medialab_orchestrator.services.deletion import (
     refused_plan,
     with_every_file,
 )
-from medialab_orchestrator.services.dismiss import dismiss_job
+from medialab_orchestrator.services.dismiss import stop_and_dismiss
 from medialab_orchestrator.services.download import create_submitted_job, submit_job
 from medialab_orchestrator.services.household import Asker, admin_only
 from medialab_orchestrator.services.metadata import known_title
@@ -323,7 +323,9 @@ async def bulk_dismiss(
             results.append(JobDismissResultView(job_id=job_id, job=None, error=UNKNOWN_JOB_REFUSAL))
             continue
         try:
-            dismissed = dismiss_job(job, store=ctx.store, watchlist=ctx.watchlist)
+            dismissed = await stop_and_dismiss(
+                job, store=ctx.store, watchlist=ctx.watchlist, torrent=ctx.torrent
+            )
         except AppException as exc:
             results.append(
                 JobDismissResultView(job_id=job_id, job=JobView.from_job(job), error=exc.detail)
@@ -346,7 +348,9 @@ async def bulk_dismiss(
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def dismiss(request: Request, job_id: str, ctx: AppContext = Depends(get_context)) -> JobView:
-    job = dismiss_job(_job_or_404(ctx, job_id), store=ctx.store, watchlist=ctx.watchlist)
+    job = await stop_and_dismiss(
+        _job_or_404(ctx, job_id), store=ctx.store, watchlist=ctx.watchlist, torrent=ctx.torrent
+    )
     return JobView.from_job(job)
 
 
