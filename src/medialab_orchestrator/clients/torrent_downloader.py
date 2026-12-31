@@ -61,8 +61,11 @@ _QUERY_FALSE = "false"
 
 
 _PICK_WAIT_SECONDS = 300.0
-"""A pick searches several spellings, each for up to the search timeout. Giving
-up sooner would stop a show at the same place on every check."""
+_PICK_SEARCHES_MAX = 6
+_PICK_MARGIN_SECONDS = 60.0
+"""A pick searches up to three patterns for each of two spellings, each for up to
+the search timeout. Giving up sooner would stop a show at the same place on
+every check."""
 
 
 class TorrentDownloaderClient(DownstreamClient):
@@ -277,7 +280,10 @@ class TorrentDownloaderClient(DownstreamClient):
             f"{API_PREFIX}/search/torrents/pick",
             params=params,
             accept=(_NOT_FOUND,),
-            wait_seconds=_PICK_WAIT_SECONDS,
+            wait_seconds=max(
+                _PICK_WAIT_SECONDS,
+                (timeout_seconds or 0) * _PICK_SEARCHES_MAX + _PICK_MARGIN_SECONDS,
+            ),
         )
 
     async def download(self, *, source_url: str, media_type: MediaType, tmdb_id: int) -> Any:

@@ -26,6 +26,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import PurePosixPath
+from time import monotonic
 from typing import Any
 
 from medialab_contracts import (
@@ -79,6 +80,9 @@ from medialab_orchestrator.store.watchlist import (
 PAUSED_POLL_RECHECK_SECONDS = 60.0
 # Before a show whose check failed is looked at again.
 RETRY_CHECK_SECONDS = 600.0
+# How long one check goes on starting searches for a show, so that one of which
+# little can be found does not hold up the others. The next check goes on from there.
+LOOK_SECONDS_PER_CHECK = 1200.0
 SPECIALS_SEASON = 0
 # TMDB's words for a show that gets no more episodes.
 _ENDED_STATUSES = frozenset({"Ended", "Canceled"})
@@ -408,6 +412,8 @@ class FollowPoller:
         self._retries: dict[int, asyncio.TimerHandle] = {}
         self._woken: asyncio.Event | None = None
         self._checking: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # When an episode was last looked for in vain.
+        self._missed: dict[tuple[int, int, int], float] = {}
         self.copies = LibraryCopies(
             store=store,
             watchlist=watchlist,
@@ -633,7 +639,21 @@ class FollowPoller:
         """The whole series where it qualifies, else season by season in air
         order: the pack where the season qualifies and was not looked for
         before, otherwise the episodes one at a time. A pack counts as one
-        submission against the per-tick cap."""
+        submission against the per-tick cap. What was looked for in vain before
+        goes last, and no search is started once the time is up."""
+        until = monotonic() + LOOK_SECONDS_PER_CHECK
+        missed_before = dict(self._missed)
+
+        def last_missed(episode: EpisodeState) -> float | None:
+            return missed_before.get((browse.tmdb_id, episode.season, episode.episode))
+
+        def is_over() -> bool:
+            return (
+                len(submitted) >= cap
+                or monotonic() >= until
+                or not self._is_downloaded(browse.tmdb_id)
+            )
+
         cap = int(config.follow_max_submissions_per_tick)
         states = self._watchlist.season_states(browse.tmdb_id)
         count = whole_series_seasons(browse, wanted, submissions, now=now, delay_hours=delay_hours)
@@ -644,8 +664,9 @@ class FollowPoller:
             and await self._try_series(browse, follow, count, submitted)
         ):
             return
+        again: list[EpisodeState] = []
         for season in _seasons_in_order(wanted):
-            if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
+            if is_over():
                 return
             state = states.get(season)
             is_by_episode = state is not None and state.mode is SeasonFollowMode.EPISODES
@@ -658,9 +679,16 @@ class FollowPoller:
             for episode in wanted:
                 if pack_season(episode) != season:
                     continue
-                if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
+                if last_missed(episode) is not None:
+                    again.append(episode)
+                    continue
+                if is_over():
                     return
                 await self._try_episode(browse, follow, episode, submitted, numbering)
+        for episode in sorted(again, key=lambda e: last_missed(e) or 0.0):
+            if is_over():
+                return
+            await self._try_episode(browse, follow, episode, submitted, numbering)
 
     async def _try_episode(
         self,
@@ -685,6 +713,7 @@ class FollowPoller:
             **_identity(browse),
         )
         if result is None:
+            self._missed[browse.tmdb_id, episode.season, episode.episode] = monotonic()
             return
         code = episode_code(season, number)
         # The job keeps the canonical scope, like a manual download, so the

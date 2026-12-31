@@ -297,6 +297,23 @@ class TestTick:
         await poller.tick()
         assert watchlist.looking_for()[SHOW_ID].episodes == []
 
+    async def test_a_check_ends_in_time_and_the_next_goes_on_from_there(
+        self, poller: FollowPoller, torrent_client, mocker
+    ):
+        clock = [1.0]
+        mocker.patch.object(follow_module, "monotonic", lambda: clock[0])
+
+        async def in_vain(*_, **__):
+            clock[0] += follow_module.LOOK_SECONDS_PER_CHECK / 2
+
+        torrent_client.pick_torrent.side_effect = in_vain
+        looked_for = []
+        for _ in range(3):
+            await poller.tick()
+            looked_for.append([c[:2] for c in _pick_calls(torrent_client)])
+            torrent_client.pick_torrent.reset_mock()
+        assert looked_for == [[(1, 1), (1, 2)], [(2, 1), (1, 1)], [(1, 2), (2, 1)]]
+
     async def test_pick_passes_title_scope_resolution_and_seeder_floor(
         self, poller: FollowPoller, torrent_client
     ):

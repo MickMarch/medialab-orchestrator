@@ -172,7 +172,8 @@ What a finished pack turns out not to contain is wanted again, one by one. The
 limits of whoever added the show count at every step; a whole series over them
 goes by season without asking anybody. Each candidate is submitted exactly as
 `POST /download` would. `NO_CANDIDATE` moves on; a downloader error stops that
-show until the next tick.
+show until the next tick. One check starts searches for 20 minutes at most; what
+it did not reach comes first in the next, and what was not found goes last.
 
 ### Movies
 
