@@ -7,20 +7,25 @@ airs from then on unless that is switched off), aired at least
 and never submitted by the follow before (``submitted`` and ``ignored`` both
 block; Retry clears the record). Every tick walks the unpaused follows and
 groups what each wants by season. A complete season nothing has been fetched
-from is asked for as one pack; a missing pack parks the season until the
-user decides. Everything else is asked for episode by episode in air order.
+from is asked for as one pack, and an ended show nothing was fetched from as
+one series first. What is not there in one piece is asked for in smaller ones
+in the same check. Everything else goes episode by episode in air order.
 Every submission goes through the same path as ``POST /download``. A show that
 was just added is looked at without waiting for a tick, and one that takes no
 new episodes leaves the list once everything chosen has arrived. See
-``docs/specs/watchlist.md`` and ``docs/specs/follow-season-packs.md``.
+``docs/specs/watchlist.md``, ``docs/specs/follow-season-packs.md`` and
+``docs/specs/right-show.md``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import PurePosixPath
 from typing import Any
 
 from medialab_contracts import (
@@ -31,6 +36,7 @@ from medialab_contracts import (
     SeasonFollowMode,
     ShowBrowseResponse,
     ShowNumbering,
+    SubmissionState,
     WatchlistItem,
     WatchlistKind,
 )
@@ -49,10 +55,6 @@ from medialab_orchestrator.services.download import (
 )
 from medialab_orchestrator.services.limits import Limits, OverLimitError
 from medialab_orchestrator.services.movies import MovieFollower
-from medialab_orchestrator.services.notify import (
-    pack_not_found_notice,
-    post_discord,
-)
 from medialab_orchestrator.services.numbering import (
     absolute_number,
     fetch_numbering,
@@ -60,7 +62,13 @@ from medialab_orchestrator.services.numbering import (
     release_code,
 )
 from medialab_orchestrator.services.shows import browse_show
-from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store import (
+    JobNotFoundError,
+    JobStatus,
+    JobStore,
+    PipelineJob,
+    WatchlistStore,
+)
 from medialab_orchestrator.store.watchlist import (
     EpisodeKeyTuple,
     LookingFor,
@@ -79,14 +87,10 @@ _ENDED_STATUSES = frozenset({"Ended", "Canceled"})
 Submissions = dict[EpisodeKeyTuple, SubmissionRecord]
 
 
-# Season modes under which the poll asks for the pack.
-_PACK_SEARCH_MODES = frozenset(
-    {
-        SeasonFollowMode.PACK,
-        SeasonFollowMode.PACK_RETRY_TIMEOUT,
-        SeasonFollowMode.PACK_RETRY_SEEDERS,
-    }
-)
+WHOLE_SERIES_CODE = "the whole series"
+WHOLE_SERIES_SEASONS_MIN = 2
+_PLACED_EPISODES = re.compile(r"\bS(\d+)E(\d+)(?:-E(\d+))?(?!.*\bS\d+E\d)")
+"""The episodes a file in the library is named for; the last one, after the title."""
 
 
 def episode_code(season: int, episode: int) -> str:
@@ -107,15 +111,28 @@ class PackProfile:
     timeout_seconds: int
 
 
-def pack_profile(mode: SeasonFollowMode) -> PackProfile:
-    """The standard pack profile, or the one relaxation the user chose."""
-    min_seeders = int(config.follow_pack_minimum_seeders)
-    timeout = int(config.follow_pack_timeout_seconds)
-    if mode is SeasonFollowMode.PACK_RETRY_TIMEOUT:
-        timeout = int(config.follow_pack_retry_timeout_seconds)
-    elif mode is SeasonFollowMode.PACK_RETRY_SEEDERS:
-        min_seeders = int(config.follow_pack_retry_minimum_seeders)
-    return PackProfile(min_seeders=min_seeders, timeout_seconds=timeout)
+def pack_profiles() -> tuple[PackProfile, PackProfile]:
+    """The standard attempt, and the one that waits longer and takes a rarer copy."""
+    return (
+        PackProfile(
+            min_seeders=int(config.follow_pack_minimum_seeders),
+            timeout_seconds=int(config.follow_pack_timeout_seconds),
+        ),
+        PackProfile(
+            min_seeders=int(config.follow_pack_retry_minimum_seeders),
+            timeout_seconds=int(config.follow_pack_retry_timeout_seconds),
+        ),
+    )
+
+
+def placed_episodes(paths: Iterable[str]) -> set[EpisodeKeyTuple]:
+    """The episodes that files placed in the library are named for."""
+    placed: set[EpisodeKeyTuple] = set()
+    for path in paths:
+        if match := _PLACED_EPISODES.search(PurePosixPath(path).name):
+            season, first = int(match[1]), int(match[2])
+            placed |= {(season, n) for n in range(first, int(match[3] or first) + 1)}
+    return placed
 
 
 def _is_chosen(episode: EpisodeState, follow: FollowState) -> bool:
@@ -290,6 +307,34 @@ def pack_eligible(
         and (episode.season, episode.episode) not in submissions
         for episode in episodes
     )
+
+
+def whole_series_seasons(
+    browse: ShowBrowseResponse,
+    wanted: list[EpisodeState],
+    submissions: Submissions,
+    *,
+    now: datetime,
+    delay_hours: int,
+) -> int | None:
+    """How many seasons there are when all of a show may be fetched as one: it
+    has ended, everything is wanted, and nothing is there or on its way.
+    ``None`` otherwise, also when releases count its seasons differently."""
+    seasons = sorted({e.season for e in browse.episodes if e.season != SPECIALS_SEASON})
+    if (
+        browse.status not in _ENDED_STATUSES
+        or len(seasons) < WHOLE_SERIES_SEASONS_MIN
+        or seasons != list(range(1, len(seasons) + 1))
+        or _is_mapped(browse)
+        or {pack_season(e) for e in wanted} != set(seasons)
+        or len(wanted) != sum(len(season_episodes(browse, season)) for season in seasons)
+    ):
+        return None
+    is_untouched = all(
+        pack_eligible(browse, season, submissions, now=now, delay_hours=delay_hours)
+        for season in seasons
+    )
+    return len(seasons) if is_untouched else None
 
 
 def _seasons_in_order(wanted: list[EpisodeState]) -> list[int]:
@@ -472,6 +517,7 @@ class FollowPoller:
                 # Unread, everything that is there would be fetched again.
                 is_library_required=True,
             )
+            self._want_what_packs_lack(item.tmdb_id)
             submissions = self._watchlist.submissions(item.tmdb_id)
             delay_hours = int(config.follow_delay_hours)
             wanted = wanted_episodes(browse, follow, submissions, now=now, delay_hours=delay_hours)
@@ -498,9 +544,7 @@ class FollowPoller:
     def _note_missing(
         self, browse: ShowBrowseResponse, follow: FollowState, *, now: datetime, delay_hours: int
     ) -> None:
-        """Keep which episodes are still looked for. A season without a
-        download is not looked for: it waits for a decision, until nothing of
-        it is wanted anymore."""
+        """Keep which episodes are still looked for."""
         submissions = self._watchlist.submissions(browse.tmdb_id)
         wanted = [
             WantedEpisode(episode.season, episode.episode, pack_season(episode))
@@ -508,14 +552,26 @@ class FollowPoller:
                 browse, follow, submissions, now=now, delay_hours=delay_hours
             )
         ]
-        undecided = set(self._watchlist.undecided_seasons().get(browse.tmdb_id, []))
-        self._watchlist.forget_undecided(
-            browse.tmdb_id, undecided - {episode.pack_season for episode in wanted}
-        )
-        self._watchlist.set_looking_for(
-            browse.tmdb_id,
-            LookingFor(now, [e for e in wanted if e.pack_season not in undecided]),
-        )
+        self._watchlist.set_looking_for(browse.tmdb_id, LookingFor(now, wanted))
+
+    def _want_what_packs_lack(self, tmdb_id: int) -> None:
+        """Every episode counts as fetched while its pack downloads. What the
+        pack turned out not to contain is wanted again, one by one."""
+        by_job: defaultdict[str, set[EpisodeKeyTuple]] = defaultdict(set)
+        for episode, (state, job_id) in self._watchlist.submissions(tmdb_id).items():
+            if state is SubmissionState.SUBMITTED and job_id is not None:
+                by_job[job_id].add(episode)
+        for job_id, episodes in by_job.items():
+            try:
+                job = self._store.get_job_by_id(job_id)
+            except JobNotFoundError:
+                continue
+            if job.episode is not None or job.status is not JobStatus.DONE:
+                continue
+            placed = placed_episodes(job.placed_paths or [])
+            # Without a single name that tells, nothing is known about the pack.
+            for season, number in sorted(episodes - placed) if placed else []:
+                self._watchlist.clear_submission(tmdb_id, season, number)
 
     def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:
         current = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)
@@ -574,23 +630,30 @@ class FollowPoller:
         now: datetime,
         delay_hours: int,
     ) -> None:
-        """Season by season in air order: the pack where the season qualifies
-        and its mode asks for one, otherwise the episodes one at a time. A
-        season parked at ``pack_not_found`` is skipped. A pack counts as one
+        """The whole series where it qualifies, else season by season in air
+        order: the pack where the season qualifies and was not looked for
+        before, otherwise the episodes one at a time. A pack counts as one
         submission against the per-tick cap."""
         cap = int(config.follow_max_submissions_per_tick)
         states = self._watchlist.season_states(browse.tmdb_id)
+        count = whole_series_seasons(browse, wanted, submissions, now=now, delay_hours=delay_hours)
+        # A season that was looked at means the series was looked for before.
+        if (
+            count is not None
+            and not states
+            and await self._try_series(browse, follow, count, submitted)
+        ):
+            return
         for season in _seasons_in_order(wanted):
             if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
                 return
             state = states.get(season)
-            mode = state.mode if state is not None else SeasonFollowMode.PACK
-            if mode is SeasonFollowMode.PACK_NOT_FOUND:
-                continue
-            if mode in _PACK_SEARCH_MODES and pack_eligible(
-                browse, season, submissions, now=now, delay_hours=delay_hours
+            is_by_episode = state is not None and state.mode is SeasonFollowMode.EPISODES
+            if (
+                not is_by_episode
+                and pack_eligible(browse, season, submissions, now=now, delay_hours=delay_hours)
+                and await self._try_pack(browse, follow, season, submitted)
             ):
-                await self._try_pack(browse, follow, season, mode, submitted)
                 continue
             for episode in wanted:
                 if pack_season(episode) != season:
@@ -633,45 +696,76 @@ class FollowPoller:
         self._log_submission(browse, code, job)
         submitted.append(code)
 
-    async def _try_pack(
-        self,
-        browse: ShowBrowseResponse,
-        follow: FollowState,
-        season: int,
-        mode: SeasonFollowMode,
-        submitted: list[str],
-    ) -> None:
-        """One pack attempt with the profile the mode asks for. Found: one
-        season job, a submission for every episode of the season, the row back
-        to ``pack`` with the job. Missing: the row parks at ``pack_not_found``
-        and the user is told."""
-        profile = pack_profile(mode)
-        code = season_code(season)
+    async def _try_series(
+        self, browse: ShowBrowseResponse, follow: FollowState, count: int, submitted: list[str]
+    ) -> bool:
+        """One download with everything, in the resolution that was asked for: a
+        lower one is no reason to pass by the seasons. ``False`` sends the
+        caller on to them, also when all at once is over the limit."""
         result = await self._torrent.pick_torrent(
             browse.title,
-            season=season,
+            whole_series_of=count,
             resolution=follow.resolution,
-            min_seeders=profile.min_seeders,
-            timeout_seconds=profile.timeout_seconds,
+            fallback=False,
+            min_seeders=pack_profiles()[0].min_seeders,
+            timeout_seconds=pack_profiles()[0].timeout_seconds,
             prefer_multi_audio=follow.prefer_multi_audio,
-            aired=_first_aired(browse, season),
+            aired=_first_aired(browse, 1),
             **_identity(browse),
         )
-        if result is None and not self._is_downloaded(browse.tmdb_id):
-            return
+        if result is None or not self._is_downloaded(browse.tmdb_id):
+            return False
+        try:
+            job = await self._submit(browse, result, season=None, episode=None)
+        except OverLimitError:
+            return False
+        if job.status is JobStatus.DISMISSED:
+            return False
+        for season in range(1, count + 1):
+            self._record_pack(browse, season, job)
+        self._log_submission(browse, WHOLE_SERIES_CODE, job)
+        submitted.append(WHOLE_SERIES_CODE)
+        return True
+
+    async def _try_pack(
+        self, browse: ShowBrowseResponse, follow: FollowState, season: int, submitted: list[str]
+    ) -> bool:
+        """Look for the season in one piece, then once more for a rarer copy.
+        Found: one season job and a submission for every episode of it.
+        Missing: the season goes by episode from here on, and ``False``."""
+        for profile in pack_profiles():
+            result = await self._torrent.pick_torrent(
+                browse.title,
+                season=season,
+                resolution=follow.resolution,
+                min_seeders=profile.min_seeders,
+                timeout_seconds=profile.timeout_seconds,
+                prefer_multi_audio=follow.prefer_multi_audio,
+                aired=_first_aired(browse, season),
+                **_identity(browse),
+            )
+            if not self._is_downloaded(browse.tmdb_id):
+                return False
+            if result is not None:
+                break
+        code = season_code(season)
         if result is None:
             self._watchlist.set_season_mode(
-                browse.tmdb_id, season, SeasonFollowMode.PACK_NOT_FOUND, tried=True
+                browse.tmdb_id, season, SeasonFollowMode.EPISODES, tried=True
             )
-            app_logger.info("Follow poll: %s %s: no season pack found", browse.title, code)
-            if config.discord_notify_webhook_url:
-                await post_discord(
-                    config.discord_notify_webhook_url, pack_not_found_notice(browse.title, code)
-                )
-            return
+            app_logger.info(
+                "Follow poll: %s %s: no season pack found, going by episode", browse.title, code
+            )
+            return False
         job = await self._submit(browse, result, season=season, episode=None)
         if job.status is JobStatus.DISMISSED:
-            return
+            return True
+        self._record_pack(browse, season, job)
+        self._log_submission(browse, code, job)
+        submitted.append(code)
+        return True
+
+    def _record_pack(self, browse: ShowBrowseResponse, season: int, job: PipelineJob) -> None:
         for episode in season_episodes(browse, season):
             self._watchlist.record_submission(
                 browse.tmdb_id, episode.season, episode.episode, job.id
@@ -679,15 +773,13 @@ class FollowPoller:
         self._watchlist.set_season_mode(
             browse.tmdb_id, season, SeasonFollowMode.PACK, tried=True, job_id=job.id
         )
-        self._log_submission(browse, code, job)
-        submitted.append(code)
 
     async def _submit(
         self,
         browse: ShowBrowseResponse,
         result: dict[str, Any],
         *,
-        season: int,
+        season: int | None,
         episode: int | None,
     ) -> PipelineJob:
         request = pick_request(
@@ -703,6 +795,7 @@ class FollowPoller:
             item,
             is_allowed=self._watchlist.is_rest_allowed(MediaType.SHOW, browse.tmdb_id),
             size_bytes=size,
+            asks_admin=season is not None,
         ):
             raise OverLimitError
         job = create_submitted_job(

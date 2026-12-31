@@ -333,10 +333,8 @@ class ComingUpReader:
         await asyncio.gather(*(one(key) for key in wanted))
 
     def _add_shows(self, page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
-        """How many episodes a show still wants, and its seasons that no download
-        was found for. Both are from when it was last read, so what was fetched by hand
-        since then is taken off."""
-        undecided = self._watchlist.undecided_seasons()
+        """How many episodes a show still wants. That is from when it was last read,
+        so what was fetched by hand since then is taken off."""
         for tmdb_id, looking_for in self._watchlist.looking_for().items():
             key = MediaType.SHOW, tmdb_id
             item = page.items.get(key)
@@ -357,20 +355,6 @@ class ComingUpReader:
             missing = [e for e in wanted if not any(_brings(job, e) for job in fresh)]
             if missing:
                 page.looking_for[key] = len(missing)
-            page.attention += [
-                AttentionItem(
-                    id=f"season-{tmdb_id}-{season}",
-                    kind=AttentionKind.SEASON_NOT_FOUND,
-                    media_type=MediaType.SHOW,
-                    tmdb_id=tmdb_id,
-                    title=item.title,
-                    year=item.year,
-                    season=season,
-                    added_by=item.added_by,
-                )
-                for season in undecided.get(tmdb_id, [])
-                if not any(job.season in (None, season) and job.episode is None for job in fresh)
-            ]
 
     def _add_movies(self, page: _Page) -> None:
         """Which movies a copy is looked for, and which have stopped."""

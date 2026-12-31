@@ -101,7 +101,6 @@ everyone who was let in, whoever added the title, or only an admin. Refusals are
 | `POST` | `/watchlist/movie/{tmdb_id}/retry` | Search again for a movie whose download failed or was deleted. |
 | `GET` | `/shows/{tmdb_id}/episode-groups` | The show's TMDB episode groups of type TV and `auto_group_id` (`EpisodeGroupsResponse`), proxied to torrent-downloader for the follow form's numbering choice. No job created. |
 | `GET` | `/watchlist/show/{tmdb_id}/episodes` | `GET /shows/{tmdb_id}` plus, per episode, `submitted` (`submitted`, `ignored` or `null`) and `wanted` (the next tick will fetch it), and `seasons_follow`: one `SeasonFollowState` (`season`, `mode`, `attempts`, `last_tried_at`, `job_id`) per season that has one. `404` unless followed. |
-| `POST` | `/watchlist/show/{tmdb_id}/seasons/{season}/decision` | Body `{mode}`: `pack_retry_timeout`, `pack_retry_seeders`, `pack` or `episodes`. Only for a season whose `mode` is `pack_not_found` (`409` otherwise); returns the updated state. The next tick, or Check now, runs the choice. |
 | `DELETE` | `/watchlist/show/{tmdb_id}/episodes/{season}/{episode}/submission` | Retry: forgets the submission so the next tick may fetch the episode again. `204` even when absent. |
 | `POST` | `/download` | Body `{source_url, media_type, tmdb_id}`, optional `release_name`, `season`, `episode` (the searched scope; both absent means the whole title). Creates a `pipeline_job`, forwards to torrent-downloader, stamps the returned `torrent_hash`. Returns the job (`202`). `503` `SOURCE_UNREACHABLE` (relayed) when the torrent's details page could not be fetched; retryable. `existing` says what to do about a copy of the movie in the library: `ask` (`409 COPY_IN_LIBRARY`), `keep` or `replace`; without it the copy is kept. A cinema recording is always replaced. The old copy goes only once the new one is in the library. `409 ALREADY_DOWNLOADED` when another job has the same release. |
 | `POST` | `/download/best` | Body `BestDownloadRequest`. Downloads the best release at the resolution chosen for the title, else `preferred_resolution`. When there is none nothing starts, and `offer` names the best lower one. `409 COPY_IN_LIBRARY` as above; `422` for a show without a season. |
@@ -146,8 +145,8 @@ tick of the loop it tunes.
 | `movie_home_fallback_days` | 0 to 365 | 180 | Days after its cinema release a movie without a home date on TMDB counts as out at home. |
 | `follow_pack_minimum_seeders` | 0 to 1000 | 20 | Seeder floor for a season pack pick. |
 | `follow_pack_timeout_seconds` | 5 to 120 | 30 | Search timeout for a season pack pick. |
-| `follow_pack_retry_timeout_seconds` | 5 to 120 | 90 | Timeout when the user retries a missing pack with a longer search. |
-| `follow_pack_retry_minimum_seeders` | 0 to 1000 | 5 | Seeder floor when the user retries a missing pack with fewer seeders. |
+| `follow_pack_retry_timeout_seconds` | 5 to 120 | 90 | Search timeout of the second look for a missing pack. |
+| `follow_pack_retry_minimum_seeders` | 0 to 1000 | 5 | Seeder floor of the second look for a missing pack. |
 | `media_notice_detail` | `off`, `discreet`, `full` | `discreet` | What the Discord message says when new media is ready. |
 | `notice_overdue_minutes` | 5 to 1440 | 60 | Minutes an undelivered message or a silent bot is allowed before a warning. |
 | `web_address` | text | empty | Address of the web UI at home, which the Discord bot gives to approved people. A bare address gets `http://` and port 8081. |
@@ -163,15 +162,17 @@ aired at least the delay ago) from which nothing is in the library, queued or
 submitted is asked for as one season pack (`pick` with `season` only, the
 `follow_pack_*` profile); a found pack is one season job and a submission row
 for every episode of the season, so deleting or redoing it covers the whole
-season. A missing pack parks the season as `pack_not_found` in `follow_season`
-and posts a notice; the user chooses on the Watchlist (see the decision
-endpoint) and the next tick runs that one attempt. Every other season is asked
-for episode by episode in air order with `follow_minimum_seeders`. Each
-candidate is submitted exactly as `POST /download` would. `NO_CANDIDATE` moves
-on; a downloader error stops that show until the next tick. When
-`DISCORD_NOTIFY_WEBHOOK_URL` is set, a missing pack posts
-`Following <title>: no season pack found for S02; choose how to continue on the Watchlist`.
-Unset means no notice; see the workspace [secrets map](../docs/secrets.md).
+season. A missing pack is looked for once more with the `follow_pack_retry_*`
+profile; still missing, the season goes to mode `episodes` in `follow_season`
+and on in the same check. Every other season is asked for episode by episode in
+air order with `follow_minimum_seeders`. An ended show with two seasons or more
+of which everything is wanted, and nothing is there or on its way, is first asked
+for as one download (`whole_series_of`), once and only in the chosen resolution.
+What a finished pack turns out not to contain is wanted again, one by one. The
+limits of whoever added the show count at every step; a whole series over them
+goes by season without asking anybody. Each candidate is submitted exactly as
+`POST /download` would. `NO_CANDIDATE` moves on; a downloader error stops that
+show until the next tick.
 
 ### Movies
 

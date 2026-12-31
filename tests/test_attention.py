@@ -32,7 +32,6 @@ from medialab_contracts import (
     PersonUpdate,
     ReleaseQuality,
     Role,
-    SeasonFollowMode,
     WatchlistAddRequest,
 )
 
@@ -167,8 +166,7 @@ def test_a_general_user_can_only_do_what_is_offered(call, home):
     home.household.people.arrived(account(KIM, "Kim"))
     job = show_job(home)
     follow_show(home)
-    home.watchlist.set_season_mode(SHOW, 3, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-    ids = [f"job-{job.id}", f"person-{KIM}", f"done-{ITEM}", f"season-{SHOW}-3"]
+    ids = [f"job-{job.id}", f"person-{KIM}", f"done-{ITEM}"]
     for item_id in ids:
         for action in AttentionAction:
             if item_id == ids[0] and action.value in ("try_another", "ask_admin"):
@@ -334,6 +332,21 @@ def test_a_whole_show_can_be_chosen_by_hand(call, home):
     assert ours(call)[0]["actions"] == ["choose_version", "give_up"]
 
 
+def test_a_stuck_whole_series_goes_on_by_season(call, home, mocker):
+    job = show_job(home, season=None, episode=None, error=TORRENT_GONE_MESSAGE)
+    follow_show(home)
+    for season in (1, 2):
+        home.watchlist.record_submission(SHOW, season, 1, job.id)
+    wake = mocker.patch.object(home.follow_poller, "wake")
+    assert ours(call)[0]["actions"] == ["try_another", "choose_version", "give_up"]
+    answer = press(call, f"job-{job.id}", "try_another").json()["text"]
+    assert answer == "Silo is looked for season by season."
+    assert home.watchlist.submissions(SHOW) == {}
+    assert home.store.get_job_by_id(job.id).status is JobStatus.DISMISSED
+    wake.assert_called_once_with(SHOW)
+    home.torrent.pick_torrent.assert_not_awaited()
+
+
 async def test_two_presses_at_once_do_it_once(home):
     job = show_job(home)
     started, go_on = asyncio.Event(), asyncio.Event()
@@ -437,26 +450,6 @@ def test_a_movie_that_stopped(call, home):
 # The other items
 
 
-@pytest.mark.parametrize(
-    ("action", "mode"),
-    [
-        ("search_longer", SeasonFollowMode.PACK_RETRY_TIMEOUT),
-        ("fewer_seeders", SeasonFollowMode.PACK_RETRY_SEEDERS),
-        ("search_again", SeasonFollowMode.PACK),
-        ("by_episode", SeasonFollowMode.EPISODES),
-    ],
-)
-def test_a_season_without_a_pack(call, home, action, mode):
-    follow_show(home)
-    home.watchlist.set_season_mode(SHOW, 3, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-    [item] = ours(call)
-    assert item["text"] == "Silo season 3 is not there as one download."
-    assert action in item["actions"]
-    assert press(call, item["id"], action).is_success
-    assert home.watchlist.season_state(SHOW, 3).mode is mode
-    assert press(call, item["id"], action).status_code == 409
-
-
 def test_over_the_limit(call, home, finds):
     finds(120)
     call(ALEX, "POST", "/download/best", json=BEST)
@@ -548,7 +541,6 @@ async def test_admins_are_told_once_in_one_message(sam_on_discord):
     in_library(home)
     home.household.people.arrived(account(KIM, "Kim"))
     follow_show(home)
-    home.watchlist.set_season_mode(SHOW, 3, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
     await tell_admins(home)
     await tell_admins(home)
     [(who, text)] = messages(home)
@@ -556,7 +548,6 @@ async def test_admins_are_told_once_in_one_message(sam_on_discord):
     assert text.splitlines() == [
         '"Kim" wants to use medialab.',
         "Silo S2 E6 is stuck.",
-        "Alex needs you: Silo season 3 is not there as one download.",
     ]
 
 

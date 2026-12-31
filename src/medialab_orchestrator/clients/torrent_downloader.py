@@ -230,11 +230,13 @@ class TorrentDownloaderClient(DownstreamClient):
         exclude: Sequence[str] = (),
         tmdb_id: int | None = None,
         aired: date | None = None,
+        whole_series_of: int | None = None,
     ) -> Any:
-        """The downloader's automatic pick: a movie, one episode, or a season's
-        pack when ``episode`` is unset. A bare torrent result, or ``None`` when
-        it answers 404 ``NO_CANDIDATE``. ``timeout_seconds`` makes that one
-        search wait longer. ``absolute`` also admits fansub names carrying it;
+        """The downloader's automatic pick: a movie, one episode, a season's
+        pack when ``episode`` is unset, or all ``whole_series_of`` seasons. A bare
+        torrent result, or ``None`` when it answers 404 ``NO_CANDIDATE``.
+        ``timeout_seconds`` makes that one search wait longer. ``absolute``
+        also admits fansub names carrying it;
         ``prefer_multi_audio`` ranks dual audio first. ``title`` and ``year``
         refuse a release of another title; ``fallback`` decides about a lower
         resolution instead of the downloader's setting. ``exclude`` are the
@@ -253,6 +255,7 @@ class TorrentDownloaderClient(DownstreamClient):
             "year": year,
             "tmdb_id": tmdb_id,
             "aired": aired.isoformat() if aired is not None else None,
+            "whole_series_of": whole_series_of,
         }
         params |= {key: value for key, value in optional.items() if value is not None}
         if fallback is not None:

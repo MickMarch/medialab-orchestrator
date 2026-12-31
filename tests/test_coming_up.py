@@ -18,7 +18,6 @@ from medialab_contracts import (
     NoticeDetail,
     PartState,
     Season,
-    SeasonFollowMode,
     SeriesEpisodesResponse,
     TitleDetail,
     WatchlistAddRequest,
@@ -293,15 +292,6 @@ async def test_a_movie_in_cinemas_is_listed_once(world, mocker):
     assert not_out.releases == []
 
 
-async def test_a_season_without_a_download_needs_a_decision(world):
-    world.show()
-    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-    [problem] = (await world.page()).attention
-    assert (problem.kind, problem.season) == (AttentionKind.SEASON_NOT_FOUND, 2)
-    world.watchlist.set_paused(MediaType.SHOW, SEVERANCE, True)
-    assert (await world.page()).attention == []
-
-
 async def test_a_show_whose_episodes_are_looked_for_waits(world):
     world.show()
     await world.dates((2, 9, SOON))
@@ -342,32 +332,12 @@ async def test_a_download_from_before_the_last_check_brings_nothing_new(world):
     assert card.looking_for == 1
 
 
-async def test_a_season_fetched_by_hand_needs_no_decision(world):
-    world.show()
-    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-    world.job(JobStatus.DONE, 2)
-    assert (await world.page()).attention == []
-
-
-def test_a_decision_and_a_retry_look_at_the_show_at_once(app_client, world, mocker):
+def test_a_retry_looks_at_the_show_at_once(app_client, world, mocker):
     wake = mocker.patch.object(world.context.follow_poller, "wake")
     world.show()
-    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
     show = f"/api/v1/watchlist/show/{SEVERANCE}"
-    decided = app_client.post(f"{show}/seasons/2/decision", json={"mode": "episodes"})
-    assert decided.status_code == 200
     assert app_client.delete(f"{show}/episodes/1/1/submission").status_code == 204
-    assert wake.call_count == 2
-
-
-def test_a_change_shows_at_the_next_visit(app_client, world):
-    world.show()
-    world.watchlist.set_season_mode(SEVERANCE, 2, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-    page = "/api/v1/coming-up"
-    assert len(app_client.get(page).json()["attention"]) == 1
-    decision = f"/api/v1/watchlist/show/{SEVERANCE}/seasons/2/decision"
-    assert app_client.post(decision, json={"mode": "episodes"}).status_code == 200
-    assert app_client.get(page).json()["attention"] == []
+    assert wake.call_count == 1
 
 
 async def test_every_followed_title_is_somewhere(world, mocker):

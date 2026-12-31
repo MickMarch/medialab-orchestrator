@@ -35,8 +35,8 @@ from medialab_orchestrator.services.another_copy import (
     try_another_copy,
 )
 from medialab_orchestrator.services.attention_items import (
-    SEASON_MODES,
     admin_text,
+    is_series_in_parts,
     is_with_admin,
     items_for,
     job_of,
@@ -114,8 +114,16 @@ def _job(ctx: AppContext, item: AttentionItem) -> PipelineJob:
 
 
 async def _try_another(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
+    stuck = _job(ctx, item)
+    if is_series_in_parts(ctx, stuck):
+        # Before it is dismissed, which would mark its episodes as not wanted.
+        ctx.watchlist.clear_submissions_of_job(stuck.tmdb_id, stuck.id)
+        dismiss_job(stuck, store=ctx.store, watchlist=ctx.watchlist)
+        ctx.attention.forget(item.id)
+        ctx.follow_poller.wake(stuck.tmdb_id)
+        return f"{item.title} is looked for season by season."
     try:
-        job = await try_another_copy(ctx, asker, _job(ctx, item), title=item.title)
+        job = await try_another_copy(ctx, asker, stuck, title=item.title)
     except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
         if asker.is_admin:
             raise _conflict(str(exc)) from exc
@@ -189,19 +197,6 @@ async def _decline(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     return f"Nothing more of {item.title} is added."
 
 
-def _season_choice(
-    action: AttentionAction,
-) -> Callable[[AppContext, Asker, AttentionItem], Awaitable[str]]:
-    async def choose(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
-        assert item.season is not None
-        ctx.watchlist.set_season_mode(item.tmdb_id, item.season, SEASON_MODES[action])
-        ctx.follow_poller.wake(item.tmdb_id)
-        ctx.attention.forget(item.id)
-        return f"Looking for {scoped_title(item)} again."
-
-    return choose
-
-
 async def _keep(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     ctx.done_with.drop(item.item_id or "")
     ctx.attention.forget(item.id)
@@ -243,7 +238,6 @@ _HANDLERS: dict[AttentionAction, Callable[[AppContext, Asker, AttentionItem], Aw
     AttentionAction.APPROVE: _approve,
     AttentionAction.APPROVE_ADMIN: _approve_admin,
     AttentionAction.REFUSE: _refuse,
-    **{action: _season_choice(action) for action in SEASON_MODES},
 }
 
 

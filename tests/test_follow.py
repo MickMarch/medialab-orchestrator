@@ -1,5 +1,5 @@
-"""The follow poll: wanted-episode computation, the tick, the Discord notice
-and the episode view, Retry and Check now routes."""
+"""The follow poll: wanted-episode computation, the tick, the way down from a
+whole series to single episodes, and the episode view, Retry and Check now routes."""
 
 import asyncio
 import hashlib
@@ -223,11 +223,6 @@ def poller(
 
 
 @pytest.fixture
-def notice(mocker) -> AsyncMock:
-    return mocker.patch.object(follow_module, "post_discord", AsyncMock())
-
-
-@pytest.fixture
 def followed(
     watchlist: WatchlistStore, torrent_client: AsyncMock, jellyfin_client: AsyncMock, mocker
 ) -> WatchlistItem:
@@ -272,7 +267,7 @@ def _downloader_down() -> AppException:
     return AppException(status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down")
 
 
-@pytest.mark.usefixtures("followed", "notice")
+@pytest.mark.usefixtures("followed")
 class TestTick:
     async def test_submits_in_air_order_and_records_each(
         self, poller: FollowPoller, store: JobStore, watchlist: WatchlistStore, torrent_client
@@ -298,8 +293,7 @@ class TestTick:
         torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
         await poller.tick()
         assert len(watchlist.looking_for()[SHOW_ID].episodes) == 2
-        watchlist.set_season_mode(SHOW_ID, 2, SeasonFollowMode.PACK_NOT_FOUND)
-        torrent_client.pick_torrent.side_effect = [_pick(1, 2)]
+        torrent_client.pick_torrent.side_effect = [_pick(1, 2), _pick(2, 1)]
         await poller.tick()
         assert watchlist.looking_for()[SHOW_ID].episodes == []
 
@@ -414,11 +408,10 @@ class TestTick:
         await poller.tick()
         assert [j.tmdb_id for j in store.list_jobs()] == [SHOW_ID]
 
-    async def test_a_submission_posts_nothing(
-        self, poller: FollowPoller, torrent_client, notice: AsyncMock, mocker
-    ):
+    async def test_a_submission_posts_nothing(self, poller: FollowPoller, torrent_client, mocker):
         """The message comes when the episode can be watched, not when it starts."""
         mocker.patch.object(follow_module.config, "discord_notify_webhook_url", WEBHOOK_URL)
+        notice = mocker.patch("medialab_orchestrator.services.notify.post_discord", AsyncMock())
         torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, _pick(2, 1)]
         await poller.tick()
         notice.assert_not_awaited()
@@ -532,14 +525,6 @@ class TestAdded:
         await poller.tick()
         assert first.cancelled() and not poller._retries[SHOW_ID].cancelled()
         poller._retries[SHOW_ID].cancel()
-
-    async def test_the_question_about_a_season_goes_once_nothing_of_it_is_wanted(
-        self, poller: FollowPoller, followed: WatchlistItem, watchlist: WatchlistStore
-    ) -> None:
-        for season in (1, 9):
-            watchlist.set_season_mode(SHOW_ID, season, SeasonFollowMode.PACK_NOT_FOUND)
-        await poller.check_show(followed)
-        assert watchlist.undecided_seasons() == {SHOW_ID: [1]}
 
     async def test_two_checks_of_one_show_fetch_an_episode_once(
         self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore
@@ -824,7 +809,7 @@ class TestPackEligibility:
         assert season_code(3) == "S03"
 
 
-@pytest.mark.usefixtures("pack_followed", "notice")
+@pytest.mark.usefixtures("pack_followed")
 class TestPacks:
     async def test_complete_season_is_fetched_as_one_pack_and_the_airing_one_per_episode(
         self, poller: FollowPoller, store: JobStore, watchlist: WatchlistStore, torrent_client
@@ -851,72 +836,61 @@ class TestPacks:
         assert item is not None and item.follow is not None
         assert item.follow.last_submitted == "S02E01"
 
-    async def test_missing_pack_marks_the_season_notifies_and_waits(
-        self,
-        poller: FollowPoller,
-        store: JobStore,
-        watchlist: WatchlistStore,
-        torrent_client,
-        notice: AsyncMock,
-        mocker,
+    async def test_a_missing_pack_goes_by_episode_in_the_same_check(
+        self, poller: FollowPoller, store: JobStore, watchlist: WatchlistStore, torrent_client
     ):
-        mocker.patch.object(follow_module.config, "discord_notify_webhook_url", WEBHOOK_URL)
-        torrent_client.pick_torrent.side_effect = [None, _pick(2, 1)]
+        torrent_client.pick_torrent.side_effect = [None, None, _pick(1, 2), _pick(2, 1)]
         await poller.tick()
-        assert [(j.season, j.episode) for j in store.list_jobs()] == [(2, 1)]
+        assert _pick_calls(torrent_client) == [
+            (1, None, PACK_SEEDERS, PACK_TIMEOUT),
+            (1, None, RETRY_SEEDERS, RETRY_TIMEOUT),
+            (1, 2, MIN_SEEDERS, None),
+            (2, 1, MIN_SEEDERS, None),
+        ]
+        assert {(j.season, j.episode) for j in store.list_jobs()} == {(1, 2), (2, 1)}
         state = watchlist.season_state(SHOW_ID, 1)
-        assert state is not None
-        assert (state.mode, state.attempts) == (SeasonFollowMode.PACK_NOT_FOUND, 1)
-        assert state.last_tried_at is not None
-        assert notice.await_args_list[0].args == (
-            WEBHOOK_URL,
-            f"{TITLE}: S01 was not found as one download; "
-            "choose how to continue on the Coming Up page",
-        )
-        # Next tick: season 1 is left alone, nothing else is wanted.
-        torrent_client.pick_torrent.reset_mock()
-        torrent_client.pick_torrent.side_effect = None
-        torrent_client.pick_torrent.return_value = None
+        assert state is not None and state.mode is SeasonFollowMode.EPISODES
+        assert watchlist.looking_for()[SHOW_ID].episodes == []
+
+    async def test_a_rarer_pack_is_taken_on_the_second_look(
+        self, poller: FollowPoller, store: JobStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [None, _pack(1), None]
         await poller.tick()
-        torrent_client.pick_torrent.assert_not_awaited()
+        assert [(j.season, j.episode) for j in store.list_jobs()] == [(1, None)]
 
     @pytest.mark.parametrize(
-        ("mode", "expected_call"),
+        ("placed", "left"),
         [
-            (SeasonFollowMode.PACK_RETRY_TIMEOUT, (1, None, PACK_SEEDERS, RETRY_TIMEOUT)),
-            (SeasonFollowMode.PACK_RETRY_SEEDERS, (1, None, RETRY_SEEDERS, PACK_TIMEOUT)),
-            (SeasonFollowMode.PACK, (1, None, PACK_SEEDERS, PACK_TIMEOUT)),
+            (["Show S01E01 - 720p.mkv"], [(1, 2)]),
+            (["Show S01E01-E02 - 720p.mkv"], []),
+            (["Show S01E01 - 720p.mkv", "Show S01E02 - 720p.mkv"], []),
+            (["S09E09 Show S01E01.mkv"], [(1, 2)]),
+            (["Extra.mkv"], []),
         ],
     )
-    async def test_a_retry_choice_uses_its_profile_and_is_consumed(
-        self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client, mode, expected_call
+    async def test_what_a_pack_lacks_is_looked_for_by_episode(
+        self, poller, store: JobStore, watchlist: WatchlistStore, torrent_client, placed, left
     ):
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-        watchlist.set_season_mode(SHOW_ID, 1, mode)
-        torrent_client.pick_torrent.side_effect = [None, None]
-        await poller.tick()
-        assert _pick_calls(torrent_client)[0] == expected_call
-        state = watchlist.season_state(SHOW_ID, 1)
-        assert state is not None
-        assert (state.mode, state.attempts) == (SeasonFollowMode.PACK_NOT_FOUND, 2)
-
-    async def test_a_successful_retry_lands_in_pack_with_the_job(
-        self, poller: FollowPoller, watchlist: WatchlistStore, store: JobStore, torrent_client
-    ):
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_RETRY_SEEDERS)
         torrent_client.pick_torrent.side_effect = [_pack(1), None]
         await poller.tick()
-        state = watchlist.season_state(SHOW_ID, 1)
-        pack_job = next(j for j in store.list_jobs() if j.episode is None)
-        assert state is not None
-        assert (state.mode, state.attempts, state.job_id) == (SeasonFollowMode.PACK, 2, pack_job.id)
+        [pack] = store.list_jobs()
+        torrent_client.pick_torrent.reset_mock()
+        torrent_client.pick_torrent.side_effect = None
+        await poller.tick()
+        # Nothing is known while it downloads.
+        assert [c[:2] for c in _pick_calls(torrent_client)] == [(2, 1)]
+        store.update_job(
+            pack.id, status=JobStatus.DONE, placed_paths=[f"/media/Shows/Show/{p}" for p in placed]
+        )
+        torrent_client.pick_torrent.reset_mock()
+        await poller.tick()
+        assert [c[:2] for c in _pick_calls(torrent_client)] == [*left, (2, 1)]
 
     async def test_episodes_mode_takes_the_episode_path(
         self, poller: FollowPoller, watchlist: WatchlistStore, torrent_client
     ):
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES)
+        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES, tried=True)
         await poller.tick()
         # The follow starts at S01E02, so that is the first episode asked for alone.
         assert _pick_calls(torrent_client)[:2] == [
@@ -1008,44 +982,18 @@ class TestPickClient:
 
 EPISODES_URL = f"/api/v1/watchlist/show/{SHOW_ID}/episodes"
 CHECK_URL = f"/api/v1/watchlist/show/{SHOW_ID}/follow/check"
-DECISION_URL = f"/api/v1/watchlist/show/{SHOW_ID}/seasons/1/decision"
 
 
-@pytest.mark.usefixtures("followed", "notice")
+@pytest.mark.usefixtures("followed")
 class TestSeasonRoutes:
     def test_episodes_carry_the_season_states(self, app_client, watchlist: WatchlistStore):
         assert app_client.get(EPISODES_URL).json()["seasons_follow"] == []
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
+        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES, tried=True)
         states = app_client.get(EPISODES_URL).json()["seasons_follow"]
-        assert [(s["season"], s["mode"], s["attempts"]) for s in states] == [
-            (1, "pack_not_found", 1)
-        ]
-
-    def test_decision_needs_a_not_found_season(self, app_client, watchlist: WatchlistStore):
-        assert app_client.post(DECISION_URL, json={"mode": "episodes"}).status_code == 409
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.EPISODES)
-        assert app_client.post(DECISION_URL, json={"mode": "pack"}).status_code == 409
-
-    def test_decision_sets_the_mode_and_keeps_the_attempts(
-        self, app_client, watchlist: WatchlistStore
-    ):
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-        resp = app_client.post(DECISION_URL, json={"mode": "pack_retry_seeders"})
-        assert resp.status_code == 200
-        assert (resp.json()["mode"], resp.json()["attempts"]) == ("pack_retry_seeders", 1)
-        state = watchlist.season_state(SHOW_ID, 1)
-        assert state is not None and state.mode is SeasonFollowMode.PACK_RETRY_SEEDERS
-
-    def test_decision_rejects_not_found_and_needs_a_follow(
-        self, app_client, watchlist: WatchlistStore
-    ):
-        watchlist.set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
-        assert app_client.post(DECISION_URL, json={"mode": "pack_not_found"}).status_code == 422
-        watchlist.remove(MediaType.SHOW, SHOW_ID)
-        assert app_client.post(DECISION_URL, json={"mode": "episodes"}).status_code == 404
+        assert [(s["season"], s["mode"], s["attempts"]) for s in states] == [(1, "episodes", 1)]
 
 
-@pytest.mark.usefixtures("followed", "notice")
+@pytest.mark.usefixtures("followed")
 class TestRoutes:
     def test_episodes_carry_submitted_and_wanted(self, app_client, watchlist: WatchlistStore):
         watchlist.record_submission(SHOW_ID, 1, 1, "job-1")
@@ -1108,3 +1056,83 @@ class TestRoutes:
     def test_routes_require_api_key(self, unauthed_client):
         assert unauthed_client.get(EPISODES_URL).status_code == 403
         assert unauthed_client.post(CHECK_URL).status_code == 403
+
+
+ALL_AT_ONCE = {
+    "fileName": "Show.S01-S02.COMPLETE.720p",
+    "fileUrl": "magnet:?xt=urn:btih:everything",
+    "nbSeeders": 40,
+}
+
+
+class TestWholeSeries:
+    @pytest.fixture
+    def ended(self, followed, torrent_client):
+        torrent_client.series_episodes.return_value = _listing(
+            _episode(1, 1, 90), _episode(1, 2, 80), _episode(2, 1, 40)
+        ).model_copy(update={"status": "Ended"})
+        return followed
+
+    async def test_an_ended_show_is_one_download(
+        self, poller, ended, store: JobStore, watchlist: WatchlistStore, torrent_client
+    ):
+        torrent_client.pick_torrent.return_value = ALL_AT_ONCE
+        await poller.check_show(ended)
+        [job] = store.list_jobs()
+        assert (job.season, job.episode) == (None, None)
+        assert set(watchlist.submissions(SHOW_ID)) == {(1, 1), (1, 2), (2, 1)}
+        [asked] = [c.kwargs for c in torrent_client.pick_torrent.await_args_list]
+        assert (asked["whole_series_of"], asked["fallback"]) == (2, False)
+        assert asked["aired"] == TODAY - timedelta(days=90)
+
+    async def test_without_one_the_seasons_follow_and_it_is_asked_once(
+        self, poller, ended, store: JobStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [None, _pack(1), _pack(2)]
+        await poller.check_show(ended)
+        assert {(j.season, j.episode) for j in store.list_jobs()} == {(1, None), (2, None)}
+        torrent_client.pick_torrent.reset_mock()
+        await poller.check_show(ended)
+        torrent_client.pick_torrent.assert_not_awaited()
+
+    async def test_too_big_at_once_goes_by_season(
+        self, poller, ended, store: JobStore, torrent_client, mocker
+    ):
+        mocker.patch.object(
+            poller.limits, "is_rest_kept", AsyncMock(side_effect=[False, True, True])
+        )
+        torrent_client.pick_torrent.side_effect = [ALL_AT_ONCE, _pack(1), _pack(2)]
+        await poller.check_show(ended)
+        assert {(j.season, j.episode) for j in store.list_jobs()} == {(1, None), (2, None)}
+
+    @pytest.mark.parametrize("change", ["running", "one season", "from later", "in library"])
+    async def test_otherwise_it_is_not_asked_for(
+        self, poller, ended, watchlist, torrent_client, jellyfin_client, change
+    ):
+        listing = torrent_client.series_episodes.return_value
+        if change == "running":
+            torrent_client.series_episodes.return_value = listing.model_copy(
+                update={"status": "Returning Series"}
+            )
+        elif change == "one season":
+            torrent_client.series_episodes.return_value = listing.model_copy(
+                update={"episodes": listing.episodes[:2]}
+            )
+        elif change == "from later":
+            start = FollowStart(mode=FollowStartMode.FROM, season=1, episode=2)
+            watchlist.follow(SHOW_ID, FollowRequest(start=start, resolution=RESOLUTION))
+        else:
+            jellyfin_client.library_episodes.return_value = LibraryEpisodesResponse(
+                tmdb_id=SHOW_ID, episodes=[{"season": 1, "episode": 1}]
+            )
+        await poller.check_show(ended)
+        calls = [c.kwargs for c in torrent_client.pick_torrent.await_args_list]
+        assert calls and not any("whole_series_of" in call for call in calls)
+
+
+def test_a_season_that_waited_for_a_choice_goes_by_episode(tmp_path) -> None:
+    path = str(tmp_path / "jobs.db")
+    WatchlistStore(path).set_season_mode(SHOW_ID, 1, SeasonFollowMode.PACK_NOT_FOUND, tried=True)
+    state = WatchlistStore(path).season_state(SHOW_ID, 1)
+    assert state is not None
+    assert (state.mode, state.attempts) == (SeasonFollowMode.EPISODES, 1)

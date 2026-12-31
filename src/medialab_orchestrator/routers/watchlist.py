@@ -14,9 +14,6 @@ from medialab_contracts import (
     MediaType,
     MovieFollowRequest,
     MovieReleaseState,
-    SeasonDecisionRequest,
-    SeasonFollowMode,
-    SeasonFollowState,
     UpcomingResponse,
     WatchlistAddRequest,
     WatchlistItem,
@@ -416,39 +413,6 @@ async def followed_show_episodes(
     return FollowedShowResponse(
         **annotated.model_dump(), seasons_follow=list(ctx.watchlist.season_states(tmdb_id).values())
     )
-
-
-@router.post(
-    "/{media_type}/{tmdb_id}/seasons/{season}/decision",
-    response_model=SeasonFollowState,
-    status_code=fastapi_status.HTTP_200_OK,
-    summary="Choose how a season whose pack was not found continues: retry longer, "
-    "retry with fewer seeders, the standard pack again, or episode by episode.",
-    responses={
-        **_FOLLOWED_SHOW_ERROR_RESPONSES,
-        409: {"model": ErrorResponse, "description": "The season is not waiting for a decision."},
-    },
-)
-@limiter.limit(RATE_LIMIT_DEFAULT)
-async def decide_season(
-    request: Request,
-    media_type: MediaType,
-    tmdb_id: int,
-    season: int,
-    payload: SeasonDecisionRequest,
-    ctx: AppContext = Depends(get_context),
-) -> SeasonFollowState:
-    _require_followed(ctx, media_type, tmdb_id)
-    current = ctx.watchlist.season_state(tmdb_id, season)
-    if current is None or current.mode is not SeasonFollowMode.PACK_NOT_FOUND:
-        raise AppException(
-            status_code=fastapi_status.HTTP_409_CONFLICT,
-            code=ErrorCode.INVALID_INPUT,
-            detail=f"Season {season} of show {tmdb_id} is not waiting for a decision.",
-        )
-    state = ctx.watchlist.set_season_mode(tmdb_id, season, payload.mode)
-    ctx.follow_poller.wake(tmdb_id)
-    return state
 
 
 @router.delete(

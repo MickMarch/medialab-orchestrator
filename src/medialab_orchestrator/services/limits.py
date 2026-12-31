@@ -83,11 +83,17 @@ class Limits:
         )
         return False
 
-    async def is_rest_kept(self, item: WatchlistItem, *, is_allowed: bool, size_bytes: int) -> bool:
-        """The same for the next download of a title on the list."""
+    async def is_rest_kept(
+        self, item: WatchlistItem, *, is_allowed: bool, size_bytes: int, asks_admin: bool = True
+    ) -> bool:
+        """The same for the next download of a title on the list. Without
+        ``asks_admin`` it only tells, for a download that has smaller parts."""
         owner_id = item.added_by.id if item.added_by is not None else None
         if owner_id is None or is_allowed or not self.apply_to(owner_id):
             return True
+        if not asks_admin:
+            passed = await self.passed_by(owner_id, item.media_type, item.tmdb_id, size_bytes)
+            return passed is None
         return await self.is_kept(
             LimitRequest(
                 media_type=item.media_type,

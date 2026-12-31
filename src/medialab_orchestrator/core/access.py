@@ -76,7 +76,6 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("POST", "/watchlist/movie/resume-all"): Access.ADMIN,
     ("POST", "/watchlist/{media_type}/{tmdb_id}/follow/pause"): Access.ADMIN,
     ("POST", "/watchlist/{media_type}/{tmdb_id}/follow/resume"): Access.ADMIN,
-    ("POST", "/watchlist/{media_type}/{tmdb_id}/seasons/{season}/decision"): Access.ADMIN,
     # Downloads. A general user sees those of one title, which the address checks.
     ("GET", "/jobs"): Access.GENERAL,
     ("GET", "/jobs/{job_id}"): Access.ADMIN,
