@@ -33,7 +33,7 @@ from medialab_orchestrator.schemas.errors import ErrorResponse
 from medialab_orchestrator.schemas.watchlist import FollowCheckResponse, FollowedShowResponse
 from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
-from medialab_orchestrator.services.household import Asker
+from medialab_orchestrator.services.household import Asker, admin_only
 from medialab_orchestrator.services.movies import release_state, retry, with_stage
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.shows import browse_show, running_job_ids
@@ -313,7 +313,9 @@ def _as_may_be_asked[T: (FollowRequest, MovieFollowRequest)](
 ) -> T:
     """Somebody adds the title, or changes how. It belongs to whoever was first to
     really add it, so one that is only on the list for news can be taken over. A
-    general user always downloads, and chooses no resolution."""
+    general user chooses no resolution, and news without the title is for admins."""
+    if not asker.is_admin and payload.level is FollowLevel.UPDATES:
+        raise admin_only()
     item = ctx.watchlist.get(media_type, tmdb_id)
     if item is None:
         return payload

@@ -351,10 +351,16 @@ def add_movie(call, who, level="download"):
 
 def test_a_general_user_adds_a_title_and_may_remove_it(call, home):
     home.torrent.movie_availability.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
-    body = add_movie(call, ALEX, level="updates").json()
+    body = add_movie(call, ALEX).json()
     assert (body["added_by"]["name"], body["movie"]["paused"]) == ("Alex", False)
     assert body["movie"]["resolution"] != "720p"
     assert call(ALEX, "DELETE", f"/watchlist/movie/{DUNE}").status_code == 204
+
+
+def test_news_only_is_refused_and_starts_nothing(call, home):
+    response = add_movie(call, ALEX, level="updates")
+    assert (response.status_code, code_of(response)) == (403, "ADMIN_ONLY")
+    assert home.watchlist.get(MediaType.MOVIE, DUNE).movie is None
 
 
 def test_a_title_of_somebody_else_stays_theirs(call, home):
