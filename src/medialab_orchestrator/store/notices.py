@@ -13,11 +13,13 @@ the same at ``discreet``) does not.
 
 import sqlite3
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import Enum
+from functools import partial
 
 from medialab_contracts import (
+    DISCORD_CALLER_PREFIX,
     BotPersonState,
     NoticeDetail,
     NoticeOutcome,
@@ -26,6 +28,7 @@ from medialab_contracts import (
     NoticeView,
     NotificationKind,
     PendingNotice,
+    Role,
 )
 
 from medialab_orchestrator.services.notify import (
@@ -33,11 +36,13 @@ from medialab_orchestrator.services.notify import (
     TEST_MESSAGE,
     WELCOME_MESSAGE,
     Arrival,
+    attention_message,
     media_message,
     media_notice,
     news_message,
 )
 from medialab_orchestrator.services.release_news import News
+from medialab_orchestrator.store.household import HouseholdStore
 from medialab_orchestrator.store.jobs import JobStore, PipelineJob
 from medialab_orchestrator.store.notifications import NotificationStore, Update
 
@@ -86,11 +91,22 @@ class NoticeKind(str, Enum):
     MEDIA = "media"
     NEWS = "news"
     """Release dates of followed titles."""
+    ATTENTION = "attention"
+    """What an admin has to look at."""
     TEST = "test"
     WELCOME = "welcome"
 
 
-_SILENCED_BY_OFF = frozenset({NoticeKind.MEDIA.value, NoticeKind.NEWS.value})
+_SILENCED_BY_OFF = frozenset(
+    {NoticeKind.MEDIA.value, NoticeKind.NEWS.value, NoticeKind.ATTENTION.value}
+)
+
+
+_WORDING = {
+    NoticeKind.MEDIA: media_message,
+    NoticeKind.NEWS: news_message,
+    NoticeKind.ATTENTION: attention_message,
+}
 
 
 class RecipientNotApprovedError(Exception):
@@ -113,6 +129,19 @@ def _stamp(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
 
 
+def _bot_name(cur: sqlite3.Cursor, owner_id: str | None) -> str | None:
+    """The name of somebody who adds things from Discord, without an account."""
+    row = cur.execute(
+        "SELECT display_name FROM bot_person WHERE ? || discord_user_id = ?",
+        (DISCORD_CALLER_PREFIX, owner_id),
+    ).fetchone()
+    return row["display_name"] if row is not None else None
+
+
+def _same_for_all(text: str, _discord_user_id: str) -> str:
+    return text
+
+
 def _new_nonce() -> str:
     return uuid.uuid4().hex[:_NONCE_LENGTH]
 
@@ -121,6 +150,7 @@ class NoticeStore:
     def __init__(self, jobs: JobStore, notifications: NotificationStore) -> None:
         self._jobs = jobs
         self._notifications = notifications
+        self._household = HouseholdStore(jobs)
         with jobs.transaction() as cur:
             cur.executescript(_SCHEMA)
 
@@ -176,7 +206,9 @@ class NoticeStore:
         self, job_id: str, detail: NoticeDetail, arrival: Arrival = Arrival.PLAIN
     ) -> PipelineJob:
         """Mark the job DONE, and store its notification and its message for
-        everyone, or do nothing."""
+        everyone it is for, or do nothing."""
+        people = {p.discord_user_id: p for p in self._household.people() if p.discord_user_id}
+        names = {p.id: p.name for p in self._household.people()}
 
         def add(cur: sqlite3.Cursor, job: PipelineJob) -> None:
             text = media_notice(job, arrival)
@@ -191,7 +223,19 @@ class NoticeStore:
             )
             self._notifications.add(cur, [ready])
             if detail is not NoticeDetail.OFF:
-                self._add_line(cur, NoticeKind.MEDIA, job.id, text)
+
+                def line(discord_user_id: str) -> str | None:
+                    """A general user hears about their own, an admin about whose it is.
+                    Who has no account hears about everything."""
+                    reader = people.get(discord_user_id)
+                    if reader is None or reader.id == job.added_by:
+                        return text
+                    if reader.role is not Role.ADMIN:
+                        return None
+                    name = names.get(job.added_by or "") or _bot_name(cur, job.added_by)
+                    return media_notice(job, arrival, name)
+
+                self._add_line(cur, NoticeKind.MEDIA, job.id, line)
 
         return self._jobs.finish_job(job_id, in_same_step=add)
 
@@ -215,13 +259,37 @@ class NoticeStore:
             return
         for change in news:
             if change.is_for_discord:
-                self._add_line(cur, NoticeKind.NEWS, change.key, change.text)
+                self._add_line(
+                    cur, NoticeKind.NEWS, change.key, partial(_same_for_all, change.text)
+                )
 
-    def _add_line(self, cur: sqlite3.Cursor, kind: NoticeKind, source: str, text: str) -> None:
-        """Add ``text`` to everyone's open message of this kind. ``source``, a
-        job or a change, reaches each person once."""
+    def add_attention(self, lines: dict[str, dict[str, str]]) -> bool:
+        """What each admin is told, by item. False when none of them gets messages."""
+        with self._jobs.transaction() as cur:
+            on = {
+                row["discord_user_id"]
+                for row in cur.execute("SELECT discord_user_id FROM notice_recipient")
+            }
+            if not any(on & set(by_admin) for by_admin in lines.values()):
+                return False
+            for source, by_admin in lines.items():
+                self._add_line(cur, NoticeKind.ATTENTION, source, by_admin.get)
+        return True
+
+    def _add_line(
+        self,
+        cur: sqlite3.Cursor,
+        kind: NoticeKind,
+        source: str,
+        text_for: Callable[[str], str | None],
+    ) -> None:
+        """Add a line to the open message of this kind of everyone it has a text for.
+        ``source``, a job or a change, reaches each person once."""
         for recipient in cur.execute("SELECT discord_user_id FROM notice_recipient").fetchall():
             recipient_id = recipient["discord_user_id"]
+            text = text_for(recipient_id)
+            if text is None:
+                continue
             told = cur.execute(
                 "SELECT 1 FROM notice_line WHERE job_id = ? AND recipient_id = ?",
                 (source, recipient_id),
@@ -307,6 +375,7 @@ class NoticeStore:
                         content=content,
                         nonce=nonce,
                         show_menu=row["kind"] == NoticeKind.WELCOME.value,
+                        show_attention=row["kind"] == NoticeKind.ATTENTION.value,
                     )
                 )
         return pending
@@ -326,8 +395,7 @@ class NoticeStore:
         lines = cur.execute(
             "SELECT text FROM notice_line WHERE notice_id = ? ORDER BY id", (row["id"],)
         ).fetchall()
-        word = news_message if row["kind"] == NoticeKind.NEWS.value else media_message
-        return word([line["text"] for line in lines], detail)
+        return _WORDING[NoticeKind(row["kind"])]([line["text"] for line in lines], detail)
 
     def record(self, results: list[NoticeResult]) -> None:
         """Apply what Discord said. Only a message that is out for delivery

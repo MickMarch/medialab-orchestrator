@@ -36,6 +36,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.attention import DoneWithStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore, BotPersonNotFoundError
 from medialab_orchestrator.store.household import (
     DiscordTakenError,
@@ -166,6 +167,7 @@ class Household:
         self._jellyfin = jellyfin_client
         self._limits = limits
         self.people = HouseholdStore(store)
+        self._done_with = DoneWithStore(store)
         self._tries = Tries()
 
     # Signing in
@@ -179,7 +181,7 @@ class Household:
         app_logger.info("Somebody new waits to be let in.")
         return SignInResult(
             state=person.state,
-            admins=[p.name for p in self.people.people() if _is_active_admin(p)],
+            admins=[p.name for p in self.admins()],
         )
 
     async def run(self) -> None:
@@ -296,6 +298,9 @@ class Household:
     def waiting(self) -> list[HouseholdPerson]:
         return [p for p in self.people.people() if p.state is PersonState.WAITING]
 
+    def admins(self) -> list[HouseholdPerson]:
+        return [p for p in self.people.people() if _is_active_admin(p)]
+
     def approve(self, person_id: str, role: Role) -> HouseholdPerson:
         try:
             return self.people.approve(person_id, role)
@@ -337,6 +342,7 @@ class Household:
         self._watchlist.change_owner(before, person_id)
         self._jobs.change_owner(before, person_id)
         self._limits.requests.change_owner(before, person_id)
+        self._done_with.change_owner(before, person_id)
 
     def sign_out(self, person_id: str) -> None:
         """On every device; Discord stays as it is."""

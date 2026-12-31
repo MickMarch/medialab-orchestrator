@@ -82,8 +82,11 @@ async def redo_job(
     watchlist: WatchlistStore,
     torrent: TorrentDownloaderClient,
     jellyfin: JellyfinClient,
+    size_bytes: int | None = None,
+    is_users_try: bool = False,
 ) -> PipelineJob:
     """Replace ``old`` with the download in ``payload``; returns the new job.
+    ``is_users_try`` counts it as a try of a general user.
 
     A follow's submission for the episode moves to the replacement as soon as
     it exists, so a redo that stalls at deletion still counts as submitted.
@@ -98,8 +101,9 @@ async def redo_job(
             redo_of=old.id,
             replaces=old.replaces,
             added_by=old.added_by,
-            # Nobody says how large the new one is, and it is about the same thing.
-            size_bytes=old.size_bytes,
+            # When nobody says how large the new one is, it is about the same thing.
+            size_bytes=old.size_bytes if size_bytes is None else size_bytes,
+            tries=old.tries + is_users_try,
         )
     elif replacement.status is not JobStatus.DOWNLOAD_SUBMITTED:
         replacement = store.update_job(

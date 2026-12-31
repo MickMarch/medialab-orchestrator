@@ -58,7 +58,9 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("GET", "/coming-up"): Access.GENERAL,
     # Only their own downloads when the title is not theirs.
     ("DELETE", "/coming-up/{media_type}/{tmdb_id}"): Access.GENERAL,
-    ("POST", "/coming-up/{media_type}/{tmdb_id}/over-limit"): Access.ADMIN,
+    # Each sees their own items, and an action is refused for any other.
+    ("GET", "/attention"): Access.GENERAL,
+    ("POST", "/attention/{item_id}/{action}"): Access.GENERAL,
     ("GET", "/watchlist"): Access.GENERAL,
     ("GET", "/watchlist/upcoming"): Access.GENERAL,
     ("GET", "/watchlist/movie/{tmdb_id}/release"): Access.GENERAL,
@@ -94,6 +96,7 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("GET", "/library"): Access.GENERAL,
     ("GET", "/library/{item_id}/files"): Access.GENERAL,
     ("GET", "/library/{item_id}/poster"): Access.GENERAL,
+    ("POST", "/library/{item_id}/done-with"): Access.GENERAL,
     ("POST", "/library/deletion-plan"): Access.ADMIN,
     ("POST", "/library/deletion-plans"): Access.ADMIN,
     ("POST", "/library/delete"): Access.ADMIN,

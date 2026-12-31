@@ -148,11 +148,14 @@ class ComingUpPage(ComingUpResponse):
     """Titles of which there is only a problem. An admin sees that instead."""
 
 
-def page_for(asker: Asker, page: ComingUpPage, household: Household) -> ComingUpResponse:
-    """The page as this person sees it."""
+def page_for(
+    asker: Asker, page: ComingUpPage, household: Household, attention: list[AttentionItem]
+) -> ComingUpResponse:
+    """The page as this person sees it, with the items that are for them."""
     names = household.names()
+    theirs = {(item.media_type, item.tmdb_id) for item in attention}
 
-    def named[T: (ComingUpCard, AttentionItem)](entries: list[T]) -> list[T]:
+    def named(entries: list[ComingUpCard]) -> list[ComingUpCard]:
         return [
             entry.model_copy(update={"added_by": names.get(entry.added_by.id)})
             if entry.added_by
@@ -160,10 +163,10 @@ def page_for(asker: Asker, page: ComingUpPage, household: Household) -> ComingUp
             for entry in entries
         ]
 
-    waiting = page.waiting if asker.is_admin else [*page.waiting, *page.delayed]
+    delayed = [card for card in page.delayed if (card.media_type, card.tmdb_id) not in theirs]
+    waiting = page.waiting if asker.is_admin else [*page.waiting, *delayed]
     return ComingUpResponse(
-        attention=named(page.attention) if asker.is_admin else [],
-        people_waiting=household.waiting() if asker.is_admin else [],
+        attention=attention,
         downloading=named(page.downloading),
         waiting=named(waiting),
         ready=named(page.ready),
@@ -208,6 +211,7 @@ class _Page:
         }
 
     def problem_card(self, problem: AttentionItem) -> ComingUpCard:
+        assert problem.media_type is not None
         key = problem.media_type, problem.tmdb_id
         known = self.items.get(key) or self.details.get(key)
         return ComingUpCard(
@@ -355,6 +359,7 @@ class ComingUpReader:
                 page.looking_for[key] = len(missing)
             page.attention += [
                 AttentionItem(
+                    id=f"season-{tmdb_id}-{season}",
                     kind=AttentionKind.SEASON_NOT_FOUND,
                     media_type=MediaType.SHOW,
                     tmdb_id=tmdb_id,
@@ -379,6 +384,7 @@ class ComingUpReader:
             elif stage is MovieStage.STOPPED and key not in flagged:
                 page.attention.append(
                     AttentionItem(
+                        id=f"movie-{item.tmdb_id}",
                         kind=AttentionKind.MOVIE_STOPPED,
                         media_type=item.media_type,
                         tmdb_id=item.tmdb_id,
@@ -392,6 +398,7 @@ class ComingUpReader:
 def _stuck_item(page: _Page, job: JobView) -> AttentionItem:
     title, year = page.name((job.media_type, job.tmdb_id), job)
     return AttentionItem(
+        id=f"job-{job.id}",
         kind=AttentionKind.STUCK_DOWNLOAD,
         media_type=job.media_type,
         tmdb_id=job.tmdb_id,
@@ -415,7 +422,9 @@ def _still_counts(request: LimitRequest, items: dict[TitleKey, WatchlistItem]) -
 
 
 def _over_limit_item(request: LimitRequest) -> AttentionItem:
+    scope = "-".join(str(n) for n in (request.season, request.episode) if n is not None)
     return AttentionItem(
+        id=f"limit-{request.media_type.value}-{request.tmdb_id}-{scope or 'all'}",
         kind=AttentionKind.OVER_LIMIT,
         media_type=request.media_type,
         tmdb_id=request.tmdb_id,

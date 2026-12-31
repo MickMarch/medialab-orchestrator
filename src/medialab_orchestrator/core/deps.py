@@ -26,6 +26,7 @@ from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
 from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store.attention import AttentionStore, DoneWithStore
 from medialab_orchestrator.store.bot_people import BotPeopleStore
 from medialab_orchestrator.store.notices import NoticeStore
 from medialab_orchestrator.store.notifications import NotificationStore
@@ -48,6 +49,8 @@ class AppContext:
     coming_up: ComingUpReader
     tidy: TidyService
     household: Household
+    attention: AttentionStore
+    done_with: DoneWithStore
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
 
@@ -113,6 +116,8 @@ def build_context() -> AppContext:
             jellyfin_client=jellyfin,
             limits=follow_poller.limits,
         ),
+        attention=AttentionStore(store),
+        done_with=DoneWithStore(store),
         poller=poller,
         credentials=credentials,
     )

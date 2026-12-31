@@ -2,10 +2,23 @@
 
 import asyncio
 import re
-from collections import namedtuple
 from unittest.mock import AsyncMock
 
 import pytest
+from household_helpers import (
+    ALEX,
+    BEST,
+    DISCORD,
+    DUNE,
+    KIM,
+    SAM,
+    SHOW,
+    Usage,
+    account,
+    code_of,
+    refused,
+    stuck_job,
+)
 from medialab_contracts import (
     API_PREFIX,
     PERSON_HEADER,
@@ -14,7 +27,6 @@ from medialab_contracts import (
     FollowRequest,
     FollowStart,
     FollowStartMode,
-    JellyfinAccount,
     LimitReason,
     MediaType,
     MovieFollowRequest,
@@ -32,51 +44,6 @@ from medialab_orchestrator.services.storage import BYTES_PER_GB
 from medialab_orchestrator.store import JobStatus
 from medialab_orchestrator.store.household import LastAdminError
 from medialab_orchestrator.store.limit_requests import LimitRequest
-
-SAM, ALEX, KIM = "a" * 32, "b" * 32, "c" * 32
-DISCORD = "123456789012345678"
-DUNE, SHOW = 438631, 95396
-KEY = {"X-API-Key": "test-api-key"}
-Usage = namedtuple("Usage", "total used free")
-
-
-def account(person_id: str, name: str, **more) -> JellyfinAccount:
-    return JellyfinAccount(**({"id": person_id, "name": name, "is_enabled": True} | more))
-
-
-@pytest.fixture
-def home(context, mocker):
-    """Sam is the admin, Alex a general user."""
-    mocker.patch.object(
-        limits_module.shutil, "disk_usage", return_value=Usage(0, 0, 1000 * BYTES_PER_GB)
-    )
-    context.torrent.transfers.return_value = {"data": []}
-    context.torrent.tmdb_detail.return_value = {
-        "data": {"title": "Dune", "name": "Dune", "release_date": "2021-09-15"}
-    }
-    context.jellyfin.accounts.return_value = []
-    people = context.household.people
-    for person_id, name, role in ((SAM, "Sam", Role.ADMIN), (ALEX, "Alex", Role.GENERAL)):
-        people.arrived(account(person_id, name))
-        people.approve(person_id, role)
-    return context
-
-
-@pytest.fixture
-def call(home, unauthed_client):
-    """A call for somebody: a person, a header, or the service itself."""
-
-    def send(who: str | None, method: str, path: str, **more):
-        header = home.household.people.session(who) if who in (SAM, ALEX) else who
-        headers = KEY | ({PERSON_HEADER: header} if header is not None else {})
-        return unauthed_client.request(method, f"{API_PREFIX}{path}", headers=headers, **more)
-
-    return send
-
-
-def code_of(response) -> str:
-    return response.json()["code"]
-
 
 # Every address
 
@@ -166,10 +133,6 @@ def test_approving_twice_keeps_the_role_and_the_session(call, home):
     call(SAM, "POST", f"/household/{ALEX}/approve", json={"role": "admin"})
     assert home.household.people.get(ALEX).role is Role.GENERAL
     assert home.household.people.session(ALEX) == before
-
-
-def refused(code=ErrorCode.SIGN_IN_REFUSED) -> AppException:
-    return AppException(status_code=401, code=code, detail="no")
 
 
 def test_five_wrong_passwords_then_a_wait(call, home):
@@ -463,31 +426,6 @@ def test_notifications_are_new_to_each_person(call, home):
 # Limits
 
 
-def found(gigabytes: float) -> dict:
-    return {
-        "fileName": "Dune.2021.1080p",
-        "fileUrl": f"magnet:?xt=urn:btih:{'e' * 40}",
-        "nbSeeders": 90,
-        "fileSize": int(gigabytes * BYTES_PER_GB),
-    }
-
-
-BEST = {"media_type": "movie", "tmdb_id": DUNE, "title": "Dune", "year": 2021}
-
-
-@pytest.fixture
-def finds(home, mocker):
-    home.torrent.download.return_value = {"torrent_hash": "e" * 40}
-    home.torrent.title_detail.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
-    home.torrent.movie_availability.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
-    mocker.patch.object(home.follow_poller.copies, "of_movie", AsyncMock(return_value=[]))
-
-    def of(gigabytes):
-        home.torrent.pick_torrent.return_value = found(gigabytes)
-
-    return of
-
-
 def test_a_download_within_the_limits_starts(call, home, finds):
     finds(20)
     body = call(ALEX, "POST", "/download/best", json=BEST).json()
@@ -609,13 +547,14 @@ async def test_running_downloads_count_for_the_disk(home, mocker):
 
 
 def decide(call, is_allowed, who=SAM):
-    return call(who, "POST", f"/coming-up/movie/{DUNE}/over-limit", json={"is_allowed": is_allowed})
+    action = "allow" if is_allowed else "decline"
+    return call(who, "POST", f"/attention/limit-movie-{DUNE}-all/{action}")
 
 
 def test_an_admin_lets_a_single_download_pass(call, home, finds):
     finds(200)
     call(ALEX, "POST", "/download/best", json=BEST)
-    assert decide(call, True).status_code == 204
+    assert decide(call, True).status_code == 200
     [job] = home.store.list_jobs()
     assert job.added_by == ALEX
     assert decide(call, True).status_code == 409
@@ -633,7 +572,7 @@ def test_the_question_stays_when_nothing_is_found(call, home, finds):
 def test_refusing_a_single_download_forgets_it(call, home, finds):
     finds(200)
     call(ALEX, "POST", "/download/best", json=BEST)
-    assert decide(call, False).status_code == 204
+    assert decide(call, False).status_code == 200
     assert (home.limits.requests.all(), home.store.list_jobs()) == ([], [])
 
 
@@ -652,7 +591,7 @@ def listed(home):
 def test_the_rest_of_a_listed_title(call, listed):
     [item] = call(ALEX, "GET", "/watchlist").json()["items"]
     assert item["waits_for_admin"]
-    assert decide(call, True).status_code == 204
+    assert decide(call, True).status_code == 200
     assert listed.watchlist.is_rest_allowed(MediaType.MOVIE, DUNE)
     assert listed.limits.requests.all() == []
 
@@ -687,14 +626,6 @@ async def test_the_follower_stops_at_the_limit_and_goes_on_when_allowed(home, fi
 # Coming Up, and cancelling
 
 
-def stuck_job(home, owner, torrent_hash="1" * 40):
-    job = home.store.create_job(
-        release_name="dune", media_type=MediaType.MOVIE, tmdb_id=DUNE, added_by=owner
-    )
-    home.store.stamp_hash(job.id, torrent_hash)
-    return home.store.update_job(job.id, status=JobStatus.NEEDS_ATTENTION, last_error="x")
-
-
 def test_their_own_download_of_a_title_of_somebody_else(call, home):
     home.jellyfin.scan.return_value = None
     home.watchlist.add(MediaType.MOVIE, DUNE, WatchlistAddRequest(title="Dune"), added_by=SAM)
@@ -719,16 +650,16 @@ def test_what_finishes_while_cancelling_stays(call, home):
     assert home.store.get_job_by_id(second.id).status is JobStatus.DELETED
 
 
-def test_a_problem_is_a_delay_to_a_general_user(call, home):
+def test_a_problem_of_somebody_else_is_a_delay_to_a_general_user(call, home):
     home.torrent.title_detail.side_effect = refused(ErrorCode.DOWNSTREAM_UNAVAILABLE)
-    stuck_job(home, ALEX)
+    stuck_job(home, SAM)
     home.household.people.arrived(account(KIM, "Kim"))
     own = call(ALEX, "GET", "/coming-up").json()
-    assert (own["attention"], own["people_waiting"]) == ([], [])
-    assert [(c["is_delayed"], c["added_by"]["name"]) for c in own["waiting"]] == [(True, "Alex")]
+    assert own["attention"] == []
+    assert [(c["is_delayed"], c["added_by"]["name"]) for c in own["waiting"]] == [(True, "Sam")]
     page = call(SAM, "GET", "/coming-up").json()
-    assert [a["kind"] for a in page["attention"]] == [AttentionKind.STUCK_DOWNLOAD.value]
-    assert [p["name"] for p in page["people_waiting"]] == ["Kim"]
+    kinds = [AttentionKind.NEW_PERSON.value, AttentionKind.STUCK_DOWNLOAD.value]
+    assert [a["kind"] for a in page["attention"]] == kinds
     assert page["waiting"] == []
 
 

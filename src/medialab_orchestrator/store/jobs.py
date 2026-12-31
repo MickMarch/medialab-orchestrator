@@ -120,6 +120,8 @@ class PipelineJob(BaseModel):
     to the admins."""
     size_bytes: int | None = None
     """How large the release says it is; ``None`` when that was not known."""
+    tries: int = 0
+    """How often a general user had another copy tried before this one."""
     created_at: str
     updated_at: str
 
@@ -162,6 +164,7 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     dismissed_at   TEXT,
     added_by       TEXT,
     size_bytes     INTEGER,
+    tries          INTEGER NOT NULL DEFAULT 0,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
 );
@@ -210,6 +213,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "dismissed_at": "TEXT",
     "added_by": "TEXT",
     "size_bytes": "INTEGER",
+    "tries": "INTEGER NOT NULL DEFAULT 0",
 }
 
 # A DELETED job must not hold the unique torrent_hash: the same torrent may be
@@ -350,6 +354,7 @@ class JobStore:
         replaces: Iterable[ReplacedFile] = (),
         added_by: str | None = None,
         size_bytes: int | None = None,
+        tries: int = 0,
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -367,8 +372,8 @@ class JobStore:
                 """
                 INSERT INTO pipeline_job
                     (id, torrent_hash, release_name, media_type, tmdb_id, season, episode,
-                     redo_of, replaces, added_by, size_bytes, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     redo_of, replaces, added_by, size_bytes, tries, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -382,6 +387,7 @@ class JobStore:
                     _dump_files(replaces),
                     added_by,
                     size_bytes,
+                    tries,
                     status.value,
                     now,
                     now,
@@ -591,6 +597,7 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         dismissed_at=row["dismissed_at"],
         added_by=row["added_by"],
         size_bytes=row["size_bytes"],
+        tries=row["tries"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
