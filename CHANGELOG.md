@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A download that was given up no longer comes back when its torrent finishes later (MickMarch/medialab#274).
 - Episodes a season download turned out not to contain are looked for one by one; they counted as fetched (MickMarch/medialab#274).
 
 ## [2.23.2] - 2026-12-31

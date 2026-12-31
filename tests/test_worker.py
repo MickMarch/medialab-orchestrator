@@ -188,6 +188,15 @@ class TestFailure:
         assert "STOP_SEEDING" in (job.last_error or "")
 
 
+async def test_a_dismissed_download_that_finishes_stays_dismissed(
+    worker: PipelineWorker, store: JobStore, torrent_client: AsyncMock
+):
+    _seed_tv_job(store)
+    store.update_job(store.get_job_by_hash(HASH).id, status=JobStatus.DISMISSED)
+    assert (await worker.process(HASH)).status is JobStatus.DISMISSED
+    torrent_client.remove_transfer.assert_not_awaited()
+
+
 class TestRetry:
     async def test_retry_after_fix_completes(
         self,

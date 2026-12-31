@@ -164,7 +164,8 @@ submitted is asked for as one season pack (`pick` with `season` only, the
 for every episode of the season, so deleting or redoing it covers the whole
 season. A missing pack is looked for once more with the `follow_pack_retry_*`
 profile; still missing, the season goes to mode `episodes` in `follow_season`
-and on in the same check. Every other season is asked for episode by episode in
+and on in the same check, with the seeder floor of that second look. After a week
+the pack is looked for again, as long as nothing of the season was found. Every other season is asked for episode by episode in
 air order with `follow_minimum_seeders`. An ended show with two seasons or more
 of which everything is wanted, and nothing is there or on its way, is first asked
 for as one download (`whole_series_of`), once and only in the chosen resolution.

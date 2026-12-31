@@ -342,7 +342,8 @@ def test_a_stuck_whole_series_goes_on_by_season(call, home, mocker):
     answer = press(call, f"job-{job.id}", "try_another").json()["text"]
     assert answer == "Silo is looked for season by season."
     assert home.watchlist.submissions(SHOW) == {}
-    assert home.store.get_job_by_id(job.id).status is JobStatus.DISMISSED
+    assert home.store.get_job_by_id(job.id).status is JobStatus.DELETED
+    home.torrent.remove_transfer.assert_awaited_once_with(job.torrent_hash, delete_files=True)
     wake.assert_called_once_with(SHOW)
     home.torrent.pick_torrent.assert_not_awaited()
 

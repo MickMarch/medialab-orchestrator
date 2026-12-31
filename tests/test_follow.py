@@ -861,13 +861,40 @@ class TestPacks:
         assert _pick_calls(torrent_client) == [
             (1, None, PACK_SEEDERS, PACK_TIMEOUT),
             (1, None, RETRY_SEEDERS, RETRY_TIMEOUT),
-            (1, 2, MIN_SEEDERS, None),
+            (1, 2, RETRY_SEEDERS, None),
             (2, 1, MIN_SEEDERS, None),
         ]
         assert {(j.season, j.episode) for j in store.list_jobs()} == {(1, 2), (2, 1)}
         state = watchlist.season_state(SHOW_ID, 1)
         assert state is not None and state.mode is SeasonFollowMode.EPISODES
         assert watchlist.looking_for()[SHOW_ID].episodes == []
+
+    async def test_a_pack_with_other_episodes_is_not_fetched_again(
+        self, poller: FollowPoller, store: JobStore, watchlist: WatchlistStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [_pack(1), None]
+        await poller.tick()
+        [pack] = store.list_jobs()
+        placed = [f"/media/Shows/Show/Show S01E{n} - 720p.mkv" for n in (13, 14)]
+        store.update_job(pack.id, status=JobStatus.DONE, placed_paths=placed)
+        torrent_client.pick_torrent.reset_mock()
+        torrent_client.pick_torrent.side_effect = None
+        await poller.tick()
+        assert all(call[1] is not None for call in _pick_calls(torrent_client))
+        assert (1, 2) in [call[:2] for call in _pick_calls(torrent_client)]
+
+    async def test_a_missing_pack_is_looked_for_again_after_a_week(
+        self, poller: FollowPoller, torrent_client, mocker
+    ):
+        torrent_client.pick_torrent.return_value = None
+        await poller.tick()
+        torrent_client.pick_torrent.reset_mock()
+        await poller.tick()
+        assert all(call[1] is not None for call in _pick_calls(torrent_client))
+        mocker.patch.object(follow_module, "PACK_AGAIN_AFTER", timedelta(0))
+        torrent_client.pick_torrent.reset_mock()
+        await poller.tick()
+        assert (1, None) in [call[:2] for call in _pick_calls(torrent_client)]
 
     async def test_a_rarer_pack_is_taken_on_the_second_look(
         self, poller: FollowPoller, store: JobStore, torrent_client
@@ -911,7 +938,7 @@ class TestPacks:
         await poller.tick()
         # The follow starts at S01E02, so that is the first episode asked for alone.
         assert _pick_calls(torrent_client)[:2] == [
-            (1, 2, MIN_SEEDERS, None),
+            (1, 2, RETRY_SEEDERS, None),
             (2, 1, MIN_SEEDERS, None),
         ]
 
@@ -1111,6 +1138,40 @@ class TestWholeSeries:
         torrent_client.pick_torrent.reset_mock()
         await poller.check_show(ended)
         torrent_client.pick_torrent.assert_not_awaited()
+
+    async def test_a_refused_series_is_not_tried_again(
+        self, poller, ended, store: JobStore, torrent_client
+    ):
+        torrent_client.pick_torrent.side_effect = [ALL_AT_ONCE, _pack(1), _pack(2)]
+        accept = torrent_client.download.side_effect
+        torrent_client.download.side_effect = _downloader_down()
+        await poller.check_show(ended)
+        torrent_client.download.side_effect = accept
+        await poller.check_show(ended)
+        assert {(j.season, j.status) for j in store.list_jobs()} == {
+            (None, JobStatus.NEEDS_ATTENTION),
+            (1, JobStatus.DOWNLOAD_SUBMITTED),
+            (2, JobStatus.DOWNLOAD_SUBMITTED),
+        }
+
+    async def test_what_somebody_starts_during_the_search_is_not_fetched_twice(
+        self, poller, ended, store: JobStore, torrent_client
+    ):
+        async def pick(*_, **asked):
+            if "whole_series_of" not in asked:
+                return _pack(asked["season"])
+            store.create_job(
+                release_name="By hand", media_type=MediaType.SHOW, tmdb_id=SHOW_ID, season=1
+            )
+            return ALL_AT_ONCE
+
+        torrent_client.pick_torrent.side_effect = pick
+        await poller.check_show(ended)
+        started = [j for j in store.list_jobs() if j.status is not JobStatus.DISMISSED]
+        assert sorted((j.season, j.release_name == "By hand") for j in started) == [
+            (1, True),
+            (2, False),
+        ]
 
     async def test_too_big_at_once_goes_by_season(
         self, poller, ended, store: JobStore, torrent_client, mocker

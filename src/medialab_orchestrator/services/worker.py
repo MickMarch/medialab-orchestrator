@@ -60,7 +60,7 @@ from medialab_orchestrator.store.notices import NoticeStore
 
 NO_VIDEO = "No video file in {name!r}. It may be fake or packed; it was left where it is, unopened."
 UNPLACEABLE = "Video type not supported, so nothing was moved: {names}"
-_FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED})
+_FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 _REENTRY_STATUSES = frozenset(
     {
         JobStatus.DOWNLOAD_SUBMITTED,

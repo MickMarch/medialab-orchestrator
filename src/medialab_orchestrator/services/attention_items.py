@@ -21,7 +21,7 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.deps import AppContext
 from medialab_orchestrator.services.household import Asker
-from medialab_orchestrator.services.redo import is_redoable
+from medialab_orchestrator.services.redo import is_redoable, is_stuck
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.storage import BYTES_PER_GB
 from medialab_orchestrator.store import JobNotFoundError, PipelineJob
@@ -89,7 +89,7 @@ def can_try_another(job: PipelineJob) -> bool:
 def is_series_in_parts(ctx: AppContext, job: PipelineJob) -> bool:
     """Whether a stuck download of a whole show can go on season by season:
     Auto-download sent it and still fetches the show."""
-    if job.media_type is not MediaType.SHOW or job.season is not None or not is_redoable(job):
+    if job.media_type is not MediaType.SHOW or job.season is not None or not is_stuck(job):
         return False
     submissions = ctx.watchlist.submissions(job.tmdb_id).values()
     item = ctx.watchlist.get(MediaType.SHOW, job.tmdb_id)

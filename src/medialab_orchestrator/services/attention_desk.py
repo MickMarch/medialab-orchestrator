@@ -47,6 +47,7 @@ from medialab_orchestrator.services.attention_items import (
 from medialab_orchestrator.services.dismiss import dismiss_job
 from medialab_orchestrator.services.household import EMERGENCY, Asker, admin_only
 from medialab_orchestrator.services.movies import movie_stage, retry
+from medialab_orchestrator.services.redo import delete_stuck
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.retry import retry_job
 from medialab_orchestrator.store import JobStatus, PipelineJob
@@ -116,9 +117,8 @@ def _job(ctx: AppContext, item: AttentionItem) -> PipelineJob:
 async def _try_another(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     stuck = _job(ctx, item)
     if is_series_in_parts(ctx, stuck):
-        # Before it is dismissed, which would mark its episodes as not wanted.
+        await delete_stuck(stuck, store=ctx.store, torrent=ctx.torrent, jellyfin=ctx.jellyfin)
         ctx.watchlist.clear_submissions_of_job(stuck.tmdb_id, stuck.id)
-        dismiss_job(stuck, store=ctx.store, watchlist=ctx.watchlist)
         ctx.attention.forget(item.id)
         ctx.follow_poller.wake(stuck.tmdb_id)
         return f"{item.title} is looked for season by season."

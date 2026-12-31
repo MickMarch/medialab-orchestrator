@@ -35,6 +35,7 @@ from medialab_contracts import (
     FollowState,
     MediaType,
     SeasonFollowMode,
+    SeasonFollowState,
     ShowBrowseResponse,
     ShowNumbering,
     SubmissionState,
@@ -62,7 +63,7 @@ from medialab_orchestrator.services.numbering import (
     numbering_group,
     release_code,
 )
-from medialab_orchestrator.services.shows import browse_show
+from medialab_orchestrator.services.shows import browse_show, queued_job_id
 from medialab_orchestrator.store import (
     JobNotFoundError,
     JobStatus,
@@ -80,6 +81,8 @@ from medialab_orchestrator.store.watchlist import (
 PAUSED_POLL_RECHECK_SECONDS = 60.0
 # Before a show whose check failed is looked at again.
 RETRY_CHECK_SECONDS = 600.0
+# Before a season that goes by episode is looked for in one piece again.
+PACK_AGAIN_AFTER = timedelta(days=7)
 # How long one check goes on starting searches for a show, so that one of which
 # little can be found does not hold up the others. The next check goes on from there.
 LOOK_SECONDS_PER_CHECK = 1200.0
@@ -127,6 +130,13 @@ def pack_profiles() -> tuple[PackProfile, PackProfile]:
             timeout_seconds=int(config.follow_pack_retry_timeout_seconds),
         ),
     )
+
+
+def _is_pack_due(state: SeasonFollowState, now: datetime) -> bool:
+    """Whether a season that no pack was found for is worth another look. One
+    whose pack lacked episodes would only get the same again."""
+    tried = state.last_tried_at
+    return state.job_id is None and tried is not None and now - tried >= PACK_AGAIN_AFTER
 
 
 def placed_episodes(paths: Iterable[str]) -> set[EpisodeKeyTuple]:
@@ -576,8 +586,12 @@ class FollowPoller:
                 continue
             placed = placed_episodes(job.placed_paths or [])
             # Without a single name that tells, nothing is known about the pack.
-            for season, number in sorted(episodes - placed) if placed else []:
+            missing = sorted(episodes - placed) if placed else []
+            for season, number in missing:
                 self._watchlist.clear_submission(tmdb_id, season, number)
+            if missing and job.season is not None:
+                # The same pack would be found again.
+                self._watchlist.set_season_mode(tmdb_id, job.season, SeasonFollowMode.EPISODES)
 
     def _end_if_complete(self, browse: ShowBrowseResponse, follow: FollowState) -> None:
         current = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)
@@ -665,17 +679,27 @@ class FollowPoller:
         ):
             return
         again: list[EpisodeState] = []
+        fallen_back: set[int] = set()
+
+        async def try_episode(episode: EpisodeState) -> None:
+            is_rare = pack_season(episode) in fallen_back
+            await self._try_episode(
+                browse, follow, episode, submitted, numbering, takes_rare=is_rare
+            )
+
         for season in _seasons_in_order(wanted):
             if is_over():
                 return
             state = states.get(season)
-            is_by_episode = state is not None and state.mode is SeasonFollowMode.EPISODES
-            if (
-                not is_by_episode
-                and pack_eligible(browse, season, submissions, now=now, delay_hours=delay_hours)
-                and await self._try_pack(browse, follow, season, submitted)
+            has_fallen_back = state is not None and state.mode is SeasonFollowMode.EPISODES
+            if (state is None or not has_fallen_back or _is_pack_due(state, now)) and pack_eligible(
+                browse, season, submissions, now=now, delay_hours=delay_hours
             ):
-                continue
+                if await self._try_pack(browse, follow, season, submitted):
+                    continue
+                has_fallen_back = True
+            if has_fallen_back:
+                fallen_back.add(season)
             for episode in wanted:
                 if pack_season(episode) != season:
                     continue
@@ -684,11 +708,11 @@ class FollowPoller:
                     continue
                 if is_over():
                     return
-                await self._try_episode(browse, follow, episode, submitted, numbering)
+                await try_episode(episode)
         for episode in sorted(again, key=lambda e: last_missed(e) or 0.0):
             if is_over():
                 return
-            await self._try_episode(browse, follow, episode, submitted, numbering)
+            await try_episode(episode)
 
     async def _try_episode(
         self,
@@ -697,16 +721,23 @@ class FollowPoller:
         episode: EpisodeState,
         submitted: list[str],
         numbering: ShowNumbering | None,
+        *,
+        takes_rare: bool,
     ) -> None:
         """Searched by release code and absolute number; the job scope and the
-        submission stay canonical."""
+        submission stay canonical. ``takes_rare`` is for a season that is not
+        there in one piece: its copies are as rare as the pack was allowed to be."""
         season, number = release_code(episode)
         result = await self._torrent.pick_torrent(
             browse.title,
             season=season,
             episode=number,
             resolution=follow.resolution,
-            min_seeders=int(config.follow_minimum_seeders),
+            min_seeders=int(
+                config.follow_pack_retry_minimum_seeders
+                if takes_rare
+                else config.follow_minimum_seeders
+            ),
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=episode.air_date,
@@ -744,6 +775,8 @@ class FollowPoller:
         )
         if result is None or not self._is_downloaded(browse.tmdb_id):
             return False
+        # Asked for once: a release that is refused must not come back every time.
+        self._watchlist.set_season_mode(browse.tmdb_id, 1, SeasonFollowMode.PACK, tried=True)
         try:
             job = await self._submit(browse, result, season=None, episode=None)
         except OverLimitError:
@@ -819,6 +852,12 @@ class FollowPoller:
             episode=episode,
         )
         item = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)
+        if season is None:
+            scope = browse.episodes
+        elif episode is None:
+            scope = season_episodes(browse, season)
+        else:
+            scope = [e for e in browse.episodes if (e.season, e.episode) == (season, episode)]
         size = pick_size(result)
         if item is not None and not await self.limits.is_rest_kept(
             item,
@@ -839,8 +878,19 @@ class FollowPoller:
             store=self._store,
             torrent=self._torrent,
             takes_from_gone=True,
-            is_wanted=lambda: self._is_downloaded(browse.tmdb_id),
+            is_wanted=lambda: (
+                self._is_downloaded(browse.tmdb_id) and not self._is_on_its_way(scope, job)
+            ),
         )
+
+    def _is_on_its_way(self, episodes: list[EpisodeState], own: PipelineJob) -> bool:
+        """Whether somebody started a download of any of them during the search."""
+        jobs = [
+            job
+            for job in self._store.list_jobs_for_title(MediaType.SHOW, own.tmdb_id)
+            if job.id != own.id
+        ]
+        return any(queued_job_id(jobs, episode) is not None for episode in episodes)
 
     def _log_submission(self, browse: ShowBrowseResponse, code: str, job: PipelineJob) -> None:
         app_logger.info("Follow poll: %s %s submitted as job %s", browse.title, code, job.id)
