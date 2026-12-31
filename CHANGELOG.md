@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.23.1] - 2026-12-31
+
 ### Fixed
 
 - A download with a single file in its own folder could not be put into the library. Trying such a job again finds the file now (MickMarch/medialab#270).
