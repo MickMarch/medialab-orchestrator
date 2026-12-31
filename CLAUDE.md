@@ -61,7 +61,10 @@ FAILED               any step error; last_error stored; POST /jobs/{id}/retry re
                      from the last good state; the health poll retries it AUTO_RETRY_MAX times
 NEEDS_ATTENTION      the poll's budget for a job is spent, the downloader refused the submit, or
                      the job has no torrent hash UNSUBMITTED_GRACE_SECONDS after creation; a
-                     human retry, redo or dismiss moves it
+                     human retry, redo or dismiss moves it. Also a held show download: before
+                     RENAME places a release that medialab picked, right_show.py compares its
+                     sound languages and length (media_facts.py, read by media_reader.py in a
+                     process of its own) with TMDB. Held until RIGHT_SHOW or WRONG_SHOW
 DELETED              undone via DELETE /jobs/{id} (marks the job's follow_submission ignored), or
                      replaced via POST /jobs/{id}/redo (repoints the submission; from DONE, or from
                      NEEDS_ATTENTION with nothing placed: replacement row created first with
@@ -83,7 +86,9 @@ scope; both null is the whole title), `resolved_title`, `resolved_year`,
 (nullable; the id of the job this one replaces, its inverse `redone_by` is
 computed on read from one query per listing), `dismissed_at`, `added_by` (a person id,
 `discord:<id>`, or null for the admins), `size_bytes`, `tries` (other copies that a
-general user tried), `created_at`,
+general user tried), `picked_name` (the release name as it was found, only when
+medialab chose it), `verdict` (`right` or `wrong`, what a person said about a held
+download; a `wrong` one is left out of every later pick for the title), `created_at`,
 `updated_at`. `attention_cause` on the view is derived from `last_error` by
 `services/attention.py`, which owns the message shapes the poll and the worker
 write. A

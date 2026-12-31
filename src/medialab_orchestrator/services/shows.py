@@ -21,6 +21,7 @@ from medialab_contracts import (
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
 from medialab_orchestrator.core.logger import app_logger
+from medialab_orchestrator.services.attention import is_held
 from medialab_orchestrator.services.discover import library_tmdb_ids, watchlist_flags
 from medialab_orchestrator.services.metadata import extract_title_year
 from medialab_orchestrator.services.numbering import (
@@ -65,13 +66,18 @@ def job_covers(job: PipelineJob, episode: EpisodeState) -> bool:
 
 def running_job_ids(jobs: list[PipelineJob]) -> set[str]:
     """The jobs still heading for the library."""
-    return {job.id for job in jobs if job.status not in _TERMINAL}
+    return {job.id for job in jobs if _is_coming(job)}
+
+
+def _is_coming(job: PipelineJob) -> bool:
+    """One that a person still has to look at is there, and not fetched again."""
+    return job.status not in _TERMINAL or is_held(job)
 
 
 def queued_job_id(jobs: list[PipelineJob], episode: EpisodeState) -> str | None:
     """The newest non-terminal job whose scope covers ``episode``."""
     return next(
-        (job.id for job in jobs if job.status not in _TERMINAL and job_covers(job, episode)),
+        (job.id for job in jobs if _is_coming(job) and job_covers(job, episode)),
         None,
     )
 

@@ -4,6 +4,7 @@ there to answer. ``pick_resolution_fallback`` is for picks nobody sees."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +27,7 @@ from medialab_orchestrator.services.download import (
     pick_request,
     pick_size,
     submit_job,
+    wrong_releases,
 )
 from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.metadata import resolve_title_year
@@ -64,6 +66,8 @@ class CopySearch:
     season: int | None
     episode: int | None
     absolute: int | None
+    wrong: Sequence[str]
+    """Releases that a person said are not this title."""
 
     @classmethod
     async def of(
@@ -72,11 +76,15 @@ class CopySearch:
         *,
         year: int | None,
         resolution: str,
+        store: JobStore,
         watchlist: WatchlistStore,
         torrent: TorrentDownloaderClient,
     ) -> CopySearch:
         """``episode`` is numbered as TMDB does, and searched as releases do."""
         season, episode, absolute = request.season, request.episode, None
+        wrong = wrong_releases(
+            store, request.media_type, request.tmdb_id, season=season, episode=episode
+        )
         if request.media_type is MediaType.SHOW and season is not None and episode is not None:
             item = watchlist.get(MediaType.SHOW, request.tmdb_id)
             group = numbering_group(item.follow if item is not None else None)
@@ -85,9 +93,11 @@ class CopySearch:
             if number is not None and numbering is not None and numbering.is_mapped:
                 absolute = number.absolute
                 season, episode = number.release_season, number.release_episode
-        return cls(torrent, request, year, resolution, season, episode, absolute)
+        return cls(torrent, request, year, resolution, season, episode, absolute, wrong)
 
-    async def pick(self, *, fallback: bool, **more: Any) -> dict[str, Any] | None:
+    async def pick(
+        self, *, fallback: bool, exclude: Sequence[str] = (), **more: Any
+    ) -> dict[str, Any] | None:
         title = self.request.title
         is_movie = self.request.media_type is MediaType.MOVIE
         return await self.torrent.pick_torrent(
@@ -101,6 +111,7 @@ class CopySearch:
             year=self.year,
             tmdb_id=self.request.tmdb_id,
             fallback=fallback,
+            exclude=list(dict.fromkeys([*self.wrong, *exclude])),
             **more,
         )
 
@@ -143,7 +154,12 @@ async def download_best(
             if not year:
                 return BestDownloadResult(resolution=resolution)
     search = await CopySearch.of(
-        request, year=year, resolution=resolution, watchlist=watchlist, torrent=torrent
+        request,
+        year=year,
+        resolution=resolution,
+        store=store,
+        watchlist=watchlist,
+        torrent=torrent,
     )
     found = await search.pick(fallback=False)
     if found is None and is_simple:

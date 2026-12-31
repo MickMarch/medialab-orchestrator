@@ -14,7 +14,6 @@ from medialab_orchestrator.services.download import (
     marks_of,
     pick_request,
     pick_size,
-    wrong_releases,
 )
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.services.metadata import resolve_title_year
@@ -49,9 +48,7 @@ def failed_copies(ctx: AppContext, stuck: PipelineJob) -> tuple[list[str], list[
         # What was only called off did not fail.
         or (job.status is JobStatus.DELETED and job.id in replaced)
     ]
-    wrong = wrong_releases(ctx.store, stuck.media_type, stuck.tmdb_id)
-    surely_bad = [job for job in failed if not never_started(job)]
-    return marks_of([*wrong, *failed]), marks_of([*wrong, *surely_bad])
+    return marks_of(failed), marks_of(job for job in failed if not never_started(job))
 
 
 async def _best(
@@ -83,6 +80,7 @@ async def try_another_copy(
         request,
         year=year,
         resolution=preferred_resolution(request, ctx.watchlist),
+        store=ctx.store,
         watchlist=ctx.watchlist,
         torrent=ctx.torrent,
     )

@@ -139,11 +139,12 @@ async def redo_job(
             tries=old.tries + is_users_try,
             is_picked=is_picked,
         )
-    elif replacement.status is not JobStatus.DOWNLOAD_SUBMITTED:
+    else:
         replacement = store.update_job(
             replacement.id,
             status=JobStatus.DOWNLOAD_SUBMITTED,
             last_error=None,
+            release_name=request.release_name.strip(),
             picked_name=request.release_name.strip() if is_picked else None,
         )
     watchlist.repoint_submission(old.id, replacement.id, is_capture=is_capture)

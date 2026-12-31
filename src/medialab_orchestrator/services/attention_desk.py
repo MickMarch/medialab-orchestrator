@@ -172,14 +172,13 @@ async def _wrong_show(ctx: AppContext, asker: Asker, item: AttentionItem) -> str
         try:
             return await _other_copy(ctx, asker, item, job)
         except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
-            await _delete(ctx, job)
+            await _delete_wrong(ctx, job)
             ctx.attention.forget(item.id)
             return f"It is deleted. {exc}"
-    await _delete(ctx, job)
+    await _delete_wrong(ctx, job)
     ctx.attention.forget(item.id)
     if not is_fetched:
         return f"It is deleted. {scoped_title(item)} is not looked for by itself."
-    ctx.watchlist.clear_submissions_of_job(job.tmdb_id, job.id)
     ctx.follow_poller.wake(job.tmdb_id)
     return f"It is deleted. Another copy of {scoped_title(item)} is looked for."
 
@@ -189,6 +188,12 @@ def _held(ctx: AppContext, item: AttentionItem) -> PipelineJob:
     if not is_held(job):
         raise _taken_care_of()
     return job
+
+
+async def _delete_wrong(ctx: AppContext, job: PipelineJob) -> None:
+    """What it was to bring is wanted again, also by a show that is paused now."""
+    await _delete(ctx, job)
+    ctx.watchlist.clear_submissions_of_job(job.tmdb_id, job.id)
 
 
 async def _delete(ctx: AppContext, job: PipelineJob) -> None:

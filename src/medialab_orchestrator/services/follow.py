@@ -48,7 +48,6 @@ from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
 from medialab_orchestrator.services.download import (
     create_submitted_job,
-    marks_of,
     pick_request,
     pick_size,
     submit_job,
@@ -693,14 +692,16 @@ class FollowPoller:
                 return
             await try_episode(episode)
 
-    def _identity(self, browse: ShowBrowseResponse) -> dict[str, Any]:
+    def _identity(
+        self, browse: ShowBrowseResponse, episode: EpisodeState | None = None
+    ) -> dict[str, Any]:
         """What keeps a pick from being another show with a similar name."""
-        wrong = wrong_releases(self._store, MediaType.SHOW, browse.tmdb_id)
+        scope = {} if episode is None else {"season": episode.season, "episode": episode.episode}
         return {
             "title": browse.title,
             "year": int(browse.year) if browse.year else None,
             "tmdb_id": browse.tmdb_id,
-            "exclude": marks_of(wrong),
+            "exclude": wrong_releases(self._store, MediaType.SHOW, browse.tmdb_id, **scope),
         }
 
     async def _try_episode(
@@ -730,7 +731,7 @@ class FollowPoller:
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=episode.air_date,
-            **self._identity(browse),
+            **self._identity(browse, episode),
         )
         if result is None:
             self._missed[browse.tmdb_id, episode.season, episode.episode] = monotonic()

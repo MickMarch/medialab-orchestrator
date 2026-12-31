@@ -228,6 +228,13 @@ class PipelineWorker:
         )
 
     async def _step_rename(self, job: PipelineJob) -> PipelineJob:
+        # Before the lock: reading a whole series can take minutes.
+        why = await self._why_wrong(job)
+        if why is not None and self._store.get_job_by_id(job.id).status is JobStatus.RENAME:
+            app_logger.warning("Job %s held: %s", job.id, why)
+            return self._store.update_job(
+                job.id, status=JobStatus.NEEDS_ATTENTION, last_error=may_be_wrong_message(why)
+            )
         # One at a time: two jobs planning together would choose the same name,
         # and a delete must not work from half of this.
         async with self._store.files_lock:
@@ -245,13 +252,6 @@ class PipelineWorker:
                 if stored is not None and video_count(plan) < video_count(stored):
                     # A video went missing since; applying what was stored says which.
                     plan = stored
-                if (why := await self._why_wrong(job, plan)) is not None:
-                    app_logger.warning("Job %s held: %s", job.id, why)
-                    return self._store.update_job(
-                        job.id,
-                        status=JobStatus.NEEDS_ATTENTION,
-                        last_error=may_be_wrong_message(why),
-                    )
                 await asyncio.to_thread(self._name_files_of_older_jobs, job, plan.scan_dir)
                 self._store.update_job(job.id, rename_plan=dump_plan(plan))
             placed = await self._apply(job, plan)
@@ -348,7 +348,7 @@ class PipelineWorker:
             )
         return plan
 
-    async def _why_wrong(self, job: PipelineJob, plan: RenamePlan) -> str | None:
+    async def _why_wrong(self, job: PipelineJob) -> str | None:
         """What is wrong with a show release that medialab chose by itself. What a
         person chose, or said is right, is not questioned."""
         if (
@@ -356,8 +356,10 @@ class PipelineWorker:
             or job.tmdb_id == ORPHAN_TMDB_ID
             or job.picked_name is None
             or job.verdict is Verdict.RIGHT
+            or job.rename_plan is not None  # it passed, and placing it began
         ):
             return None
+        plan = await self._plan_rename(job)
         videos = {
             source: episodes
             for source, dest in plan.moves

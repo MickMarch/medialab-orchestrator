@@ -14,8 +14,11 @@ from medialab_orchestrator.services.languages import ENGLISH, language_name, lan
 from medialab_orchestrator.services.media_facts import FileFacts
 
 SHORTEST = 0.5
-LONGEST = 2.0
-"""How far the length may be from the listed one."""
+LONGEST = 2.2
+"""How far the length may be from the listed one. Two parts of a cartoon that are
+listed one by one run a little longer than twice one."""
+_MUCH_ALIKE = (frozenset({"cs", "sk"}), frozenset({"sr", "hr", "bs"}))
+"""Languages that are tagged as each other."""
 
 
 class Doubt(Enum):
@@ -40,12 +43,17 @@ def listed_minutes(episodes: Iterable[Episode], in_file: Iterable[tuple[int, int
     return sum(m for m in minutes if m)
 
 
+def _alike(language: str | None) -> frozenset[str | None]:
+    return next((group for group in _MUCH_ALIKE if language in group), frozenset({language}))
+
+
 def _doubt(file: CheckedFile, origin: ShowOrigin) -> Doubt | None:
     if file.facts is None:
         return None
     sound = {language_of(tag) for tag in file.facts.sound}
     original = language_of(origin.original_language)
-    if sound and None not in sound and original is not None and original not in sound:
+    is_known = bool(sound) and None not in sound and original is not None
+    if is_known and not sound & _alike(original):
         if ENGLISH not in sound:
             return Doubt.LANGUAGE
         if origin.shares_name:
@@ -58,7 +66,8 @@ def _doubt(file: CheckedFile, origin: ShowOrigin) -> Doubt | None:
 
 def why_wrong(files: Sequence[CheckedFile], origin: ShowOrigin) -> str | None:
     """Why the download is probably another show, or ``None``. Most of its files
-    must say so."""
+    must say so, of those that could be read."""
+    files = [file for file in files if file.facts is not None]
     doubts = [(doubt, file) for file in files if (doubt := _doubt(file, origin)) is not None]
     if len(doubts) * 2 <= len(files):
         return None

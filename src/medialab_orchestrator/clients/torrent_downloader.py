@@ -68,6 +68,9 @@ _PICK_MARGIN_SECONDS = 60.0
 the search timeout. Giving up sooner would stop a show at the same place on
 every check."""
 
+EXCLUDED_MAX = 50
+"""The downloader takes no more in one pick."""
+
 
 class TorrentDownloaderClient(DownstreamClient):
     """Wraps the torrent-downloader REST surface the orchestrator depends on."""
@@ -281,7 +284,7 @@ class TorrentDownloaderClient(DownstreamClient):
         if prefer_multi_audio:
             params["prefer_multi_audio"] = _QUERY_TRUE
         if exclude:
-            params["exclude"] = list(exclude)
+            params["exclude"] = list(dict.fromkeys(exclude))[:EXCLUDED_MAX]
         return await self.request(
             "GET",
             f"{API_PREFIX}/search/torrents/pick",

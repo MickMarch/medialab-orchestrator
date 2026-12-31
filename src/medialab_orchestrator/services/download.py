@@ -19,7 +19,7 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.schemas.jobs import DownloadRequest
-from medialab_orchestrator.services.attention import not_submitted_message
+from medialab_orchestrator.services.attention import is_held, not_submitted_message
 from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.store import (
     HashInUseError,
@@ -38,13 +38,14 @@ _PICK_URL_KEY = "fileUrl"
 _PICK_SIZE_KEY = "fileSize"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
 _GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
-EXCLUDED_MAX = 50
-"""The downloader takes no more."""
 _FINISHED = _GIVEN_UP | {JobStatus.DONE}
 ALREADY_DOWNLOADED = (
     "Medialab already has this release ({name}), so it was not downloaded again. "
     "Choose another one, or use Redo on its job."
 )
+
+
+WRONG_BEFORE = "This is a release that was not the right one before. Another one can be tried."
 
 
 def create_submitted_job(
@@ -77,20 +78,32 @@ def create_submitted_job(
 
 
 def marks_of(jobs: Iterable[PipelineJob]) -> list[str]:
-    """The hashes and names a pick leaves these releases out by."""
-    marks = [
-        mark
-        for job in jobs
-        for mark in (job.torrent_hash or job.deleted_hash, job.picked_name, job.release_name)
-        if mark
-    ]
-    return list(dict.fromkeys(marks))[:EXCLUDED_MAX]
+    """The hashes and names a pick leaves these releases out by. The name on disk
+    comes last, since it seldom is the one a search finds."""
+    jobs = list(jobs)
+    marks = [m for job in jobs for m in (job.torrent_hash or job.deleted_hash, job.picked_name)]
+    marks += [job.release_name for job in jobs]
+    return list(dict.fromkeys(mark for mark in marks if mark))
 
 
-def wrong_releases(store: JobStore, media_type: MediaType, tmdb_id: int) -> list[PipelineJob]:
-    """What a person said is not this title. Never picked for it again."""
-    jobs = store.list_jobs_for_title(media_type, tmdb_id)
-    return [job for job in jobs if job.verdict is Verdict.WRONG]
+def wrong_releases(
+    store: JobStore,
+    media_type: MediaType,
+    tmdb_id: int,
+    *,
+    season: int | None = None,
+    episode: int | None = None,
+) -> list[str]:
+    """What a pick leaves out because a person said that it is not this title. A
+    release for one other episode cannot be found for this one."""
+    return marks_of(
+        job
+        for job in store.list_jobs_for_title(media_type, tmdb_id)
+        if job.verdict is Verdict.WRONG
+        and (
+            episode is None or job.episode is None or (job.season, job.episode) == (season, episode)
+        )
+    )
 
 
 async def submit_job(
@@ -151,6 +164,20 @@ async def submit_job(
             if _owner(store, torrent_hash) is None:
                 await torrent.remove_transfer(torrent_hash, delete_files=True)
             return store.get_job_by_id(job.id)
+        if _is_wrong(store, job, torrent_hash):
+            # It was found under another name; from now on that one is left out too.
+            await torrent.remove_transfer(torrent_hash, delete_files=True)
+            store.update_job(
+                job.id,
+                verdict=Verdict.WRONG,
+                status=JobStatus.DISMISSED if takes_from_gone else JobStatus.NEEDS_ATTENTION,
+                last_error=not_submitted_message(WRONG_BEFORE),
+            )
+            raise AppException(
+                status_code=fastapi_status.HTTP_409_CONFLICT,
+                code=ErrorCode.INVALID_INPUT,
+                detail=WRONG_BEFORE,
+            )
         if refuse_known:
             _take_over(store, job, torrent_hash)
         if takes_from_gone:
@@ -186,11 +213,21 @@ def _owner(store: JobStore, torrent_hash: str) -> PipelineJob | None:
         return None
 
 
+def _is_wrong(store: JobStore, job: PipelineJob, torrent_hash: str) -> bool:
+    """Whether medialab chose a release again that a person said is not this title."""
+    return (
+        job.picked_name is not None
+        and _owner(store, torrent_hash) is None
+        and torrent_hash.lower() in wrong_releases(store, job.media_type, job.tmdb_id)
+    )
+
+
 def _gives_way(owner: PipelineJob, job: PipelineJob) -> bool:
     """An earlier try at the same title that came to nothing."""
     return (
         owner.status in _GIVEN_UP
         and not owner.placed_paths
+        and not is_held(owner)
         and (owner.media_type, owner.tmdb_id) == (job.media_type, job.tmdb_id)
     )
 
@@ -207,6 +244,7 @@ def _take_from_gone(store: JobStore, job: PipelineJob, torrent_hash: str) -> Non
     if (
         owner is None
         or owner.status not in _FINISHED
+        or is_held(owner)
         or (owner.media_type, owner.tmdb_id) != (job.media_type, job.tmdb_id)
         or any(Path(path).exists() for path in owner.placed_paths)
     ):
