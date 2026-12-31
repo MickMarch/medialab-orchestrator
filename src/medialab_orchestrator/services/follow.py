@@ -47,11 +47,11 @@ from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
 from medialab_orchestrator.services.download import (
+    bad_releases,
     create_submitted_job,
     pick_request,
     pick_size,
     submit_job,
-    wrong_releases,
 )
 from medialab_orchestrator.services.limits import Limits, OverLimitError
 from medialab_orchestrator.services.movies import MovieFollower
@@ -701,7 +701,7 @@ class FollowPoller:
             "title": browse.title,
             "year": int(browse.year) if browse.year else None,
             "tmdb_id": browse.tmdb_id,
-            "exclude": wrong_releases(self._store, MediaType.SHOW, browse.tmdb_id, **scope),
+            "exclude": bad_releases(self._store, MediaType.SHOW, browse.tmdb_id, **scope),
         }
 
     async def _try_episode(

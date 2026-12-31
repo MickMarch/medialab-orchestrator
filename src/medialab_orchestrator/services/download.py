@@ -39,6 +39,7 @@ _PICK_SIZE_KEY = "fileSize"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
 _GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
 _FINISHED = _GIVEN_UP | {JobStatus.DONE}
+_BAD = frozenset({Verdict.WRONG, Verdict.DEAD})
 ALREADY_DOWNLOADED = (
     "Medialab already has this release ({name}), so it was not downloaded again. "
     "Choose another one, or use Redo on its job."
@@ -46,6 +47,7 @@ ALREADY_DOWNLOADED = (
 
 
 WRONG_BEFORE = "This is a release that was not the right one before. Another one can be tried."
+DEAD_BEFORE = "Nobody shared this release before. Another one can be tried."
 
 
 def create_submitted_job(
@@ -86,7 +88,7 @@ def marks_of(jobs: Iterable[PipelineJob]) -> list[str]:
     return list(dict.fromkeys(mark for mark in marks if mark))
 
 
-def wrong_releases(
+def bad_releases(
     store: JobStore,
     media_type: MediaType,
     tmdb_id: int,
@@ -94,12 +96,12 @@ def wrong_releases(
     season: int | None = None,
     episode: int | None = None,
 ) -> list[str]:
-    """What a pick leaves out because a person said that it is not this title. A
-    release for one other episode cannot be found for this one."""
+    """What a pick leaves out: a person said that it is not this title, or nobody
+    shared it. A release for one other episode cannot be found for this one."""
     return marks_of(
         job
         for job in store.list_jobs_for_title(media_type, tmdb_id)
-        if job.verdict is Verdict.WRONG
+        if job.verdict in _BAD
         and (
             episode is None or job.episode is None or (job.season, job.episode) == (season, episode)
         )
@@ -164,19 +166,21 @@ async def submit_job(
             if _owner(store, torrent_hash) is None:
                 await torrent.remove_transfer(torrent_hash, delete_files=True)
             return store.get_job_by_id(job.id)
-        if _is_wrong(store, job, torrent_hash):
+        verdict = _verdict_before(store, job, torrent_hash)
+        if verdict is not None:
+            why = DEAD_BEFORE if verdict is Verdict.DEAD else WRONG_BEFORE
             # It was found under another name; from now on that one is left out too.
             await torrent.remove_transfer(torrent_hash, delete_files=True)
             store.update_job(
                 job.id,
-                verdict=Verdict.WRONG,
+                verdict=verdict,
                 status=JobStatus.DISMISSED if takes_from_gone else JobStatus.NEEDS_ATTENTION,
-                last_error=not_submitted_message(WRONG_BEFORE),
+                last_error=not_submitted_message(why),
             )
             raise AppException(
                 status_code=fastapi_status.HTTP_409_CONFLICT,
                 code=ErrorCode.INVALID_INPUT,
-                detail=WRONG_BEFORE,
+                detail=why,
             )
         if refuse_known:
             _take_over(store, job, torrent_hash)
@@ -213,12 +217,21 @@ def _owner(store: JobStore, torrent_hash: str) -> PipelineJob | None:
         return None
 
 
-def _is_wrong(store: JobStore, job: PipelineJob, torrent_hash: str) -> bool:
-    """Whether medialab chose a release again that a person said is not this title."""
-    return (
-        job.picked_name is not None
-        and _owner(store, torrent_hash) is None
-        and torrent_hash.lower() in wrong_releases(store, job.media_type, job.tmdb_id)
+def _verdict_before(store: JobStore, job: PipelineJob, torrent_hash: str) -> Verdict | None:
+    """Why a release that medialab chose again was no good before."""
+    if job.picked_name is None:
+        return None
+    owner = _owner(store, torrent_hash)
+    if owner is not None and owner.status is not JobStatus.DISMISSED:
+        return None
+    return next(
+        (
+            other.verdict
+            for other in store.list_jobs_for_title(job.media_type, job.tmdb_id)
+            if other.verdict in _BAD
+            and torrent_hash.lower() in (other.torrent_hash, other.deleted_hash)
+        ),
+        None,
     )
 
 

@@ -34,6 +34,7 @@ TRIES_MAX = 2
 _CAUSE_TEXT = {
     AttentionCause.TORRENT_GONE: "The download is gone.",
     AttentionCause.DOWNLOAD_ERROR: "The copy stopped downloading.",
+    AttentionCause.NOBODY_SHARES: "Nobody is sharing it.",
     AttentionCause.RENAME: "It was downloaded, but could not be put in the library.",
     AttentionCause.SCAN: "It is in the library, but Jellyfin did not hear about it.",
 }
@@ -239,7 +240,8 @@ def _stuck(
             return f"{text} {admin_text(view.admin)}", []
         if is_held(job):
             return text, [*_HELD_ACTIONS, AttentionAction.ASK_ADMIN]
-        return text, [AttentionAction.TRY_ANOTHER, AttentionAction.ASK_ADMIN]
+        waits = [AttentionAction.KEEP_WAITING] if _can_wait(item, job) else []
+        return text, [AttentionAction.TRY_ANOTHER, *waits, AttentionAction.ASK_ADMIN]
     if is_held(job):
         return text, list(_HELD_ACTIONS)
     actions: list[AttentionAction] = []
@@ -247,11 +249,17 @@ def _stuck(
         actions.append(AttentionAction.TRY_ANOTHER)
     if job.tmdb_id and is_redoable(job):
         actions.append(AttentionAction.CHOOSE_VERSION)
-    if job.torrent_hash and item.cause is not AttentionCause.TORRENT_GONE:
+    if _can_wait(item, job):
+        actions.append(AttentionAction.KEEP_WAITING)
+    elif job.torrent_hash and item.cause is not AttentionCause.TORRENT_GONE:
         # A download that is complete needs no other copy.
         first = 0 if item.cause in _PLACING_CAUSES or not actions else 1
         actions.insert(first, AttentionAction.TRY_AGAIN)
     return text, [*actions, AttentionAction.GIVE_UP]
+
+
+def _can_wait(item: AttentionItem, job: PipelineJob) -> bool:
+    return item.cause is AttentionCause.NOBODY_SHARES and job.torrent_hash is not None
 
 
 def _over_limit(

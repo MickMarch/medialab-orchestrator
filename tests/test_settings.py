@@ -32,6 +32,7 @@ class TestEngine:
             "health_poll_interval_seconds",
             "auto_resume_max",
             "auto_retry_max",
+            "dead_copy_hours",
             "preferred_resolution",
             "limit_request_gb",
             "limit_free_disk_gb",

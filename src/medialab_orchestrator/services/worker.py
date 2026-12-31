@@ -163,7 +163,9 @@ class PipelineWorker:
         retry restarts the pipeline from STOP_SEEDING (every step is idempotent,
         so re-running the early steps is safe).
         """
-        return self._store.update_job(job.id, status=JobStatus.STOP_SEEDING)
+        # It is complete, so somebody shared it after all.
+        verdict = None if job.verdict is Verdict.DEAD else job.verdict
+        return self._store.update_job(job.id, status=JobStatus.STOP_SEEDING, verdict=verdict)
 
     async def _run_step(self, job: PipelineJob) -> PipelineJob:
         step = _STEPS[job.status]

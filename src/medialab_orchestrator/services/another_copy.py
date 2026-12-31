@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from medialab_contracts import BestDownloadRequest, MediaType, ReleaseQuality
 
 from medialab_orchestrator.core.deps import AppContext
+from medialab_orchestrator.schemas.jobs import DownloadRequest
 from medialab_orchestrator.services.attention import never_started
 from medialab_orchestrator.services.best_download import CopySearch, preferred_resolution
 from medialab_orchestrator.services.download import (
@@ -62,10 +64,28 @@ async def _best(
     return None
 
 
+@dataclass(frozen=True)
+class OtherCopy:
+    download: DownloadRequest
+    size_bytes: int | None
+    is_capture: bool
+
+
 async def try_another_copy(
     ctx: AppContext, asker: Asker, stuck: PipelineJob, *, title: str
 ) -> PipelineJob:
     """Its replacement. A general user stays within their limits."""
+    copy = await find_other_copy(ctx, stuck, title=title, owner_id=asker.id)
+    # It may have been dealt with, or have recovered, during the search.
+    current = ctx.store.get_job_by_id(stuck.id)
+    return await take_its_place(ctx, current, copy, is_users_try=not asker.is_admin)
+
+
+async def find_other_copy(
+    ctx: AppContext, stuck: PipelineJob, *, title: str, owner_id: str | None
+) -> OtherCopy:
+    """The best one that did not fail before, within the limits of ``owner_id``
+    unless an admin allowed the rest of the title."""
     known, found_year = await resolve_title_year(ctx.torrent, stuck.media_type, stuck.tmdb_id)
     year = found_year or None  # TMDB has no date for some movies
     request = BestDownloadRequest(
@@ -95,23 +115,31 @@ async def try_another_copy(
     if found is None:
         raise NoOtherCopyError
     size = pick_size(found)
-    if asker.id is not None and ctx.limits.apply_to(asker.id):
+    is_allowed = ctx.watchlist.is_rest_allowed(stuck.media_type, stuck.tmdb_id)
+    if owner_id is not None and not is_allowed and ctx.limits.apply_to(owner_id):
         passed = await ctx.limits.passed_by(
-            asker.id, stuck.media_type, stuck.tmdb_id, size, replaces=stuck
+            owner_id, stuck.media_type, stuck.tmdb_id, size, replaces=stuck
         )
         if passed is not None:
             raise OtherCopyTooLargeError
+    download = pick_request(found, media_type=stuck.media_type, tmdb_id=stuck.tmdb_id)
+    return OtherCopy(download, size, is_cam)
+
+
+async def take_its_place(
+    ctx: AppContext, stuck: PipelineJob, copy: OtherCopy, *, is_users_try: bool = False
+) -> PipelineJob:
+    """``stuck`` as it is now; one that recovered is left alone, and refused."""
     return await redo_job(
-        # It may have been dealt with, or have recovered, during the search.
         ctx.store.get_job_by_id(stuck.id),
-        pick_request(found, media_type=stuck.media_type, tmdb_id=stuck.tmdb_id),
+        copy.download,
         store=ctx.store,
         watchlist=ctx.watchlist,
         torrent=ctx.torrent,
         jellyfin=ctx.jellyfin,
-        size_bytes=size,
-        is_users_try=not asker.is_admin,
-        is_capture=is_cam,
+        size_bytes=copy.size_bytes,
+        is_users_try=is_users_try,
+        is_capture=copy.is_capture,
         only_stuck=True,
         is_picked=True,
     )

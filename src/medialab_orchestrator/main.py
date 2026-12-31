@@ -44,6 +44,7 @@ from medialab_orchestrator.routers import (
     webhooks,
 )
 from medialab_orchestrator.services import attention_desk
+from medialab_orchestrator.services.dead_copies import DeadCopies
 
 
 @asynccontextmanager
@@ -65,6 +66,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tasks.append(asyncio.create_task(context.credentials.run()))
         app_logger.info("Credential health on the health poll cadence.")
     tasks.append(asyncio.create_task(attention_desk.run(context)))
+    tasks.append(asyncio.create_task(DeadCopies(context).run()))
     app_logger.info("Follow poll every %ds (0 pauses).", config.follow_poll_interval_seconds)
     try:
         yield

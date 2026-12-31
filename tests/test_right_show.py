@@ -22,7 +22,7 @@ from test_attention import follow_show, ours, press
 from medialab_orchestrator.core.errors import ErrorCode
 from medialab_orchestrator.services import media_facts
 from medialab_orchestrator.services import worker as worker_module
-from medialab_orchestrator.services.download import wrong_releases
+from medialab_orchestrator.services.download import bad_releases
 from medialab_orchestrator.services.languages import language_of
 from medialab_orchestrator.services.media_facts import FileFacts, read_facts
 from medialab_orchestrator.services.right_show import CheckedFile, listed_minutes, why_wrong
@@ -346,7 +346,7 @@ def wrong_job(home, episode: int, **more):
     return home.store.update_job(job.id, status=JobStatus.DELETED, verdict=Verdict.WRONG)
 
 
-async def test_the_download_button_leaves_wrong_releases_out(call, island):
+async def test_the_download_button_leaves_bad_releases_out(call, island):
     for episode in (1, 2):
         wrong_job(island, episode)
     body = {"media_type": "show", "tmdb_id": SHOW, "title": "Love Island", "season": 1}
@@ -366,4 +366,4 @@ async def test_a_wrong_release_under_another_name_is_removed_again(call, island)
     body = {"media_type": "show", "tmdb_id": SHOW, "title": "Love Island", "season": 1}
     assert call(SAM, "POST", "/download/best", json=body | {"episode": 1}).status_code == 409
     island.torrent.remove_transfer.assert_awaited_once_with(f"{1:040x}", delete_files=True)
-    assert "Dune.2021.1080p" in wrong_releases(island.store, MediaType.SHOW, SHOW)
+    assert "Dune.2021.1080p" in bad_releases(island.store, MediaType.SHOW, SHOW)

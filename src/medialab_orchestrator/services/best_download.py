@@ -23,11 +23,11 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services.copies import ALREADY_THERE, LibraryCopies
 from medialab_orchestrator.services.download import (
+    bad_releases,
     create_submitted_job,
     pick_request,
     pick_size,
     submit_job,
-    wrong_releases,
 )
 from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.metadata import resolve_title_year
@@ -67,7 +67,7 @@ class CopySearch:
     episode: int | None
     absolute: int | None
     wrong: Sequence[str]
-    """Releases that a person said are not this title."""
+    """Releases that are not this title, or that nobody shares."""
 
     @classmethod
     async def of(
@@ -82,7 +82,7 @@ class CopySearch:
     ) -> CopySearch:
         """``episode`` is numbered as TMDB does, and searched as releases do."""
         season, episode, absolute = request.season, request.episode, None
-        wrong = wrong_releases(
+        wrong = bad_releases(
             store, request.media_type, request.tmdb_id, season=season, episode=episode
         )
         if request.media_type is MediaType.SHOW and season is not None and episode is not None:

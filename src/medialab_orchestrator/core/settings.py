@@ -72,6 +72,17 @@ SETTINGS: tuple[SettingSpec, ...] = (
         applies=_APPLIES_NEXT_TICK,
     ),
     SettingSpec(
+        key="dead_copy_hours",
+        type=SettingType.INT,
+        min=0,
+        max=_ONE_WEEK_HOURS,
+        description=(
+            "Hours without any data after which a download that nobody shares is replaced; "
+            "0 turns this off."
+        ),
+        applies=_APPLIES_NEXT_TICK,
+    ),
+    SettingSpec(
         key="preferred_resolution",
         type=SettingType.CHOICE,
         choices=list(PICK_RESOLUTIONS),

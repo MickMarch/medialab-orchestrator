@@ -30,6 +30,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.copies import LibraryCopies, is_cam_name
 from medialab_orchestrator.services.download import (
+    bad_releases,
     create_submitted_job,
     pick_request,
     pick_size,
@@ -306,6 +307,7 @@ class MovieFollower:
             replaces=self._copies.as_replaced(copies),
             added_by=item.added_by.id if item.added_by else None,
             size_bytes=size,
+            is_picked=True,
         )
         # Before it is sent: a refused download stops here until the user retries.
         note_submitted(self._watchlist, job, is_capture=wanted is ReleaseQuality.CAPTURE)
@@ -389,4 +391,5 @@ class MovieFollower:
             year=year,
             # A recording is a stand-in: any resolution will do.
             fallback=True if wanted is ReleaseQuality.CAPTURE else None,
+            exclude=bad_releases(self._store, MediaType.MOVIE, item.tmdb_id),
         )
