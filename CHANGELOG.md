@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.27.0] - 2026-12-31
+
 ### Added
 
 - A download that nobody shares is replaced by another copy, checked beside the health poll. A dead season pack goes on as single episodes. After three dead copies, without another one, or when part of it arrived or a person chose it, it is under Needs attention with `keep_waiting` as a new action. The setting `dead_copy_hours` says after how many hours (MickMarch/medialab#280).
