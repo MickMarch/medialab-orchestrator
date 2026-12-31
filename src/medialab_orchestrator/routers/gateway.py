@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi import status as fastapi_status
 from medialab_contracts import BestDownloadRequest, BestDownloadResult, MediaType
 
+from medialab_orchestrator.core.access import get_asker
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.errors import AppException, ErrorCode
@@ -39,6 +40,8 @@ from medialab_orchestrator.services.deletion import (
 )
 from medialab_orchestrator.services.dismiss import dismiss_job
 from medialab_orchestrator.services.download import create_submitted_job, submit_job
+from medialab_orchestrator.services.household import Asker, admin_only
+from medialab_orchestrator.services.metadata import known_title
 from medialab_orchestrator.services.movies import note_submitted
 from medialab_orchestrator.services.progress import with_progress
 from medialab_orchestrator.services.redo import attach_redone_by, redo_job
@@ -80,11 +83,14 @@ _SOURCE_UNREACHABLE_RESPONSE: dict[int | str, dict[str, Any]] = {
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def submit_download(
-    request: Request, payload: DownloadRequest, ctx: AppContext = Depends(get_context)
+    request: Request,
+    payload: DownloadRequest,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
 ) -> DownloadResponse:
     copies = ctx.follow_poller.copies
     replaces = await copies.to_replace(payload.media_type, payload.tmdb_id, payload.existing)
-    job = create_submitted_job(ctx.store, payload, replaces=replaces)
+    job = create_submitted_job(ctx.store, payload, replaces=replaces, added_by=asker.id)
     job = await submit_job(job, payload, store=ctx.store, torrent=ctx.torrent, refuse_known=True)
     note_submitted(ctx.watchlist, job)
     return DownloadResponse(job=JobView.from_job(job))
@@ -104,7 +110,10 @@ async def submit_download(
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def submit_best_download(
-    request: Request, payload: BestDownloadRequest, ctx: AppContext = Depends(get_context)
+    request: Request,
+    payload: BestDownloadRequest,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
 ) -> BestDownloadResult:
     if payload.media_type is MediaType.SHOW and payload.season is None:
         raise AppException(
@@ -112,12 +121,18 @@ async def submit_best_download(
             code=ErrorCode.INVALID_INPUT,
             detail="Pick a season or an episode of the show first.",
         )
+    if not asker.is_admin:
+        title, year = await known_title(ctx.torrent, payload.media_type, payload.tmdb_id)
+        payload = payload.model_copy(update={"title": title, "year": year})
     return await download_best(
         payload,
         store=ctx.store,
         watchlist=ctx.watchlist,
         torrent=ctx.torrent,
         copies=ctx.follow_poller.copies,
+        limits=ctx.follow_poller.limits,
+        owner_id=asker.id,
+        is_simple=not asker.is_admin,
     )
 
 
@@ -149,6 +164,7 @@ async def list_transfers(request: Request, ctx: AppContext = Depends(get_context
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def list_jobs(
     request: Request,
+    asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
     status: JobStatus | None = None,
     media_type: MediaType | None = None,
@@ -164,6 +180,8 @@ async def list_jobs(
     if media_type is not None and tmdb_id is not None:
         of_title = ctx.store.list_jobs_for_title(media_type, tmdb_id)
         jobs = [job for job in of_title if status is None or job.status is status]
+    elif not asker.is_admin:
+        raise admin_only()
     else:
         jobs = ctx.store.list_jobs(status=status)
     views = await with_progress(jobs, store=ctx.store, torrent=ctx.torrent)

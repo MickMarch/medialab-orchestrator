@@ -74,5 +74,6 @@ async def remove_person(
 ) -> None:
     try:
         ctx.bot_people.remove(discord_user_id)
+        ctx.household.people.disconnect_discord(discord_user_id)
     except BotPersonNotFoundError as exc:
         raise _not_found(discord_user_id) from exc

@@ -93,6 +93,7 @@ class DownstreamClient:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        content: bytes | None = None,
         accept: tuple[int, ...] = (),
         relay: frozenset[ErrorCode] = _NO_RELAY,
     ) -> httpx.Response | None:
@@ -104,7 +105,12 @@ class DownstreamClient:
         try:
             async with self._http_client() as client:
                 response = await client.request(
-                    method, url, params=params, json=json, headers=self._headers
+                    method,
+                    url,
+                    params=params,
+                    json=json,
+                    content=content,
+                    headers=self._headers,
                 )
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:

@@ -8,8 +8,10 @@ from medialab_contracts import (
     NotificationsSeenRequest,
 )
 
+from medialab_orchestrator.core.access import get_asker
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.limiter import RATE_LIMIT_DEFAULT, limiter
+from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.services.notifications import notifications_with_posters
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
@@ -22,21 +24,21 @@ router = APIRouter(prefix="/notifications", tags=["Notifications"])
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def list_notifications(
-    request: Request, ctx: AppContext = Depends(get_context)
+    request: Request, asker: Asker = Depends(get_asker), ctx: AppContext = Depends(get_context)
 ) -> NotificationsResponse:
     return NotificationsResponse(
-        notifications=await notifications_with_posters(ctx.notifications, ctx.torrent)
+        notifications=await notifications_with_posters(ctx.notifications, ctx.torrent, asker.id)
     )
 
 
 @router.get(
-    "/count", response_model=NotificationCountResponse, summary="How many nobody has seen yet."
+    "/count", response_model=NotificationCountResponse, summary="How many are new to this person."
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def count_notifications(
-    request: Request, ctx: AppContext = Depends(get_context)
+    request: Request, asker: Asker = Depends(get_asker), ctx: AppContext = Depends(get_context)
 ) -> NotificationCountResponse:
-    return NotificationCountResponse(new=ctx.notifications.new_count())
+    return NotificationCountResponse(new=ctx.notifications.new_count(asker.id))
 
 
 @router.post(
@@ -46,6 +48,9 @@ async def count_notifications(
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def notifications_seen(
-    request: Request, body: NotificationsSeenRequest, ctx: AppContext = Depends(get_context)
+    request: Request,
+    body: NotificationsSeenRequest,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
 ) -> None:
-    ctx.notifications.mark_seen(body.up_to)
+    ctx.notifications.mark_seen(body.up_to, asker.id)

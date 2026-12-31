@@ -24,6 +24,7 @@ from medialab_contracts import (
     WatchlistResponse,
 )
 
+from medialab_orchestrator.core.access import get_asker
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import AppContext, get_context
 from medialab_orchestrator.core.errors import AppException, ErrorCode
@@ -32,6 +33,8 @@ from medialab_orchestrator.schemas.errors import ErrorResponse
 from medialab_orchestrator.schemas.watchlist import FollowCheckResponse, FollowedShowResponse
 from medialab_orchestrator.services.discover import annotate_watchlist
 from medialab_orchestrator.services.follow import annotate_follow
+from medialab_orchestrator.services.household import Asker, admin_only
+from medialab_orchestrator.services.metadata import known_title
 from medialab_orchestrator.services.movies import release_state, retry, with_stage
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.shows import browse_show, running_job_ids
@@ -132,9 +135,19 @@ async def add_to_watchlist(
     media_type: MediaType,
     tmdb_id: int,
     payload: WatchlistAddRequest,
+    asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    return ctx.watchlist.add(media_type, tmdb_id, payload)
+    listed = ctx.watchlist.get(media_type, tmdb_id)
+    if listed is None and not asker.is_admin:
+        title, year = await known_title(ctx.torrent, media_type, tmdb_id)
+        payload = payload.model_copy(update={"title": title, "year": str(year) if year else None})
+        # Somebody else can have added it meanwhile.
+        listed = ctx.watchlist.get(media_type, tmdb_id)
+    if listed is None or asker.is_admin:
+        listed = ctx.watchlist.add(media_type, tmdb_id, payload, added_by=asker.id)
+    [shown] = ctx.household.dressed([listed])
+    return shown
 
 
 @router.delete(
@@ -151,6 +164,7 @@ async def remove_from_watchlist(
     ctx: AppContext = Depends(get_context),
 ) -> Response:
     ctx.watchlist.remove(media_type, tmdb_id)
+    ctx.limits.requests.drop_listed(media_type, tmdb_id)
     return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
 
 
@@ -166,8 +180,10 @@ async def follow_movie(
     request: Request,
     tmdb_id: int,
     payload: MovieFollowRequest,
+    asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
+    payload = _as_may_be_asked(ctx, asker, MediaType.MOVIE, tmdb_id, payload)
     try:
         item = ctx.watchlist.follow_movie(tmdb_id, _at_preferred(payload))
     except WatchlistItemNotFoundError as exc:
@@ -189,9 +205,11 @@ async def follow_show(
     media_type: MediaType,
     tmdb_id: int,
     payload: FollowRequest,
+    asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
     _require_show(media_type)
+    payload = _as_may_be_asked(ctx, asker, media_type, tmdb_id, payload)
     try:
         running = running_job_ids(ctx.store.list_jobs_for_title(media_type, tmdb_id))
         item = ctx.watchlist.follow(tmdb_id, _at_preferred(payload), running_jobs=running)
@@ -215,6 +233,7 @@ async def unfollow(
     ctx: AppContext = Depends(get_context),
 ) -> Response:
     ctx.watchlist.remove(media_type, tmdb_id)
+    ctx.limits.requests.drop_listed(media_type, tmdb_id)
     return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
 
 
@@ -266,7 +285,9 @@ async def pause_follow(
     tmdb_id: int,
     ctx: AppContext = Depends(get_context),
 ) -> WatchlistItem:
-    return await _shown(ctx, _set_paused(ctx, media_type, tmdb_id, paused=True))
+    item = _set_paused(ctx, media_type, tmdb_id, paused=True)
+    ctx.limits.requests.drop_listed(media_type, tmdb_id)
+    return await _shown(ctx, item)
 
 
 @router.post(
@@ -293,6 +314,32 @@ def _at_preferred[T: (FollowRequest, MovieFollowRequest)](payload: T) -> T:
     return payload.model_copy(update={"resolution": config.preferred_resolution})
 
 
+def _as_may_be_asked[T: (FollowRequest, MovieFollowRequest)](
+    ctx: AppContext, asker: Asker, media_type: MediaType, tmdb_id: int, payload: T
+) -> T:
+    """Somebody adds the title, or changes how. It belongs to whoever was first to
+    really add it, so one that is only on the list for news can be taken over. A
+    general user chooses no resolution, and news without the title is for admins."""
+    if not asker.is_admin and payload.level is FollowLevel.UPDATES:
+        raise admin_only()
+    item = ctx.watchlist.get(media_type, tmdb_id)
+    if item is None:
+        return payload
+    options = item.movie or item.follow
+    is_added = options is not None and not options.paused
+    if not asker.is_admin:
+        if is_added and not ctx.household.may_change(asker, media_type, tmdb_id):
+            raise ctx.household.not_yours(media_type, tmdb_id)
+        resolution = options.resolution if options is not None else config.preferred_resolution
+        payload = payload.model_copy(
+            update={"level": FollowLevel.DOWNLOAD, "resolution": resolution}
+        )
+    is_other = item.added_by is None or (not asker.is_admin and item.added_by.id != asker.id)
+    if not is_added and is_other and asker.id is not None:
+        ctx.watchlist.claim(media_type, tmdb_id, asker.id)
+    return payload
+
+
 async def _searched_soon(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
     if item.media_type is MediaType.MOVIE:
         ctx.follow_poller.movies.wake()
@@ -309,7 +356,9 @@ async def _shown(ctx: AppContext, item: WatchlistItem) -> WatchlistItem:
 
 async def _all_shown(ctx: AppContext, items: list[WatchlistItem]) -> list[WatchlistItem]:
     staged = [with_stage(item, ctx.watchlist, ctx.store) for item in items]
-    return await annotate_watchlist(ctx.releases.with_release(staged), ctx.jellyfin)
+    return ctx.household.dressed(
+        await annotate_watchlist(ctx.releases.with_release(staged), ctx.jellyfin)
+    )
 
 
 def _set_paused(

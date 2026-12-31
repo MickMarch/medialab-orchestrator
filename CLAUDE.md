@@ -81,7 +81,8 @@ scope; both null is the whole title), `resolved_title`, `resolved_year`,
 `release_name` is not it), `dest_path`, `status`, `last_error`, `attempts`,
 `remediations`, `seeding_removed_at`, `placed_paths`, `deleted_at`, `redo_of`
 (nullable; the id of the job this one replaces, its inverse `redone_by` is
-computed on read from one query per listing), `dismissed_at`, `created_at`,
+computed on read from one query per listing), `dismissed_at`, `added_by` (a person id,
+`discord:<id>`, or null for the admins), `size_bytes`, `created_at`,
 `updated_at`. `attention_cause` on the view is derived from `last_error` by
 `services/attention.py`, which owns the message shapes the poll and the worker
 write. A
@@ -115,6 +116,15 @@ Jellyfin recursively scans them and 404s on a sub-path of a registered root.
   bot -> gateway -> downloader (cached vs hash) -> back at completion.
   Canonical `Title (Year)` comes from TMDB via torrent-downloader (the sole
   TMDB-key holder). PTN parses season and episode per file, nothing else.
+- **Every address has a rule.** `core/access.py` maps each method and path to
+  who may use it; one that is not listed is refused, and a test compares the
+  list with the app. Handlers that need the person take `Depends(get_asker)`.
+- **Whose title.** A title belongs to whoever first added it to be downloaded;
+  jobs of the follow poll take the owner of the title. Names are never stored
+  with it: `Household.names` fills them in on read. The limits of a general
+  user are checked on the pick, right before its job is created
+  (`services/limits.py`); one over a limit becomes a `limit_request` that an
+  admin decides about.
 - **Webhook plus poll.** The completion webhook is the fast path; the health
   poll (`services/health_poll.py`, every `HEALTH_POLL_INTERVAL_SECONDS`) is the
   safety net: resume errored downloads, run the pipeline for missed
@@ -155,12 +165,14 @@ Jellyfin recursively scans them and 404s on a sub-path of a registered root.
 
 ```
 src/medialab_orchestrator/
-├── core/        config, auth, deps, limiter, middleware, logger, errors,
+├── core/        config, auth, access (who may use each address), deps, limiter, middleware, logger, errors,
 │                settings (declared runtime tunables, JSON override store, applied onto config)
 ├── clients/     base (httpx + X-API-Key), torrent_downloader, jellyfin
 ├── store/       jobs (JobStatus, PipelineJob, JobStore over sqlite3),
 │                notices (messages and their delivery, written through JobStore's transaction),
 │                bot_people (who may use the bot; removing one drops their messages in the same step),
+│                household (who signed in: role, state, session key, Discord person),
+│                limit_requests (downloads over a limit, until an admin decides),
 │                tidy (runs of Tidy names: the moves, items and play states of each title,
 │                written before its first file moves),
 │                watchlist (WatchlistStore, same DB file: watchlist_item, renamed from
@@ -179,6 +191,8 @@ src/medialab_orchestrator/
 │                and carrying play states over),
 │                media_files (pure: videos, their companions, what can go with them),
 │                leftovers (what belongs to nothing anymore, and removing it),
+│                household (sign-in and its tries, who is asking, changing people),
+│                limits (what a general user may add), adding (cancel, over-limit answers),
 │                discover (watchlist kind + best-effort library annotation),
 │                coming_up (jobs, the list and release dates as one card per title, by group),
 │                shows (episodes joined with library presence and queued jobs),

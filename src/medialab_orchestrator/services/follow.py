@@ -41,7 +41,13 @@ from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
-from medialab_orchestrator.services.download import create_submitted_job, pick_request, submit_job
+from medialab_orchestrator.services.download import (
+    create_submitted_job,
+    pick_request,
+    pick_size,
+    submit_job,
+)
+from medialab_orchestrator.services.limits import Limits, OverLimitError
 from medialab_orchestrator.services.movies import MovieFollower
 from medialab_orchestrator.services.notify import (
     pack_not_found_notice,
@@ -349,8 +355,13 @@ class FollowPoller:
             torrent_client=torrent_client,
             jellyfin_client=jellyfin_client,
         )
+        self.limits = Limits(store=store, torrent_client=torrent_client)
         self.movies = MovieFollower(
-            store=store, watchlist=watchlist, torrent_client=torrent_client, copies=self.copies
+            store=store,
+            watchlist=watchlist,
+            torrent_client=torrent_client,
+            copies=self.copies,
+            limits=self.limits,
         )
 
     def wake(self, tmdb_id: int) -> None:
@@ -524,35 +535,55 @@ class FollowPoller:
         now: datetime,
         delay_hours: int,
     ) -> None:
+        """Up to the limit of whoever added the show. See ``_submit_in_order``."""
+        try:
+            await self._submit_in_order(
+                browse, follow, wanted, submitted, submissions, numbering, now, delay_hours
+            )
+        except OverLimitError:
+            return
+        except AppException as exc:
+            app_logger.warning(
+                "Follow poll: show %d stopped for this tick: %s", browse.tmdb_id, exc.detail
+            )
+            return
+        self.limits.requests.drop_listed(MediaType.SHOW, browse.tmdb_id)
+
+    async def _submit_in_order(
+        self,
+        browse: ShowBrowseResponse,
+        follow: FollowState,
+        wanted: list[EpisodeState],
+        submitted: list[str],
+        submissions: Submissions,
+        numbering: ShowNumbering | None,
+        now: datetime,
+        delay_hours: int,
+    ) -> None:
         """Season by season in air order: the pack where the season qualifies
         and its mode asks for one, otherwise the episodes one at a time. A
         season parked at ``pack_not_found`` is skipped. A pack counts as one
         submission against the per-tick cap."""
         cap = int(config.follow_max_submissions_per_tick)
         states = self._watchlist.season_states(browse.tmdb_id)
-        try:
-            for season in _seasons_in_order(wanted):
+        for season in _seasons_in_order(wanted):
+            if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
+                return
+            state = states.get(season)
+            mode = state.mode if state is not None else SeasonFollowMode.PACK
+            if mode is SeasonFollowMode.PACK_NOT_FOUND:
+                continue
+            if mode in _PACK_SEARCH_MODES and pack_eligible(
+                browse, season, submissions, now=now, delay_hours=delay_hours
+            ):
+                await self._try_pack(browse, follow, season, mode, submitted)
+                continue
+            for episode in wanted:
+                if pack_season(episode) != season:
+                    continue
                 if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
                     return
-                state = states.get(season)
-                mode = state.mode if state is not None else SeasonFollowMode.PACK
-                if mode is SeasonFollowMode.PACK_NOT_FOUND:
-                    continue
-                if mode in _PACK_SEARCH_MODES and pack_eligible(
-                    browse, season, submissions, now=now, delay_hours=delay_hours
-                ):
-                    await self._try_pack(browse, follow, season, mode, submitted)
-                    continue
-                for episode in wanted:
-                    if pack_season(episode) != season:
-                        continue
-                    if len(submitted) >= cap or not self._is_downloaded(browse.tmdb_id):
-                        return
-                    await self._try_episode(browse, follow, episode, submitted, numbering)
-        except AppException as exc:
-            app_logger.warning(
-                "Follow poll: show %d stopped for this tick: %s", browse.tmdb_id, exc.detail
-            )
+                await self._try_episode(browse, follow, episode, submitted, numbering)
 
     async def _try_episode(
         self,
@@ -648,7 +679,20 @@ class FollowPoller:
             season=season,
             episode=episode,
         )
-        job = create_submitted_job(self._store, request)
+        item = self._watchlist.get(MediaType.SHOW, browse.tmdb_id)
+        size = pick_size(result)
+        if item is not None and not await self.limits.is_rest_kept(
+            item,
+            is_allowed=self._watchlist.is_rest_allowed(MediaType.SHOW, browse.tmdb_id),
+            size_bytes=size,
+        ):
+            raise OverLimitError
+        job = create_submitted_job(
+            self._store,
+            request,
+            added_by=item.added_by.id if item is not None and item.added_by else None,
+            size_bytes=size,
+        )
         return await submit_job(
             job,
             request,

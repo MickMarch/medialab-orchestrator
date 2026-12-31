@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 from medialab_contracts import (
     DEFAULT_FOLLOW_RESOLUTION,
+    AddedBy,
     FollowLevel,
     FollowRequest,
     FollowStart,
@@ -85,6 +86,8 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     movie_cam_job_id  TEXT,
     movie_cinema_date TEXT,
     movie_home_date   TEXT,
+    added_by          TEXT,
+    is_rest_allowed   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (media_type, tmdb_id)
 );
 CREATE TABLE IF NOT EXISTS {SUBMISSION_TABLE} (
@@ -130,6 +133,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "movie_cam_job_id": "TEXT",
     "movie_cinema_date": "TEXT",
     "movie_home_date": "TEXT",
+    "added_by": "TEXT",
+    "is_rest_allowed": "INTEGER NOT NULL DEFAULT 0",
 }
 
 _NUMBERING_COLUMN = "follow_numbering"
@@ -139,8 +144,8 @@ _NUMBERING_COLUMN = "follow_numbering"
 # nor drops a follow.
 _UPSERT = f"""
 INSERT INTO {WATCHLIST_TABLE}
-    (tmdb_id, media_type, title, year, poster_path, overview, added_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+    (tmdb_id, media_type, title, year, poster_path, overview, added_at, added_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (media_type, tmdb_id) DO UPDATE SET
     title = excluded.title,
     year = excluded.year,
@@ -293,10 +298,15 @@ class WatchlistStore:
     # The list
 
     def add(
-        self, media_type: MediaType, tmdb_id: int, request: WatchlistAddRequest
+        self,
+        media_type: MediaType,
+        tmdb_id: int,
+        request: WatchlistAddRequest,
+        *,
+        added_by: str | None = None,
     ) -> WatchlistItem:
-        """Idempotent upsert; returns the stored row. A repeat keeps ``added_at``
-        and any follow state."""
+        """Idempotent upsert; returns the stored row. A repeat keeps ``added_at``,
+        whoever was first, and any follow state."""
         with self._cursor() as cur:
             cur.execute(
                 _UPSERT,
@@ -308,6 +318,7 @@ class WatchlistStore:
                     request.poster_path,
                     request.overview,
                     _now(),
+                    added_by,
                 ),
             )
             row = cur.execute(_SELECT_ITEM, (media_type.value, tmdb_id)).fetchone()
@@ -363,6 +374,37 @@ class WatchlistStore:
             )
             for row in rows
         }
+
+    def claim(self, media_type: MediaType, tmdb_id: int, owner_id: str) -> None:
+        """The title is this person's from now on, within their limits."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET added_by = ?, is_rest_allowed = 0 "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (owner_id, media_type.value, tmdb_id),
+            )
+
+    def change_owner(self, before: str, after: str) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET added_by = ? WHERE added_by = ?", (after, before)
+            )
+
+    def allow_rest(self, media_type: MediaType, tmdb_id: int) -> None:
+        """An admin lets this title pass the limits."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"UPDATE {WATCHLIST_TABLE} SET is_rest_allowed = 1 "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (media_type.value, tmdb_id),
+            )
+            if media_type is MediaType.MOVIE:
+                self._check_again(cur, tmdb_id)
+
+    def is_rest_allowed(self, media_type: MediaType, tmdb_id: int) -> bool:
+        with self._cursor() as cur:
+            row = cur.execute(_SELECT_ITEM, (media_type.value, tmdb_id)).fetchone()
+        return row is not None and bool(row["is_rest_allowed"])
 
     # Shows
 
@@ -862,4 +904,6 @@ def _row_to_item(row: sqlite3.Row) -> WatchlistItem:
         added_at=datetime.fromisoformat(row["added_at"]),
         follow=_row_to_follow(row),
         movie=_row_to_movie(row),
+        # The name belongs to the household, which fills it in.
+        added_by=AddedBy(id=row["added_by"], name="") if row["added_by"] else None,
     )

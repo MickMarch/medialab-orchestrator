@@ -20,6 +20,8 @@ from medialab_orchestrator.services.coming_up import ComingUpReader
 from medialab_orchestrator.services.credentials import CredentialLedger, CredentialMonitor
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.health_poll import HealthPoller
+from medialab_orchestrator.services.household import Household
+from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
 from medialab_orchestrator.services.worker import PipelineWorker
@@ -45,8 +47,13 @@ class AppContext:
     releases: ReleaseReader
     coming_up: ComingUpReader
     tidy: TidyService
+    household: Household
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
+
+    @property
+    def limits(self) -> Limits:
+        return self.follow_poller.limits
 
 
 def build_context() -> AppContext:
@@ -77,12 +84,13 @@ def build_context() -> AppContext:
     releases = ReleaseReader(
         store=ReleaseStore(store, notices), watchlist=watchlist, torrent_client=torrent
     )
+    bot_people = BotPeopleStore(store, notices)
     return AppContext(
         store=store,
         watchlist=watchlist,
         notices=notices,
         notifications=notifications,
-        bot_people=BotPeopleStore(store, notices),
+        bot_people=bot_people,
         torrent=torrent,
         jellyfin=jellyfin,
         worker=worker,
@@ -97,6 +105,13 @@ def build_context() -> AppContext:
         ),
         tidy=TidyService(
             jobs=store, store=TidyStore(store), torrent_client=torrent, jellyfin_client=jellyfin
+        ),
+        household=Household(
+            store=store,
+            watchlist=watchlist,
+            bot_people=bot_people,
+            jellyfin_client=jellyfin,
+            limits=follow_poller.limits,
         ),
         poller=poller,
         credentials=credentials,

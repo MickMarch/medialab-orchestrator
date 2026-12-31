@@ -15,9 +15,9 @@ _POSTER_TIMEOUT_SECONDS = 3.0
 
 
 async def notifications_with_posters(
-    store: NotificationStore, torrent: TorrentDownloaderClient
+    store: NotificationStore, torrent: TorrentDownloaderClient, who: str | None = None
 ) -> list[Notification]:
-    found = store.list()
+    found = store.list(who)
     wanted = store.without_poster(_POSTERS_PER_VISIT)
     if not wanted:
         return found
@@ -33,4 +33,4 @@ async def notifications_with_posters(
         return bool(detail.poster_path)
 
     any_new = await asyncio.gather(*(look_up(*key) for key in wanted))
-    return store.list() if any(any_new) else found
+    return store.list(who) if any(any_new) else found

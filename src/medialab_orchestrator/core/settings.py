@@ -41,6 +41,7 @@ _MIN_OVERDUE_MINUTES = 5
 _MAX_OVERDUE_MINUTES = 24 * 60
 _MAX_SUBMISSIONS_PER_TICK = 20
 _MAX_SEEDERS = 1000
+_MAX_LIMIT_GB = 100_000
 # Bounded like torrent-downloader's search_timeout_seconds, which these override per search.
 _MIN_SEARCH_TIMEOUT_SECONDS = 5
 _MAX_SEARCH_TIMEOUT_SECONDS = 120
@@ -75,6 +76,22 @@ SETTINGS: tuple[SettingSpec, ...] = (
         type=SettingType.CHOICE,
         choices=list(PICK_RESOLUTIONS),
         description="Resolution that Add to Library looks for first.",
+        applies=_APPLIES_NEXT_DOWNLOAD,
+    ),
+    SettingSpec(
+        key="limit_request_gb",
+        type=SettingType.INT,
+        min=1,
+        max=_MAX_LIMIT_GB,
+        description="GB of one title that a general user may add; an admin decides about more.",
+        applies=_APPLIES_NEXT_DOWNLOAD,
+    ),
+    SettingSpec(
+        key="limit_free_disk_gb",
+        type=SettingType.INT,
+        min=0,
+        max=_MAX_LIMIT_GB,
+        description="GB of the disk that downloads of a general user leave free.",
         applies=_APPLIES_NEXT_DOWNLOAD,
     ),
     SettingSpec(

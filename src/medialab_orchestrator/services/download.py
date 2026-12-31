@@ -34,6 +34,7 @@ _RESPONSE_HASH_KEY = "torrent_hash"
 # Keys of the downloader's bare torrent result from an automatic pick.
 _PICK_NAME_KEY = "fileName"
 _PICK_URL_KEY = "fileUrl"
+_PICK_SIZE_KEY = "fileSize"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
 _GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
 _FINISHED = _GIVEN_UP | {JobStatus.DONE}
@@ -49,6 +50,8 @@ def create_submitted_job(
     *,
     redo_of: str | None = None,
     replaces: Iterable[ReplacedFile] = (),
+    added_by: str | None = None,
+    size_bytes: int | None = None,
 ) -> PipelineJob:
     """The ``DOWNLOAD_SUBMITTED`` row for a download request, before any
     downstream call. Completion overwrites ``release_name`` with the on-disk name."""
@@ -60,6 +63,8 @@ def create_submitted_job(
         episode=payload.episode,
         redo_of=redo_of,
         replaces=replaces,
+        added_by=added_by,
+        size_bytes=size_bytes,
     )
 
 
@@ -109,12 +114,18 @@ async def submit_job(
         # The row exists but no torrent does: flag it so it is not left
         # DOWNLOAD_SUBMITTED forever, then let the caller see the error.
         detail = exc.detail if isinstance(exc, AppException) else str(exc)
-        store.update_job(
-            job.id, status=JobStatus.NEEDS_ATTENTION, last_error=not_submitted_message(detail)
-        )
+        if store.get_job_by_id(job.id).status is not JobStatus.DELETED:  # cancelled meanwhile
+            store.update_job(
+                job.id, status=JobStatus.NEEDS_ATTENTION, last_error=not_submitted_message(detail)
+            )
         raise
     torrent_hash = result.get(_RESPONSE_HASH_KEY) if isinstance(result, dict) else None
     if torrent_hash:
+        if store.get_job_by_id(job.id).status is JobStatus.DELETED:
+            # Cancelled while it was on its way to qBittorrent.
+            if _owner(store, torrent_hash) is None:
+                await torrent.remove_transfer(torrent_hash, delete_files=True)
+            return store.get_job_by_id(job.id)
         if refuse_known:
             _take_over(store, job, torrent_hash)
         if takes_from_gone:
@@ -198,6 +209,11 @@ def _already_downloaded(owner: PipelineJob) -> AppException:
         code=ErrorCode.ALREADY_DOWNLOADED,
         detail=ALREADY_DOWNLOADED.format(name=owner.release_name or owner.id),
     )
+
+
+def pick_size(result: dict[str, Any]) -> int:
+    """How large an automatic pick is."""
+    return int(result.get(_PICK_SIZE_KEY) or 0)
 
 
 def pick_request(

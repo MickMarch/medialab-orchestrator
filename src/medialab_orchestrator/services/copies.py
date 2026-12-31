@@ -46,6 +46,7 @@ NOT_REPLACEABLE = (
     "The copy in the library is a disc folder, or its file was not found, so it cannot be"
     " replaced. Delete it on the Library page, or keep both."
 )
+ALREADY_THERE = "This movie is in the library already."
 IN_LIBRARY = "This movie is in the library already: {copies}."
 
 

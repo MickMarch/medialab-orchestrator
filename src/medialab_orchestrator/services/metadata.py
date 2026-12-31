@@ -11,9 +11,11 @@ from __future__ import annotations
 from typing import Any
 
 import PTN
+from fastapi import status as fastapi_status
 from medialab_contracts import MediaType
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
+from medialab_orchestrator.core.errors import AppException, ErrorCode
 
 _YEAR_LENGTH = 4
 
@@ -51,6 +53,21 @@ def extract_title_year(media_type: MediaType, detail_body: Any) -> tuple[str, in
         date = data.get("first_air_date") or data.get("release_date") or ""
     year = int(date[:_YEAR_LENGTH]) if date[:_YEAR_LENGTH].isdigit() else 0
     return title, year
+
+
+async def known_title(
+    client: TorrentDownloaderClient, media_type: MediaType, tmdb_id: int
+) -> tuple[str, int | None]:
+    """What TMDB calls it, for a name that is not taken from whoever asks: another
+    one would fetch something else under this id. Raises when it is not known."""
+    title, year = await resolve_title_year(client, media_type, tmdb_id)
+    if not title:
+        raise AppException(
+            status_code=fastapi_status.HTTP_404_NOT_FOUND,
+            code=ErrorCode.INVALID_INPUT,
+            detail="TMDB does not know this title.",
+        )
+    return title, year or None
 
 
 async def resolve_title_year(
