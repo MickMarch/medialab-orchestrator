@@ -20,12 +20,9 @@ new episodes leaves the list once everything chosen has arrived. See
 from __future__ import annotations
 
 import asyncio
-import re
 from collections import defaultdict
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from pathlib import PurePosixPath
 from time import monotonic
 from typing import Any
 
@@ -54,6 +51,7 @@ from medialab_orchestrator.services.download import (
     pick_request,
     pick_size,
     submit_job,
+    wrong_releases,
 )
 from medialab_orchestrator.services.limits import Limits, OverLimitError
 from medialab_orchestrator.services.movies import MovieFollower
@@ -63,6 +61,7 @@ from medialab_orchestrator.services.numbering import (
     numbering_group,
     release_code,
 )
+from medialab_orchestrator.services.rename import placed_episodes
 from medialab_orchestrator.services.shows import browse_show, queued_job_id
 from medialab_orchestrator.store import (
     JobNotFoundError,
@@ -96,8 +95,6 @@ Submissions = dict[EpisodeKeyTuple, SubmissionRecord]
 
 WHOLE_SERIES_CODE = "the whole series"
 WHOLE_SERIES_SEASONS_MIN = 2
-_PLACED_EPISODES = re.compile(r"\bS(\d+)E(\d+)(?:-E(\d+))?(?!.*\bS\d+E\d)")
-"""The episodes a file in the library is named for; the last one, after the title."""
 
 
 def episode_code(season: int, episode: int) -> str:
@@ -137,16 +134,6 @@ def _is_pack_due(state: SeasonFollowState, now: datetime) -> bool:
     whose pack lacked episodes would only get the same again."""
     tried = state.last_tried_at
     return state.job_id is None and tried is not None and now - tried >= PACK_AGAIN_AFTER
-
-
-def placed_episodes(paths: Iterable[str]) -> set[EpisodeKeyTuple]:
-    """The episodes that files placed in the library are named for."""
-    placed: set[EpisodeKeyTuple] = set()
-    for path in paths:
-        if match := _PLACED_EPISODES.search(PurePosixPath(path).name):
-            season, first = int(match[1]), int(match[2])
-            placed |= {(season, n) for n in range(first, int(match[3] or first) + 1)}
-    return placed
 
 
 def _is_chosen(episode: EpisodeState, follow: FollowState) -> bool:
@@ -264,15 +251,6 @@ def season_episodes(browse: ShowBrowseResponse, season: int) -> list[EpisodeStat
 def _first_aired(browse: ShowBrowseResponse, season: int) -> date | None:
     dates = [e.air_date for e in season_episodes(browse, season) if e.air_date is not None]
     return min(dates, default=None)
-
-
-def _identity(browse: ShowBrowseResponse) -> dict[str, Any]:
-    """What keeps a pick from being another show with a similar name."""
-    return {
-        "title": browse.title,
-        "year": int(browse.year) if browse.year else None,
-        "tmdb_id": browse.tmdb_id,
-    }
 
 
 def _next_episode_pack_season(browse: ShowBrowseResponse) -> int | None:
@@ -714,6 +692,18 @@ class FollowPoller:
                 return
             await try_episode(episode)
 
+    def _identity(
+        self, browse: ShowBrowseResponse, episode: EpisodeState | None = None
+    ) -> dict[str, Any]:
+        """What keeps a pick from being another show with a similar name."""
+        scope = {} if episode is None else {"season": episode.season, "episode": episode.episode}
+        return {
+            "title": browse.title,
+            "year": int(browse.year) if browse.year else None,
+            "tmdb_id": browse.tmdb_id,
+            "exclude": wrong_releases(self._store, MediaType.SHOW, browse.tmdb_id, **scope),
+        }
+
     async def _try_episode(
         self,
         browse: ShowBrowseResponse,
@@ -741,7 +731,7 @@ class FollowPoller:
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=episode.air_date,
-            **_identity(browse),
+            **self._identity(browse, episode),
         )
         if result is None:
             self._missed[browse.tmdb_id, episode.season, episode.episode] = monotonic()
@@ -771,7 +761,7 @@ class FollowPoller:
             timeout_seconds=pack_profiles()[0].timeout_seconds,
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=_first_aired(browse, 1),
-            **_identity(browse),
+            **self._identity(browse),
         )
         if result is None or not self._is_downloaded(browse.tmdb_id):
             return False
@@ -804,7 +794,7 @@ class FollowPoller:
                 timeout_seconds=profile.timeout_seconds,
                 prefer_multi_audio=follow.prefer_multi_audio,
                 aired=_first_aired(browse, season),
-                **_identity(browse),
+                **self._identity(browse),
             )
             if not self._is_downloaded(browse.tmdb_id):
                 return False
@@ -871,6 +861,7 @@ class FollowPoller:
             request,
             added_by=item.added_by.id if item is not None and item.added_by else None,
             size_bytes=size,
+            is_picked=True,
         )
         return await submit_job(
             job,

@@ -24,10 +24,11 @@ from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClien
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
-from medialab_orchestrator.services.attention import step_error_message
+from medialab_orchestrator.services.attention import may_be_wrong_message, step_error_message
 from medialab_orchestrator.services.copies import LibraryCopies
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES, names_of_other_downloads
 from medialab_orchestrator.services.library_folder import existing_folder
+from medialab_orchestrator.services.media_facts import read_facts
 from medialab_orchestrator.services.metadata import (
     ORPHAN_TMDB_ID,
     parse_release_title_year,
@@ -38,6 +39,7 @@ from medialab_orchestrator.services.notify import Arrival
 from medialab_orchestrator.services.numbering import fetch_numbering, numbering_group
 from medialab_orchestrator.services.rename import (
     EXTRAS_DIR,
+    VIDEO_EXTENSIONS,
     RenameIncompleteError,
     RenamePlan,
     apply_plan,
@@ -48,6 +50,7 @@ from medialab_orchestrator.services.rename import (
     is_unplaceable,
     list_files,
     load_plan,
+    placed_episodes,
     plan_rename,
     roots_in_use,
     source_root_name,
@@ -55,12 +58,18 @@ from medialab_orchestrator.services.rename import (
     usable_root_name,
     video_count,
 )
-from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.services.right_show import CheckedFile, listed_minutes, why_wrong
+from medialab_orchestrator.store import (
+    JobStatus,
+    JobStore,
+    PipelineJob,
+    Verdict,
+    WatchlistStore,
+)
 from medialab_orchestrator.store.notices import NoticeStore
 
 NO_VIDEO = "No video file in {name!r}. It may be fake or packed; it was left where it is, unopened."
 UNPLACEABLE = "Video type not supported, so nothing was moved: {names}"
-_FINISHED = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 _REENTRY_STATUSES = frozenset(
     {
         JobStatus.DOWNLOAD_SUBMITTED,
@@ -127,7 +136,7 @@ class PipelineWorker:
             job = self._reenter(job)
 
         try:
-            while job.status not in _FINISHED:
+            while job.status in _STEPS:
                 job = await self._run_step(job)
         except Exception as exc:
             # Forward-retry saga: any step failure (a mapped AppException or an
@@ -219,6 +228,13 @@ class PipelineWorker:
         )
 
     async def _step_rename(self, job: PipelineJob) -> PipelineJob:
+        # Before the lock: reading a whole series can take minutes.
+        why = await self._why_wrong(job)
+        if why is not None and self._store.get_job_by_id(job.id).status is JobStatus.RENAME:
+            app_logger.warning("Job %s held: %s", job.id, why)
+            return self._store.update_job(
+                job.id, status=JobStatus.NEEDS_ATTENTION, last_error=may_be_wrong_message(why)
+            )
         # One at a time: two jobs planning together would choose the same name,
         # and a delete must not work from half of this.
         async with self._store.files_lock:
@@ -331,6 +347,37 @@ class PipelineWorker:
                 ", ".join(p.name for p in plan.extras),
             )
         return plan
+
+    async def _why_wrong(self, job: PipelineJob) -> str | None:
+        """What is wrong with a show release that medialab chose by itself. What a
+        person chose, or said is right, is not questioned."""
+        if (
+            job.media_type is not MediaType.SHOW
+            or job.tmdb_id == ORPHAN_TMDB_ID
+            or job.picked_name is None
+            or job.verdict is Verdict.RIGHT
+            or job.rename_plan is not None  # it passed, and placing it began
+        ):
+            return None
+        plan = await self._plan_rename(job)
+        videos = {
+            source: episodes
+            for source, dest in plan.moves
+            if source.suffix.lower() in VIDEO_EXTENSIONS
+            and (episodes := placed_episodes([dest.name]))
+        }
+        if not videos:
+            return None
+        origin = await self._torrent.show_origin(job.tmdb_id)
+        listed = (await self._torrent.series_episodes(job.tmdb_id)).episodes
+        facts = await asyncio.to_thread(read_facts, list(videos))
+        return why_wrong(
+            [
+                CheckedFile(facts.get(source), listed_minutes(listed, episodes))
+                for source, episodes in videos.items()
+            ],
+            origin,
+        )
 
     async def _apply(self, job: PipelineJob, plan: RenamePlan) -> list[Path]:
         recorded = list(job.placed_paths)

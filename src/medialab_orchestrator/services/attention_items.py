@@ -20,6 +20,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.core.deps import AppContext
+from medialab_orchestrator.services.attention import MAY_BE_WRONG_PREFIX, is_held
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.services.redo import is_redoable, is_stuck
 from medialab_orchestrator.services.release_news import level_of
@@ -39,6 +40,7 @@ _CAUSE_TEXT = {
 _NOT_STARTED_TEXT = "The download did not start."
 _OTHER_CAUSE_TEXT = "Something went wrong with it."
 _PLACING_CAUSES = frozenset({AttentionCause.RENAME, AttentionCause.SCAN})
+_HELD_ACTIONS = (AttentionAction.RIGHT_SHOW, AttentionAction.WRONG_SHOW)
 _ON_THE_WEBSITE_TEXT = "Let them in on the website, in Settings under People."
 
 
@@ -89,7 +91,12 @@ def can_try_another(job: PipelineJob) -> bool:
 def is_series_in_parts(ctx: AppContext, job: PipelineJob) -> bool:
     """Whether a stuck download of a whole show can go on season by season:
     Auto-download sent it and still fetches the show."""
-    if job.media_type is not MediaType.SHOW or job.season is not None or not is_stuck(job):
+    return job.season is None and is_stuck(job) and is_fetched_by_follow(ctx, job)
+
+
+def is_fetched_by_follow(ctx: AppContext, job: PipelineJob) -> bool:
+    """Whether Auto-download sent it and still fetches the show."""
+    if job.media_type is not MediaType.SHOW:
         return False
     submissions = ctx.watchlist.submissions(job.tmdb_id).values()
     item = ctx.watchlist.get(MediaType.SHOW, job.tmdb_id)
@@ -200,6 +207,16 @@ def _waiting_for(view: _View, item: AttentionItem) -> str:
     return f"{who} is waiting for {scoped_title(item)}."
 
 
+def _held_text(view: _View, item: AttentionItem, job: PipelineJob) -> str:
+    who = view.owner(item)
+    waiting = f"{who} is waiting for {scoped_title(item)}. It" if who else scoped_title(item)
+    why = (job.last_error or "").removeprefix(MAY_BE_WRONG_PREFIX)
+    return (
+        f"{waiting} was downloaded, but may be another show: {why}."
+        f" The download is called {job.picked_name or job.release_name}."
+    )
+
+
 def _stuck(
     ctx: AppContext, view: _View, item: AttentionItem, job: PipelineJob
 ) -> tuple[str, list[AttentionAction]]:
@@ -207,10 +224,16 @@ def _stuck(
     if cause is None:
         cause = _OTHER_CAUSE_TEXT if job.torrent_hash else _NOT_STARTED_TEXT
     text = f"{_waiting_for(view, item)} {cause}"
+    if is_held(job):
+        text = _held_text(view, item, job)
     if not view.asker.is_admin:
         if is_with_admin(job, view.marks.get(item.id)):
             return f"{text} {admin_text(view.admin)}", []
+        if is_held(job):
+            return text, [*_HELD_ACTIONS, AttentionAction.ASK_ADMIN]
         return text, [AttentionAction.TRY_ANOTHER, AttentionAction.ASK_ADMIN]
+    if is_held(job):
+        return text, list(_HELD_ACTIONS)
     actions: list[AttentionAction] = []
     if can_try_another(job) or is_series_in_parts(ctx, job):
         actions.append(AttentionAction.TRY_ANOTHER)
@@ -259,5 +282,7 @@ def message_line(item: AttentionItem, owner: str | None) -> str:
         AttentionKind.MOVIE_STOPPED: "is stuck",
         AttentionKind.OVER_LIMIT: "is over the limit",
     }[item.kind]
+    if item.cause is AttentionCause.MAY_BE_WRONG:
+        what = "may be another show"
     line = f"{scoped_title(item)} {what}."
     return f"{owner} needs you: {line}" if owner else line

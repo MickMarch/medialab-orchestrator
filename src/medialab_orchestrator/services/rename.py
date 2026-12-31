@@ -32,9 +32,9 @@ import itertools
 import json
 import re
 import shutil
-from collections.abc import Callable, Collection, Container, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import PTN
@@ -115,6 +115,10 @@ class RenameIncompleteError(Exception):
     file kept its original in place, so the job must not report success."""
 
 
+_PLACED_EPISODES = re.compile(r"\bS(\d+)E(\d+)(?:-E(\d+))?(?!.*\bS\d+E\d)")
+"""The episodes a file in the library is named for; the last one, after the title."""
+
+
 @dataclass(frozen=True)
 class MediaFile:
     path: Path
@@ -129,6 +133,16 @@ class RenamePlan:
     extras: tuple[Path, ...] = ()
     """Show videos that carried no episode number and were routed to
     ``extras/``; surfaced so the placement is never silent."""
+
+
+def placed_episodes(paths: Iterable[str]) -> set[tuple[int, int]]:
+    """The episodes that files placed in the library are named for."""
+    placed: set[tuple[int, int]] = set()
+    for path in paths:
+        if match := _PLACED_EPISODES.search(PurePosixPath(path).name):
+            season, first = int(match[1]), int(match[2])
+            placed |= {(season, n) for n in range(first, int(match[3] or first) + 1)}
+    return placed
 
 
 def source_root_name(content_path: str) -> str:

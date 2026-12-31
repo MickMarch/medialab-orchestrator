@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from medialab_contracts import AttentionCause
 
-from medialab_orchestrator.store import JobStatus, PipelineJob
+from medialab_orchestrator.store import JobStatus, PipelineJob, Verdict
 
 TORRENT_GONE_MESSAGE = "torrent no longer in qBittorrent"
 """Written by the health poll when a job's transfer vanished before completion."""
@@ -21,6 +21,9 @@ NO_HASH_MESSAGE = (
     "so check the transfers before redoing it"
 )
 """Written by the health poll when a job stays hashless past the grace period."""
+
+MAY_BE_WRONG_PREFIX = "May be another show: "
+"""Written by the worker when the files do not fit the show they were picked for."""
 
 _DOWNLOAD_ERROR_PREFIX = "qBittorrent state "
 _STEP_SEPARATOR = ": "
@@ -42,6 +45,15 @@ def step_error_message(step: JobStatus, detail: str) -> str:
 def not_submitted_message(detail: str) -> str:
     """A job whose download was refused or never got a torrent hash."""
     return f"{NOT_SUBMITTED_PREFIX}{detail}"
+
+
+def may_be_wrong_message(why: str) -> str:
+    return f"{MAY_BE_WRONG_PREFIX}{why}"
+
+
+def is_held(job: PipelineJob) -> bool:
+    """Whether a person has to say if it is for the right show."""
+    return attention_cause(job) is AttentionCause.MAY_BE_WRONG and job.verdict is not Verdict.RIGHT
 
 
 def never_started(job: PipelineJob) -> bool:
@@ -67,6 +79,8 @@ def attention_cause(job: PipelineJob) -> AttentionCause | None:
         return AttentionCause.TORRENT_GONE if not job.placed_paths else AttentionCause.OTHER
     if error.startswith(_DOWNLOAD_ERROR_PREFIX):
         return AttentionCause.DOWNLOAD_ERROR
+    if error.startswith(MAY_BE_WRONG_PREFIX):
+        return AttentionCause.MAY_BE_WRONG
     if error.startswith(_step_prefix(JobStatus.RENAME)):
         return AttentionCause.RENAME
     if error.startswith(_step_prefix(JobStatus.SCAN)):

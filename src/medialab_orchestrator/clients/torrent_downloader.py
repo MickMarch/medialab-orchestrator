@@ -19,6 +19,7 @@ from medialab_contracts import (
     ReleaseQuality,
     SeriesEpisodesResponse,
     ShowNumbering,
+    ShowOrigin,
     SuggestionsResponse,
     SuggestKind,
     TitleDetail,
@@ -67,6 +68,9 @@ _PICK_MARGIN_SECONDS = 60.0
 the search timeout. Giving up sooner would stop a show at the same place on
 every check."""
 
+EXCLUDED_MAX = 50
+"""The downloader takes no more in one pick."""
+
 
 class TorrentDownloaderClient(DownstreamClient):
     """Wraps the torrent-downloader REST surface the orchestrator depends on."""
@@ -113,6 +117,12 @@ class TorrentDownloaderClient(DownstreamClient):
             relay=_LOOKUP_RELAYED,
         )
         return MovieAvailability.model_validate(body)
+
+    async def show_origin(self, tmdb_id: int) -> ShowOrigin:
+        body = await self.request(
+            "GET", f"{API_PREFIX}/search/tmdb/{MediaType.SHOW.value}/{tmdb_id}/origin"
+        )
+        return ShowOrigin.model_validate(body)
 
     async def show_numbering(self, tmdb_id: int, group: str) -> ShowNumbering:
         """The show's map from TMDB numbering to release-season and absolute numbers."""
@@ -274,7 +284,7 @@ class TorrentDownloaderClient(DownstreamClient):
         if prefer_multi_audio:
             params["prefer_multi_audio"] = _QUERY_TRUE
         if exclude:
-            params["exclude"] = list(exclude)
+            params["exclude"] = list(dict.fromkeys(exclude))[:EXCLUDED_MAX]
         return await self.request(
             "GET",
             f"{API_PREFIX}/search/torrents/pick",

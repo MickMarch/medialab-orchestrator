@@ -71,6 +71,11 @@ class ReplacedFile(BaseModel):
         return self.is_same_as(Path(self.path))
 
 
+class Verdict(str, Enum):
+    RIGHT = "right"
+    WRONG = "wrong"
+
+
 class PipelineJob(BaseModel):
     """A single job row. Mirrors the ``pipeline_job`` table columns.
 
@@ -122,6 +127,11 @@ class PipelineJob(BaseModel):
     """How large the release says it is; ``None`` when that was not known."""
     tries: int = 0
     """How often a general user had another copy tried before this one."""
+    picked_name: str | None = None
+    """The name of the release as it was found, when medialab chose it and not a
+    person. ``release_name`` becomes the name on disk."""
+    verdict: Verdict | None = None
+    """What a person said about whether it is for the right title."""
     created_at: str
     updated_at: str
 
@@ -165,6 +175,8 @@ CREATE TABLE IF NOT EXISTS pipeline_job (
     added_by       TEXT,
     size_bytes     INTEGER,
     tries          INTEGER NOT NULL DEFAULT 0,
+    picked_name    TEXT,
+    verdict        TEXT,
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
 );
@@ -194,6 +206,8 @@ _UPDATABLE_COLUMNS = frozenset(
         "dismissed_at",
         "replaces",
         "recording",
+        "picked_name",
+        "verdict",
     }
 )
 
@@ -215,6 +229,8 @@ _ADDED_COLUMNS: dict[str, str] = {
     "added_by": "TEXT",
     "size_bytes": "INTEGER",
     "tries": "INTEGER NOT NULL DEFAULT 0",
+    "picked_name": "TEXT",
+    "verdict": "TEXT",
 }
 
 # A DELETED job must not hold the unique torrent_hash: the same torrent may be
@@ -356,6 +372,7 @@ class JobStore:
         added_by: str | None = None,
         size_bytes: int | None = None,
         tries: int = 0,
+        picked_name: str | None = None,
     ) -> PipelineJob:
         """Insert a new job at ``status`` (default ``DOWNLOAD_SUBMITTED``).
 
@@ -373,8 +390,9 @@ class JobStore:
                 """
                 INSERT INTO pipeline_job
                     (id, torrent_hash, release_name, media_type, tmdb_id, season, episode,
-                     redo_of, replaces, added_by, size_bytes, tries, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     redo_of, replaces, added_by, size_bytes, tries, picked_name, status,
+                     created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -389,6 +407,7 @@ class JobStore:
                     added_by,
                     size_bytes,
                     tries,
+                    picked_name,
                     status.value,
                     now,
                     now,
@@ -604,6 +623,8 @@ def _row_to_job(row: sqlite3.Row) -> PipelineJob:
         added_by=row["added_by"],
         size_bytes=row["size_bytes"],
         tries=row["tries"],
+        picked_name=row["picked_name"],
+        verdict=Verdict(row["verdict"]) if row["verdict"] else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

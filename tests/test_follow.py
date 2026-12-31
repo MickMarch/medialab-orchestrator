@@ -330,6 +330,7 @@ class TestTick:
             title=TITLE,
             year=2008,
             tmdb_id=SHOW_ID,
+            exclude=[],
         )
 
     async def test_a_pack_is_checked_against_the_first_day_of_its_season(
