@@ -1,5 +1,7 @@
 """DownstreamClient error relay: chosen downstream codes keep their status and code."""
 
+from datetime import date
+
 import pytest
 from medialab_contracts import MediaType
 
@@ -214,8 +216,12 @@ class TestDownloaderRequestCalls:
 
         seen: list = []
         client = _recording(TorrentDownloaderClient, seen, body={"name": "x"})
-        await client.pick_torrent("Severance", season=1, resolution="1080p", min_seeders=10)
+        await client.pick_torrent(
+            "Severance", season=1, resolution="1080p", tmdb_id=95396, aired=date(2022, 2, 18)
+        )
         params = dict(seen[0].url.params)
+        assert (params["tmdb_id"], params["aired"]) == ("95396", "2022-02-18")
+        assert seen[0].extensions["timeout"]["read"] == 300
         assert (params["media_type"], params["season"]) == ("show", "1")
 
 

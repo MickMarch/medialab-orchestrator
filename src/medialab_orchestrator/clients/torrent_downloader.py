@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
 from typing import Any
 
 from medialab_contracts import (
@@ -57,6 +58,11 @@ def _search_params(query: str, scope: TorrentSearchScope, alt_query: str | None)
 
 _QUERY_TRUE = "true"
 _QUERY_FALSE = "false"
+
+
+_PICK_WAIT_SECONDS = 300.0
+"""A pick searches several spellings, each for up to the search timeout. Giving
+up sooner would stop a show at the same place on every check."""
 
 
 class TorrentDownloaderClient(DownstreamClient):
@@ -222,6 +228,8 @@ class TorrentDownloaderClient(DownstreamClient):
         year: int | None = None,
         fallback: bool | None = None,
         exclude: Sequence[str] = (),
+        tmdb_id: int | None = None,
+        aired: date | None = None,
     ) -> Any:
         """The downloader's automatic pick: a movie, one episode, or a season's
         pack when ``episode`` is unset. A bare torrent result, or ``None`` when
@@ -230,7 +238,8 @@ class TorrentDownloaderClient(DownstreamClient):
         ``prefer_multi_audio`` ranks dual audio first. ``title`` and ``year``
         refuse a release of another title; ``fallback`` decides about a lower
         resolution instead of the downloader's setting. ``exclude`` are the
-        hashes and release names of copies that failed. Any other failure
+        hashes and release names of copies that failed. ``tmdb_id`` tells a show
+        from others of its name, and ``aired`` refuses older uploads. Any other failure
         (qBittorrent down, unreachable) raises as usual."""
         params: dict[str, Any] = {
             "query": query,
@@ -238,7 +247,13 @@ class TorrentDownloaderClient(DownstreamClient):
             "resolution": resolution,
             "quality": quality.value,
         }
-        optional = {"min_seeders": min_seeders, "title": title, "year": year}
+        optional = {
+            "min_seeders": min_seeders,
+            "title": title,
+            "year": year,
+            "tmdb_id": tmdb_id,
+            "aired": aired.isoformat() if aired is not None else None,
+        }
         params |= {key: value for key, value in optional.items() if value is not None}
         if fallback is not None:
             params["fallback"] = _QUERY_TRUE if fallback else _QUERY_FALSE
@@ -255,7 +270,11 @@ class TorrentDownloaderClient(DownstreamClient):
         if exclude:
             params["exclude"] = list(exclude)
         return await self.request(
-            "GET", f"{API_PREFIX}/search/torrents/pick", params=params, accept=(_NOT_FOUND,)
+            "GET",
+            f"{API_PREFIX}/search/torrents/pick",
+            params=params,
+            accept=(_NOT_FOUND,),
+            wait_seconds=_PICK_WAIT_SECONDS,
         )
 
     async def download(self, *, source_url: str, media_type: MediaType, tmdb_id: int) -> Any:

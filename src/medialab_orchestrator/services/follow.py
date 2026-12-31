@@ -230,6 +230,20 @@ def season_episodes(browse: ShowBrowseResponse, season: int) -> list[EpisodeStat
     return [episode for episode in browse.episodes if pack_season(episode) == season]
 
 
+def _first_aired(browse: ShowBrowseResponse, season: int) -> date | None:
+    dates = [e.air_date for e in season_episodes(browse, season) if e.air_date is not None]
+    return min(dates, default=None)
+
+
+def _identity(browse: ShowBrowseResponse) -> dict[str, Any]:
+    """What keeps a pick from being another show with a similar name."""
+    return {
+        "title": browse.title,
+        "year": int(browse.year) if browse.year else None,
+        "tmdb_id": browse.tmdb_id,
+    }
+
+
 def _next_episode_pack_season(browse: ShowBrowseResponse) -> int | None:
     upcoming = browse.next_episode
     if upcoming is None:
@@ -604,6 +618,8 @@ class FollowPoller:
             min_seeders=int(config.follow_minimum_seeders),
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
+            aired=episode.air_date,
+            **_identity(browse),
         )
         if result is None:
             return
@@ -638,6 +654,8 @@ class FollowPoller:
             min_seeders=profile.min_seeders,
             timeout_seconds=profile.timeout_seconds,
             prefer_multi_audio=follow.prefer_multi_audio,
+            aired=_first_aired(browse, season),
+            **_identity(browse),
         )
         if result is None and not self._is_downloaded(browse.tmdb_id):
             return
