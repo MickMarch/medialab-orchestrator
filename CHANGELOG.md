@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.24.0] - 2026-12-31
+
 ### Changed
 
 - Auto-download falls back by itself: an ended show is looked for as one download, then season by season, then episode by episode, all in the same check. A season that is not there in one piece no longer waits for a choice, and `POST /watchlist/show/{tmdb_id}/seasons/{season}/decision` is gone (MickMarch/medialab#274).
