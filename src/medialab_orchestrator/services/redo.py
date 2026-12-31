@@ -52,6 +52,20 @@ def _recovered(job: PipelineJob) -> AppException:
     )
 
 
+async def delete_stuck(
+    job: PipelineJob,
+    *,
+    store: JobStore,
+    torrent: TorrentDownloaderClient,
+    jellyfin: JellyfinClient,
+) -> None:
+    """Delete a stuck download with its torrent and files, unless it recovered."""
+    deletion = DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin)
+    after = await deletion.execute(job, only_if=is_stuck)
+    if after.status is not JobStatus.DELETED:
+        raise _recovered(after)
+
+
 def _check_redoable(old: PipelineJob, payload: DownloadRequest) -> None:
     if not is_redoable(old):
         raise AppException(

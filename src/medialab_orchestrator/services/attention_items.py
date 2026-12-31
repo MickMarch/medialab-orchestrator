@@ -13,28 +13,22 @@ from medialab_contracts import (
     AttentionCause,
     AttentionItem,
     AttentionKind,
+    FollowLevel,
     HouseholdPerson,
     LimitReason,
     MediaType,
-    SeasonFollowMode,
 )
 
 from medialab_orchestrator.core.deps import AppContext
 from medialab_orchestrator.services.household import Asker
-from medialab_orchestrator.services.redo import is_redoable
+from medialab_orchestrator.services.redo import is_redoable, is_stuck
+from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.storage import BYTES_PER_GB
 from medialab_orchestrator.store import JobNotFoundError, PipelineJob
 from medialab_orchestrator.store.attention import DoneWith, Mark
 
 TRIES_MAX = 2
 """After so many other copies a general user's download goes to an admin."""
-
-SEASON_MODES = {
-    AttentionAction.SEARCH_LONGER: SeasonFollowMode.PACK_RETRY_TIMEOUT,
-    AttentionAction.FEWER_SEEDERS: SeasonFollowMode.PACK_RETRY_SEEDERS,
-    AttentionAction.SEARCH_AGAIN: SeasonFollowMode.PACK,
-    AttentionAction.BY_EPISODE: SeasonFollowMode.EPISODES,
-}
 
 _CAUSE_TEXT = {
     AttentionCause.TORRENT_GONE: "The download is gone.",
@@ -90,6 +84,17 @@ def can_try_another(job: PipelineJob) -> bool:
     """There is a title and a scope to search for, and nothing of it in the library."""
     is_known = bool(job.tmdb_id) and (job.media_type is MediaType.MOVIE or job.season is not None)
     return is_known and is_redoable(job)
+
+
+def is_series_in_parts(ctx: AppContext, job: PipelineJob) -> bool:
+    """Whether a stuck download of a whole show can go on season by season:
+    Auto-download sent it and still fetches the show."""
+    if job.media_type is not MediaType.SHOW or job.season is not None or not is_stuck(job):
+        return False
+    submissions = ctx.watchlist.submissions(job.tmdb_id).values()
+    item = ctx.watchlist.get(MediaType.SHOW, job.tmdb_id)
+    is_fetched = item is not None and level_of(item) is FollowLevel.DOWNLOAD
+    return is_fetched and any(job_id == job.id for _, job_id in submissions)
 
 
 def is_with_admin(job: PipelineJob, mark: Mark | None) -> bool:
@@ -158,12 +163,9 @@ def _dressed(ctx: AppContext, view: _View, item: AttentionItem) -> AttentionItem
         job = job_of(ctx, item)
         if job is None:
             return None
-        text, actions = _stuck(view, item, job)
+        text, actions = _stuck(ctx, view, item, job)
     elif item.kind is AttentionKind.OVER_LIMIT:
         text, actions = _over_limit(ctx, view, item)
-    elif item.kind is AttentionKind.SEASON_NOT_FOUND:
-        text = f"{scoped_title(item)} is not there as one download."
-        actions = list(SEASON_MODES)
     elif item.kind is AttentionKind.MOVIE_STOPPED:
         text = f"{_waiting_for(view, item)} The download stopped."
         actions = [
@@ -198,7 +200,9 @@ def _waiting_for(view: _View, item: AttentionItem) -> str:
     return f"{who} is waiting for {scoped_title(item)}."
 
 
-def _stuck(view: _View, item: AttentionItem, job: PipelineJob) -> tuple[str, list[AttentionAction]]:
+def _stuck(
+    ctx: AppContext, view: _View, item: AttentionItem, job: PipelineJob
+) -> tuple[str, list[AttentionAction]]:
     cause = _CAUSE_TEXT.get(item.cause) if item.cause else None
     if cause is None:
         cause = _OTHER_CAUSE_TEXT if job.torrent_hash else _NOT_STARTED_TEXT
@@ -208,7 +212,7 @@ def _stuck(view: _View, item: AttentionItem, job: PipelineJob) -> tuple[str, lis
             return f"{text} {admin_text(view.admin)}", []
         return text, [AttentionAction.TRY_ANOTHER, AttentionAction.ASK_ADMIN]
     actions: list[AttentionAction] = []
-    if can_try_another(job):
+    if can_try_another(job) or is_series_in_parts(ctx, job):
         actions.append(AttentionAction.TRY_ANOTHER)
     if job.tmdb_id and is_redoable(job):
         actions.append(AttentionAction.CHOOSE_VERSION)
@@ -253,7 +257,6 @@ def message_line(item: AttentionItem, owner: str | None) -> str:
     what = {
         AttentionKind.STUCK_DOWNLOAD: "is stuck",
         AttentionKind.MOVIE_STOPPED: "is stuck",
-        AttentionKind.SEASON_NOT_FOUND: "is not there as one download",
         AttentionKind.OVER_LIMIT: "is over the limit",
     }[item.kind]
     line = f"{scoped_title(item)} {what}."

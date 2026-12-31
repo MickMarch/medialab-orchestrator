@@ -596,27 +596,6 @@ class WatchlistStore:
             for row in rows
         }
 
-    def undecided_seasons(self) -> dict[int, builtins.list[int]]:
-        """The seasons that wait for a decision, by show."""
-        with self._cursor() as cur:
-            rows = cur.execute(
-                f"SELECT tmdb_id, season FROM {SEASON_TABLE} WHERE mode = ? "
-                "ORDER BY tmdb_id, season",
-                (SeasonFollowMode.PACK_NOT_FOUND.value,),
-            ).fetchall()
-        seasons: dict[int, builtins.list[int]] = {}
-        for row in rows:
-            seasons.setdefault(row["tmdb_id"], []).append(row["season"])
-        return seasons
-
-    def forget_undecided(self, tmdb_id: int, seasons: set[int]) -> None:
-        """Drop the open question about seasons that nothing is wanted of anymore."""
-        with self._cursor() as cur:
-            cur.executemany(
-                f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ? AND season = ? AND mode = ?",
-                [(tmdb_id, season, SeasonFollowMode.PACK_NOT_FOUND.value) for season in seasons],
-            )
-
     def mark_checked(self, tmdb_id: int, when: datetime, last_submitted: str | None = None) -> None:
         """Stamp the follow's last check, and its last submitted episode when given."""
         with self._cursor() as cur:
@@ -704,6 +683,16 @@ class WatchlistStore:
                 (SubmissionState.IGNORED.value, job_id),
             )
 
+    def clear_submissions_of_job(self, tmdb_id: int, job_id: str) -> bool:
+        """Look for everything again that ``job_id`` was to bring. ``False`` when
+        the follow did not submit it."""
+        with self._cursor() as cur:
+            cur.execute(
+                f"DELETE FROM {SUBMISSION_TABLE} WHERE tmdb_id = ? AND job_id = ?",
+                (tmdb_id, job_id),
+            )
+            return cur.rowcount > 0
+
     def repoint_submission(
         self, old_job_id: str, new_job_id: str, *, is_capture: bool = False
     ) -> None:
@@ -760,6 +749,11 @@ def _migrate(cur: sqlite3.Cursor) -> None:
         _carry_over_requests(cur)
         cur.execute(f"DROP TABLE {RETIRED_REQUEST_TABLE}")
     _follow_saved(cur)
+    # Such a season used to wait for a person; now it goes by episode by itself.
+    cur.execute(
+        f"UPDATE {SEASON_TABLE} SET mode = ? WHERE mode = ?",
+        (SeasonFollowMode.EPISODES.value, SeasonFollowMode.PACK_NOT_FOUND.value),
+    )
 
 
 def _follow_saved(cur: sqlite3.Cursor) -> None:

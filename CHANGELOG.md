@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-download falls back by itself: an ended show is looked for as one download, then season by season, then episode by episode, all in the same check. A season that is not there in one piece no longer waits for a choice, and `POST /watchlist/show/{tmdb_id}/seasons/{season}/decision` is gone (MickMarch/medialab#274).
+
+### Fixed
+
+- A download that was given up no longer comes back when its torrent finishes later (MickMarch/medialab#274).
+- Episodes a season download turned out not to contain are looked for one by one; they counted as fetched (MickMarch/medialab#274).
+
 ## [2.23.2] - 2026-12-31
 
 ### Fixed

@@ -96,10 +96,3 @@ async def post_discord(webhook_url: str, content: str) -> None:
             response.raise_for_status()
     except httpx.HTTPError as exc:
         app_logger.warning("Discord notice failed: %s", exc)
-
-
-def pack_not_found_notice(title: str, season_code: str) -> str:
-    return (
-        f"{title}: {season_code} was not found as one download; "
-        "choose how to continue on the Coming Up page"
-    )
