@@ -10,14 +10,16 @@ from medialab_contracts import BestDownloadRequest, MediaType, ReleaseQuality
 from medialab_orchestrator.core.deps import AppContext
 from medialab_orchestrator.services.attention import never_started
 from medialab_orchestrator.services.best_download import CopySearch, preferred_resolution
-from medialab_orchestrator.services.download import pick_request, pick_size
+from medialab_orchestrator.services.download import (
+    marks_of,
+    pick_request,
+    pick_size,
+    wrong_releases,
+)
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.services.metadata import resolve_title_year
 from medialab_orchestrator.services.redo import redo_job
 from medialab_orchestrator.store import JobStatus, PipelineJob
-
-# The downloader takes no more.
-_FAILED_MAX = 50
 
 
 class NoOtherCopyError(Exception):
@@ -47,12 +49,9 @@ def failed_copies(ctx: AppContext, stuck: PipelineJob) -> tuple[list[str], list[
         # What was only called off did not fail.
         or (job.status is JobStatus.DELETED and job.id in replaced)
     ]
-    return _marks(failed), _marks(job for job in failed if not never_started(job))
-
-
-def _marks(jobs: Iterable[PipelineJob]) -> list[str]:
-    marks = [m for job in jobs for m in (job.torrent_hash or job.deleted_hash, job.release_name)]
-    return list(dict.fromkeys(mark for mark in marks if mark))[:_FAILED_MAX]
+    wrong = wrong_releases(ctx.store, stuck.media_type, stuck.tmdb_id)
+    surely_bad = [job for job in failed if not never_started(job)]
+    return marks_of([*wrong, *failed]), marks_of([*wrong, *surely_bad])
 
 
 async def _best(
@@ -116,4 +115,5 @@ async def try_another_copy(
         is_users_try=not asker.is_admin,
         is_capture=is_cam,
         only_stuck=True,
+        is_picked=True,
     )

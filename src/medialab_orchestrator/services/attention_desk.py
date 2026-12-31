@@ -34,8 +34,11 @@ from medialab_orchestrator.services.another_copy import (
     OtherCopyTooLargeError,
     try_another_copy,
 )
+from medialab_orchestrator.services.attention import is_held
 from medialab_orchestrator.services.attention_items import (
     admin_text,
+    can_try_another,
+    is_fetched_by_follow,
     is_series_in_parts,
     is_with_admin,
     items_for,
@@ -50,7 +53,7 @@ from medialab_orchestrator.services.movies import movie_stage, retry
 from medialab_orchestrator.services.redo import delete_stuck
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.retry import retry_job
-from medialab_orchestrator.store import JobStatus, PipelineJob
+from medialab_orchestrator.store import JobStatus, PipelineJob, Verdict
 from medialab_orchestrator.store.attention import DoneWith, Mark
 
 TELL_EVERY_SECONDS = 60
@@ -117,18 +120,24 @@ def _job(ctx: AppContext, item: AttentionItem) -> PipelineJob:
 async def _try_another(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     stuck = _job(ctx, item)
     if is_series_in_parts(ctx, stuck):
-        await delete_stuck(stuck, store=ctx.store, torrent=ctx.torrent, jellyfin=ctx.jellyfin)
+        await _delete(ctx, stuck)
         ctx.watchlist.clear_submissions_of_job(stuck.tmdb_id, stuck.id)
         ctx.attention.forget(item.id)
         ctx.follow_poller.wake(stuck.tmdb_id)
         return f"{item.title} is looked for season by season."
     try:
-        job = await try_another_copy(ctx, asker, stuck, title=item.title)
+        return await _other_copy(ctx, asker, item, stuck)
     except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
         if asker.is_admin:
             raise _conflict(str(exc)) from exc
         ctx.attention.ask_admin(item.id)
         return f"{exc} {admin_text(only_admin(ctx))}"
+
+
+async def _other_copy(
+    ctx: AppContext, asker: Asker, item: AttentionItem, stuck: PipelineJob
+) -> str:
+    job = await try_another_copy(ctx, asker, stuck, title=item.title)
     if job.status in _STILL_STUCK:
         return f"{scoped_title(item)} is still stuck. The other copy did not start."
     return f"Another copy of {scoped_title(item)} is on its way."
@@ -148,6 +157,42 @@ async def _try_again(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
     if job.status is JobStatus.DONE:
         return f"{scoped_title(item)} is ready to watch."
     return f"{scoped_title(item)} goes on."
+
+
+async def _right_show(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
+    ctx.store.update_job(_held(ctx, item).id, verdict=Verdict.RIGHT)
+    return await _try_again(ctx, asker, item)
+
+
+async def _wrong_show(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
+    """Auto-download looks again itself, for all that this one was to bring."""
+    job = ctx.store.update_job(_held(ctx, item).id, verdict=Verdict.WRONG)
+    is_fetched = is_fetched_by_follow(ctx, job)
+    if not is_fetched and can_try_another(job):
+        try:
+            return await _other_copy(ctx, asker, item, job)
+        except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
+            await _delete(ctx, job)
+            ctx.attention.forget(item.id)
+            return f"It is deleted. {exc}"
+    await _delete(ctx, job)
+    ctx.attention.forget(item.id)
+    if not is_fetched:
+        return f"It is deleted. {scoped_title(item)} is not looked for by itself."
+    ctx.watchlist.clear_submissions_of_job(job.tmdb_id, job.id)
+    ctx.follow_poller.wake(job.tmdb_id)
+    return f"It is deleted. Another copy of {scoped_title(item)} is looked for."
+
+
+def _held(ctx: AppContext, item: AttentionItem) -> PipelineJob:
+    job = _job(ctx, item)
+    if not is_held(job):
+        raise _taken_care_of()
+    return job
+
+
+async def _delete(ctx: AppContext, job: PipelineJob) -> None:
+    await delete_stuck(job, store=ctx.store, torrent=ctx.torrent, jellyfin=ctx.jellyfin)
 
 
 async def _give_up(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
@@ -238,6 +283,8 @@ _HANDLERS: dict[AttentionAction, Callable[[AppContext, Asker, AttentionItem], Aw
     AttentionAction.APPROVE: _approve,
     AttentionAction.APPROVE_ADMIN: _approve_admin,
     AttentionAction.REFUSE: _refuse,
+    AttentionAction.RIGHT_SHOW: _right_show,
+    AttentionAction.WRONG_SHOW: _wrong_show,
 }
 
 

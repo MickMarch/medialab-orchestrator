@@ -19,6 +19,7 @@ from medialab_contracts import (
     ReleaseQuality,
     SeriesEpisodesResponse,
     ShowNumbering,
+    ShowOrigin,
     SuggestionsResponse,
     SuggestKind,
     TitleDetail,
@@ -113,6 +114,12 @@ class TorrentDownloaderClient(DownstreamClient):
             relay=_LOOKUP_RELAYED,
         )
         return MovieAvailability.model_validate(body)
+
+    async def show_origin(self, tmdb_id: int) -> ShowOrigin:
+        body = await self.request(
+            "GET", f"{API_PREFIX}/search/tmdb/{MediaType.SHOW.value}/{tmdb_id}/origin"
+        )
+        return ShowOrigin.model_validate(body)
 
     async def show_numbering(self, tmdb_id: int, group: str) -> ShowNumbering:
         """The show's map from TMDB numbering to release-season and absolute numbers."""

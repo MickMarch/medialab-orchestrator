@@ -9,6 +9,7 @@ description = "Front-door orchestrating gateway driving the medialab media lifec
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "av>=16.0.0",
     "fastapi>=0.136.1",
     "httpx>=0.28.0",
     "medialab-contracts",
@@ -68,4 +69,4 @@ markers = [
 ]
 
 [tool.uv.sources]
-medialab-contracts = { git = "https://github.com/MickMarch/medialab-contracts", tag = "v2.18.0" }
+medialab-contracts = { git = "https://github.com/MickMarch/medialab-contracts", rev = "e093777b7191b2d4a3bc5172552771d276ea201b" }

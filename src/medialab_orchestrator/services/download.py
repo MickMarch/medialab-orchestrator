@@ -28,6 +28,7 @@ from medialab_orchestrator.store import (
     JobStore,
     PipelineJob,
     ReplacedFile,
+    Verdict,
 )
 
 _RESPONSE_HASH_KEY = "torrent_hash"
@@ -37,6 +38,8 @@ _PICK_URL_KEY = "fileUrl"
 _PICK_SIZE_KEY = "fileSize"
 _MAGNET_HASH = re.compile(r"urn:btih:([0-9a-f]{40})\b", re.IGNORECASE)
 _GIVEN_UP = frozenset({JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED})
+EXCLUDED_MAX = 50
+"""The downloader takes no more."""
 _FINISHED = _GIVEN_UP | {JobStatus.DONE}
 ALREADY_DOWNLOADED = (
     "Medialab already has this release ({name}), so it was not downloaded again. "
@@ -53,9 +56,11 @@ def create_submitted_job(
     added_by: str | None = None,
     size_bytes: int | None = None,
     tries: int = 0,
+    is_picked: bool = False,
 ) -> PipelineJob:
     """The ``DOWNLOAD_SUBMITTED`` row for a download request, before any
-    downstream call. Completion overwrites ``release_name`` with the on-disk name."""
+    downstream call. Completion overwrites ``release_name`` with the on-disk name.
+    ``is_picked`` says that medialab chose the release, and not a person."""
     return store.create_job(
         release_name=payload.release_name.strip(),
         media_type=payload.media_type,
@@ -67,7 +72,25 @@ def create_submitted_job(
         added_by=added_by,
         size_bytes=size_bytes,
         tries=tries,
+        picked_name=payload.release_name.strip() if is_picked else None,
     )
+
+
+def marks_of(jobs: Iterable[PipelineJob]) -> list[str]:
+    """The hashes and names a pick leaves these releases out by."""
+    marks = [
+        mark
+        for job in jobs
+        for mark in (job.torrent_hash or job.deleted_hash, job.picked_name, job.release_name)
+        if mark
+    ]
+    return list(dict.fromkeys(marks))[:EXCLUDED_MAX]
+
+
+def wrong_releases(store: JobStore, media_type: MediaType, tmdb_id: int) -> list[PipelineJob]:
+    """What a person said is not this title. Never picked for it again."""
+    jobs = store.list_jobs_for_title(media_type, tmdb_id)
+    return [job for job in jobs if job.verdict is Verdict.WRONG]
 
 
 async def submit_job(

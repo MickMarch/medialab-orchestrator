@@ -173,7 +173,7 @@ async def download_best(
             episode=request.episode,
         )
         job = create_submitted_job(
-            store, download, replaces=replaces, added_by=owner_id, size_bytes=size
+            store, download, replaces=replaces, added_by=owner_id, size_bytes=size, is_picked=True
         )
         job = await submit_job(job, download, store=store, torrent=torrent, refuse_known=True)
         note_submitted(watchlist, job)

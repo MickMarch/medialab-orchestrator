@@ -111,11 +111,13 @@ async def redo_job(
     is_users_try: bool = False,
     is_capture: bool = False,
     only_stuck: bool = False,
+    is_picked: bool = False,
 ) -> PipelineJob:
     """Replace ``old`` with the download in ``payload``; returns the new job.
     ``is_users_try`` counts it as a try of a general user, unless it never started.
     ``is_capture`` says that the new one is a cinema recording. With ``only_stuck`` a
-    download that recovered meanwhile is left alone, and refused.
+    download that recovered meanwhile is left alone, and refused. ``is_picked`` says
+    that medialab chose the new one.
 
     A follow's submission for the episode moves to the replacement as soon as
     it exists, so a redo that stalls at deletion still counts as submitted.
@@ -135,10 +137,14 @@ async def redo_job(
             # When nobody says how large the new one is, it is about the same thing.
             size_bytes=old.size_bytes if size_bytes is None else size_bytes,
             tries=old.tries + is_users_try,
+            is_picked=is_picked,
         )
     elif replacement.status is not JobStatus.DOWNLOAD_SUBMITTED:
         replacement = store.update_job(
-            replacement.id, status=JobStatus.DOWNLOAD_SUBMITTED, last_error=None
+            replacement.id,
+            status=JobStatus.DOWNLOAD_SUBMITTED,
+            last_error=None,
+            picked_name=request.release_name.strip() if is_picked else None,
         )
     watchlist.repoint_submission(old.id, replacement.id, is_capture=is_capture)
     deletion = DeletionService(store=store, torrent_client=torrent, jellyfin_client=jellyfin)

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Before a show that medialab chose by itself goes into the library, the sound languages and the length of its files are checked. One that does not fit is held under Needs attention, with "It's the right one" and "Wrong show" to choose from. A release that was the wrong show is never picked for that title again (MickMarch/medialab#274).
+
 ## [2.24.0] - 2026-12-31
 
 ### Changed

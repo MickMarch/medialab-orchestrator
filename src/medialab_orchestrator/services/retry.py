@@ -8,7 +8,11 @@ from medialab_contracts import AttentionCause
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException, ErrorCode
-from medialab_orchestrator.services.attention import TORRENT_GONE_MESSAGE, attention_cause
+from medialab_orchestrator.services.attention import (
+    TORRENT_GONE_MESSAGE,
+    attention_cause,
+    is_held,
+)
 from medialab_orchestrator.services.health_poll import is_complete
 from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, index_transfers
 from medialab_orchestrator.services.worker import PipelineWorker
@@ -36,6 +40,11 @@ async def retry_job(
         # is what stamps + drives it.
         raise _refused(
             ErrorCode.INVALID_INPUT, f"Job {job.id} has no torrent hash yet; cannot retry."
+        )
+    if is_held(job):
+        raise _refused(
+            ErrorCode.JOB_NOT_RETRYABLE,
+            "This may be another show. Say under Needs attention whether it is the right one.",
         )
     is_unfinished = job.status in AWAITING_DOWNLOAD or attention_cause(job) in (
         AttentionCause.DOWNLOAD_ERROR,

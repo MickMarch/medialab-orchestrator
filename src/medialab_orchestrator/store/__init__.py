@@ -7,6 +7,7 @@ from medialab_orchestrator.store.jobs import (
     JobStore,
     PipelineJob,
     ReplacedFile,
+    Verdict,
 )
 from medialab_orchestrator.store.watchlist import WatchlistItemNotFoundError, WatchlistStore
 
@@ -17,6 +18,7 @@ __all__ = [
     "JobStore",
     "PipelineJob",
     "ReplacedFile",
+    "Verdict",
     "WatchlistItemNotFoundError",
     "WatchlistStore",
 ]
