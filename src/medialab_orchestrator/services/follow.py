@@ -464,6 +464,10 @@ class FollowPoller:
             limits=self.limits,
         )
 
+    def turn(self, tmdb_id: int) -> asyncio.Lock:
+        """Held by whoever looks for copies of a show, so that no two fetch the same."""
+        return self._checking[tmdb_id]
+
     def wake(self, tmdb_id: int) -> None:
         """Look at a show that was just added or changed, before the next tick."""
         self._added[tmdb_id] = None
@@ -566,15 +570,18 @@ class FollowPoller:
             for episode in looking_for.episodes
         )
 
-    async def _count_free(self, tmdb_id: int) -> int:
-        """How many downloads the show may start."""
+    async def count_free(self, tmdb_id: int, *, is_regular: bool | None = None) -> int:
+        """How many downloads the show may start. At a standstill only a regular
+        check tries one; ``is_regular`` defaults to whether this round is one."""
+        if is_regular is None:
+            is_regular = self._rounds[tmdb_id].is_regular
         try:
             payload = await self._torrent.transfers()
         except AppException:
             payload = None
         jobs = self._store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
         free = int(config.follow_max_submissions_per_tick) - self._spots.taken(jobs, payload)
-        if free <= 0 and self._rounds[tmdb_id].is_regular and is_standstill(jobs, payload):
+        if free <= 0 and is_regular and is_standstill(jobs, payload):
             # One that works shows that it was not the connection.
             return 1
         return max(free, 0)
@@ -772,7 +779,7 @@ class FollowPoller:
         )
         looked_for = this_round.looked_for
         wanted = [e for e in wanted if (e.season, e.episode) not in looked_for]
-        free = await self._count_free(browse.tmdb_id)
+        free = await self.count_free(browse.tmdb_id)
         missed_before = dict(self._missed)
 
         def last_missed(episode: EpisodeState) -> float | None:

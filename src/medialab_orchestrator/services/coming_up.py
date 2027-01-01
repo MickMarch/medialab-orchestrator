@@ -59,6 +59,7 @@ from medialab_orchestrator.store.watchlist import (
     Miss,
     WantedEpisode,
 )
+from medialab_orchestrator.store.wishes import Wish, WishStore
 
 READY_FOR = timedelta(days=7)
 # A download of a title that is not on the list brings no name or poster.
@@ -328,6 +329,8 @@ class _Page:
     countries: dict[TitleKey, str | None] = field(default_factory=dict)
     """Of shows that share their name with another."""
     attention: list[AttentionItem] = field(default_factory=list)
+    wishes: dict[TitleKey, list[Wish]] = field(default_factory=dict)
+    """Seasons and episodes that were asked for by themselves."""
 
     def with_country[T: (AttentionItem, ComingUpCard, FollowedTitle)](self, entry: T) -> T:
         country = (
@@ -339,6 +342,9 @@ class _Page:
         known = self.items.get(key) or self.details.get(key)
         if known is not None:
             return known.title, known.year
+        if job is None and key in self.wishes:
+            wish = self.wishes[key][0]
+            return wish.title, str(wish.year) if wish.year else None
         if job is None:
             asked = next(a for a in self.attention if (a.media_type, a.tmdb_id) == key)
             return asked.title, asked.year
@@ -350,7 +356,9 @@ class _Page:
         return item.added_by if item else None
 
     def asker_of(self, key: TitleKey) -> AddedBy | None:
-        """Of a title that waits for an admin before anything was sent."""
+        """Of a title that nothing was sent for yet."""
+        if key in self.wishes:
+            return _added_by(self.wishes[key][0].owner_id)
         mine = (a for a in self.attention if (a.media_type, a.tmdb_id) == key)
         return next((a.added_by for a in mine), None)
 
@@ -514,6 +522,7 @@ class ComingUpReader:
     ) -> None:
         self._store = store
         self._limit_requests = LimitRequestStore(store)
+        self._wishes = WishStore(store)
         self._watchlist = watchlist
         self._notifications = notifications
         self._releases = releases
@@ -538,7 +547,10 @@ class ComingUpReader:
             for item in self._watchlist.list(kind=WatchlistKind.FOLLOWING)
         }
         over_limit = [r for r in self._limit_requests.all() if _still_counts(r, items)]
-        asked = {(r.media_type, r.tmdb_id) for r in over_limit}
+        wishes: dict[TitleKey, list[Wish]] = {}
+        for wish in self._wishes.all():
+            wishes.setdefault((MediaType.SHOW, wish.tmdb_id), []).append(wish)
+        asked = {(r.media_type, r.tmdb_id) for r in over_limit} | set(wishes)
         titles = asked.union((j.media_type, j.tmdb_id) for j in jobs if j.tmdb_id)
         shows = {key for key in titles | set(items) if key[0] is MediaType.SHOW}
         await asyncio.gather(
@@ -557,11 +569,13 @@ class ComingUpReader:
             misses=self._watchlist.misses(),
             finished=finished,
             countries={key: origin.country for key, origin in self._origins.known.items()},
+            wishes=wishes,
         )
         page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
         page.attention += [_over_limit_item(request) for request in over_limit]
         self._add_shows(page, jobs, finished)
         self._add_movies(page)
+        _add_wishes(page, jobs, finished)
         return _grouped(page, jobs, upcoming)
 
     async def _jobs(self, finished: Iterable[str]) -> list[JobView]:
@@ -620,6 +634,42 @@ class ComingUpReader:
                         reason=StuckReason.MOVIE_STOPPED,
                     )
                 )
+
+
+def _add_wishes(page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
+    """Counted with what the show is looked for, each episode once."""
+    for key, wishes in page.wishes.items():
+        show = page.shows.get(key) or LookingFor(datetime.now(UTC), [])
+        wanted = {(e.season, e.episode) for e in show.episodes}
+        asked = {(e.season, e.episode) for e in show.asked or []}
+        searched = {(e.season, e.episode) for e in page.looking_for.get(key, [])}
+        of_show = [j for j in jobs if (j.media_type, j.tmdb_id) == key and not is_stuck(j)]
+        missing = []
+        for wish in wishes:
+            # A whole season is looked for only until it is there or becomes its episodes.
+            own = WantedEpisode(wish.season, wish.episode or 0, wish.season)
+            # A release can count the seasons otherwise, which the list knows.
+            listed = [*show.episodes, *(show.asked or [])]
+            episode = next((e for e in listed if e[:2] == own[:2]), own)
+            if wish.reason is not None:
+                misses = page.misses.setdefault(key, {})
+                misses[wish.season, wish.episode or 0] = Miss(
+                    wish.reason, wish.searched_at or wish.asked_at
+                )
+            if episode[:2] not in wanted:
+                show = show._replace(episodes=[*show.episodes, episode])
+            if show.asked is not None and episode[:2] not in asked:
+                show = show._replace(asked=[*show.asked, episode])
+            # What came in before it was asked for did not bring it.
+            if episode[:2] not in searched and not any(
+                _brings(job, episode)
+                for job in of_show
+                if job.status is not JobStatus.DONE or finished[job.id] > wish.asked_at
+            ):
+                missing.append(episode)
+        page.shows[key] = show
+        if missing:
+            page.looking_for[key] = [*page.looking_for.get(key, []), *missing]
 
 
 def _stuck_item(page: _Page, job: JobView) -> AttentionItem:

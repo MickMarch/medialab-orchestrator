@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 
@@ -34,6 +35,9 @@ from medialab_orchestrator.store.notifications import NotificationStore
 from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
+if TYPE_CHECKING:
+    from medialab_orchestrator.services.quick_add import QuickAdds
+
 
 @dataclass
 class AppContext:
@@ -55,9 +59,14 @@ class AppContext:
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
     library_list: LibraryList = field(init=False)
+    quick_adds: QuickAdds = field(init=False)
 
     def __post_init__(self) -> None:
         self.library_list = LibraryList(self.jellyfin)
+        # Needs most of the context itself.
+        from medialab_orchestrator.services.quick_add import QuickAdds
+
+        self.quick_adds = QuickAdds(self)
 
     @property
     def limits(self) -> Limits:

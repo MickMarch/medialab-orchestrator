@@ -30,6 +30,8 @@ from medialab_orchestrator.services.numbering import (
     release_code,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store.limit_requests import LimitRequestStore
+from medialab_orchestrator.store.wishes import WishStore
 
 
 class NumberingUnread:
@@ -149,6 +151,21 @@ async def browse_show(
     title, year = extract_title_year(MediaType.SHOW, detail)
     in_library = await library_episode_keys(jellyfin, tmdb_id, is_required=is_library_required)
     jobs = store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
+    wishes = WishStore(store).all(tmdb_id)
+    over_limit = [
+        request
+        for request in LimitRequestStore(store).all()
+        # The rest of a listed show has its own marks.
+        if (request.media_type, request.tmdb_id) == (MediaType.SHOW, tmdb_id)
+        and not request.is_listed
+    ]
+
+    def is_asked(season: int, episode: int) -> bool:
+        """Also what waits for an admin."""
+        return any(wish.covers(season, episode) for wish in wishes) or any(
+            r.season in (None, season) and r.episode in (None, episode) for r in over_limit
+        )
+
     today = datetime.now(UTC).date()
     return ShowBrowseResponse(
         tmdb_id=tmdb_id,
@@ -161,7 +178,7 @@ async def browse_show(
         episodes=[
             episode_state(
                 episode, today=today, in_library=in_library, jobs=jobs, numbering=numbering
-            )
+            ).model_copy(update={"is_asked": is_asked(episode.season, episode.episode)})
             for episode in listing.episodes
         ],
         next_episode=listing.next_episode,

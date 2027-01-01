@@ -44,6 +44,7 @@ from medialab_orchestrator.store.household import (
     LastAdminError,
     PersonNotFoundError,
 )
+from medialab_orchestrator.store.wishes import WishStore
 
 ACCOUNTS_EVERY_SECONDS = 15 * 60
 TRIES_WINDOW_SECONDS = 15 * 60
@@ -168,6 +169,7 @@ class Household:
         self._limits = limits
         self.people = HouseholdStore(store)
         self._done_with = DoneWithStore(store)
+        self._wishes = WishStore(store)
         self._tries = Tries()
 
     # Signing in
@@ -343,6 +345,7 @@ class Household:
         self._jobs.change_owner(before, person_id)
         self._limits.requests.change_owner(before, person_id)
         self._done_with.change_owner(before, person_id)
+        self._wishes.change_owner(before, person_id)
 
     def sign_out(self, person_id: str) -> None:
         """On every device; Discord stays as it is."""

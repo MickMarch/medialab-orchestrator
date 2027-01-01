@@ -52,6 +52,9 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("POST", "/download"): Access.ADMIN,
     # Adding
     ("POST", "/download/best"): Access.GENERAL,
+    ("POST", "/titles/{media_type}/{tmdb_id}/add"): Access.GENERAL,
+    # Only what they just added themselves.
+    ("DELETE", "/titles/{media_type}/{tmdb_id}/add"): Access.GENERAL,
     ("PUT", "/watchlist/{media_type}/{tmdb_id}"): Access.GENERAL,
     ("PUT", "/watchlist/movie/{tmdb_id}/follow"): Access.GENERAL,
     ("PUT", "/watchlist/{media_type}/{tmdb_id}/follow"): Access.GENERAL,

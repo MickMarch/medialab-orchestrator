@@ -79,6 +79,7 @@ everyone who was let in, whoever added the title, or only an admin. Refusals are
 | `GET` | `/attention` | What needs somebody (`AttentionResponse`), each item with its `text` and the `actions` that are possible now. An admin gets everything, a general user their own stuck downloads. |
 | `POST` | `/attention/{id}/{action}` | Do one of those actions; `text` says what came of it. `409` when it is not on the asker's list anymore, or for `choose_version` and `delete`, which need a choice first (`/jobs/{id}/redo`, `/library/delete`). Nobody is let in from Discord. |
 | `POST` | `/library/{item_id}/done-with` | Tell the admins that a title is not needed anymore. |
+| `POST`, `DELETE` | `/titles/{media_type}/{tmdb_id}/add` | Add a title, or with `season` and `episode` one of them: written down and answered, then searched in the background. `DELETE` takes back what the asker added in the last minute. |
 | `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. Episodes of a season of which each came within 24 hours of the one before are one, with its `parts`. |
 | `GET` | `/notifications/count` | How many are new, with the episodes of a season that are one line counted once. |
 | `POST` | `/notifications/seen` | Body `{up_to}`: that one and all before it were seen. `204`. |
