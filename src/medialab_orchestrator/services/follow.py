@@ -882,6 +882,9 @@ class FollowPoller:
         if result is None:
             self._missed[browse.tmdb_id, episode.season, episode.episode] = monotonic()
             return
+        self._watchlist.forget_miss(
+            MediaType.SHOW, browse.tmdb_id, (episode.season, episode.episode)
+        )
         code = episode_code(season, number)
         # The job keeps the canonical scope, like a manual download, so the
         # browse view and the next tick see the episode as queued.

@@ -383,7 +383,7 @@ class MovieFollower:
     async def _pick(
         self, item: WatchlistItem, movie: MovieFollowState, wanted: ReleaseQuality, year: int
     ) -> dict[str, Any] | None:
-        return await self._torrent.pick_torrent(
+        found = await self._torrent.pick_torrent(
             movie_query(item.title, year),
             media_type=MediaType.MOVIE,
             resolution=movie.resolution,
@@ -398,3 +398,6 @@ class MovieFollower:
             ),
             exclude=bad_releases(self._store, MediaType.MOVIE, item.tmdb_id),
         )
+        if found is not None:
+            self._watchlist.forget_miss(MediaType.MOVIE, item.tmdb_id)
+        return found

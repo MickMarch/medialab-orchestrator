@@ -155,7 +155,7 @@ def part_state(job: JobView) -> PartState:
     return PartState.DOWNLOADING
 
 
-def _brings(job: JobView, wanted: WantedEpisode) -> bool:
+def _brings(job: JobView | AttentionItem, wanted: WantedEpisode) -> bool:
     if job.season is None:
         return True
     if job.episode is None:
@@ -398,7 +398,8 @@ class _Page:
             self.stuck_episodes.append(items)
 
         # What was read before the counts were kept has only what is wanted.
-        for episode in dict.fromkeys([*(show.asked or []), *show.episodes]) if show else []:
+        episodes = list(dict.fromkeys([*(show.asked or []), *show.episodes])) if show else []
+        for episode in episodes:
             found = [job for job in jobs if _brings(job, episode)]
             bringing.update(job.id for job in found)
             if episode in wanted:
@@ -419,22 +420,31 @@ class _Page:
         for found in rest.values():
             count_job(found)
         if is_movie and not counted:
-            left = wanted
+            left = list(wanted)
+        about = [item for item in self.attention if (item.media_type, item.tmdb_id) == key]
+        for item in about:
+            if item.kind is AttentionKind.MOVIE_STOPPED:
+                count_stuck({item.id})
+        over = [item for item in about if item.kind is AttentionKind.OVER_LIMIT]
+        # Of a listed title what has no season is the rest of it, else one download.
+        rest_ids = {item.id for item in over if item.season is None and key in self.items}
+        single = [item for item in over if item.id not in rest_ids]
+        for item in single:
+            # What is counted above is there or on its way, and this a better copy.
+            if not any(_brings(item, episode) for episode in episodes):
+                count_stuck({item.id})
+        for episode in list(left):
+            if ids := {item.id for item in single if _brings(item, episode)}:
+                count_stuck(ids | rest_ids)
+                left.remove(episode)
         missed = {(m.season or 0, m.episode or 0) for m in self.missed(key, left)}
         unsearched = [e for e in left if (e.season, e.episode) not in missed]
         counted["not_found"] = len(missed)
-        for item in self.attention:
-            if (item.media_type, item.tmdb_id) != key:
-                continue
-            if item.kind is AttentionKind.MOVIE_STOPPED:
-                count_stuck({item.id})
-            elif item.kind is AttentionKind.OVER_LIMIT:
-                # Of a listed title the rest waits for the answer, else one download.
-                is_rest = item.season is None and key in self.items
-                for _ in unsearched if is_rest else [None]:
-                    count_stuck({item.id})
-                unsearched = [] if is_rest else unsearched
-        counted["looking_for"] = len(unsearched)
+        if rest_ids:
+            for _ in unsearched:
+                count_stuck(rest_ids)
+        else:
+            counted["looking_for"] = len(unsearched)
         total = counted.total() if show and show.asked is not None else None
         return TitleCounts(asked=total, **counted), wanted if is_movie else left
 

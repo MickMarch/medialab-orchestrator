@@ -81,6 +81,22 @@ class World:
             return self.context.notices.finish_job(job.id, NoticeDetail.OFF)
         return self.store.update_job(job.id, status=status, **more)
 
+    def ask_over_limit(self, season=None, episode=None) -> None:
+        self.context.limits.requests.ask(
+            LimitRequest(
+                media_type=MediaType.SHOW,
+                tmdb_id=SEVERANCE,
+                season=season,
+                episode=episode,
+                is_listed=season is None,
+                title="Severance",
+                year=2022,
+                owner_id="a",
+                reason=LimitReason.SIZE,
+                size_bytes=1,
+            )
+        )
+
     def show(self, level=FollowLevel.DOWNLOAD) -> None:
         self.watchlist.add(MediaType.SHOW, SEVERANCE, WatchlistAddRequest(title="Severance"))
         start = FollowStart(mode=FollowStartMode.NEW_ONLY)
@@ -661,20 +677,7 @@ async def test_the_rest_over_the_limit_needs_an_answer(world):
     world.watchlist.set_looking_for(
         SEVERANCE, LookingFor(datetime.now(UTC), eps(1, 2, 3), eps(1, 2, 3), [])
     )
-    world.context.limits.requests.ask(
-        LimitRequest(
-            MediaType.SHOW,
-            SEVERANCE,
-            None,
-            None,
-            True,
-            "Severance",
-            2022,
-            "a",
-            LimitReason.SIZE,
-            1,
-        )
-    )
+    world.ask_over_limit()
     page = await world.page()
     [card] = world.seen_by(page).needs_you
     assert counts(card) == {"asked": 3, "needs_you": 3}
@@ -717,3 +720,43 @@ def test_reasons_are_kept_only_while_they_hold(world):
     world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.NOT_LISTED)
     world.watchlist.retry_movie(DUNE)
     assert world.watchlist.misses() == {}
+
+
+@pytest.mark.parametrize(
+    ("asks", "ready", "expected"),
+    [
+        ([(1, 1)], [], {"asked": 2, "needs_you": 1, "looking_for": 1}),
+        ([(1, 1)], [(1, 1), (1, 2)], {"asked": 2, "ready": 2}),
+        ([(1, None)], [], {"asked": 2, "needs_you": 2}),
+        ([(None, None), (1, 1)], [], {"asked": 2, "needs_you": 2}),
+        ([(4, 1)], [], {"asked": 3, "needs_you": 1, "looking_for": 2}),
+    ],
+)
+async def test_an_episode_over_the_limit_counts_once(world, asks, ready, expected):
+    world.show()
+    wanted = [e for e in eps(1, 2) if (e.season, e.episode) not in ready]
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), wanted, eps(1, 2), ready)
+    )
+    for season, episode in asks:
+        world.ask_over_limit(season, episode)
+    [card] = world.seen_by(await world.page()).needs_you
+    assert counts(card) == expected
+
+
+async def test_what_was_given_up_is_not_asked_for_from_then_on(world):
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(1, 2), eps(1, 2), [])
+    )
+    world.watchlist.ignore_episodes(SEVERANCE, [(1, 1)])
+    [stored] = world.watchlist.looking_for().values()
+    assert (stored.episodes, stored.asked) == (eps(2), eps(2))
+
+
+def test_a_found_copy_ends_the_reason_of_that_episode_only(world):
+    world.show()
+    for episode in (1, 2):
+        world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, episode))
+    world.watchlist.forget_miss(MediaType.SHOW, SEVERANCE, (1, 1))
+    assert list(world.watchlist.misses()[MediaType.SHOW, SEVERANCE]) == [(1, 2)]
