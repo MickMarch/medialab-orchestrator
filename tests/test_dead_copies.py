@@ -124,7 +124,10 @@ def test_any_sign_of_life_is_enough(alive):
 def test_sharers_that_never_send_anything_do_not_count():
     listed = DEAD | {"seeders": 5}
     assert not is_dead(listed | {"idle_seconds": 2 * TOO_LONG - 1})
-    assert is_dead(listed | {"idle_seconds": 2 * TOO_LONG})
+    long_listed = listed | {"idle_seconds": 2 * TOO_LONG}
+    assert is_dead(long_listed)
+    assert not is_dead(long_listed | {"seeders": None})
+    assert not is_dead(long_listed | {"availability": 1.0})
 
 
 def test_zero_hours_turns_it_off(mocker):

@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A download that got no data for twice as long as `dead_copy_hours` counts as dead, also while a tracker lists sharers (MickMarch/medialab#287).
 - A show with many missing episodes does not use up the searches of the others: Auto-download and the search for another copy spread their searches, and wait and go on when torrent-downloader refuses a call for coming too soon (MickMarch/medialab#288).
+- A title that waits only for an admin is not under Not out yet as well for a general user (MickMarch/medialab#286).
 
 ## [2.27.0] - 2026-12-31
 
