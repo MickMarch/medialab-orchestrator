@@ -107,12 +107,20 @@ class QuickAdds:
         }
 
     def take_receipt(self, asker: Asker, scope: _ScopeKey) -> Receipt | None:
-        """What was added with it is not there before anything else anymore."""
+        """What was added with it, or became of it, does not count as there before
+        another tap anymore."""
         self.forget_old_receipts()
         taken = self.receipts.pop((asker.id, scope), None)
         if taken is not None:
             self.receipts = {
-                (who, other): replace(kept, there=kept.there - {scope[2:]})
+                (who, other): replace(
+                    kept,
+                    there=frozenset(
+                        part
+                        for part in kept.there
+                        if part in taken.there or not _covers(scope[2:], *part)
+                    ),
+                )
                 if who == asker.id and other[:2] == scope[:2]
                 else kept
                 for (who, other), kept in self.receipts.items()
@@ -303,7 +311,9 @@ def _asked_for(
 ) -> frozenset[_Scope]:
     """Single downloads of a title: all that are going, and what this person waits for."""
     jobs = ctx.store.list_jobs_for_title(media_type, tmdb_id)
-    going = {(job.season, job.episode) for job in jobs if is_unfinished(job)}
+    # A stuck one brings nothing, so adding its episode again starts another.
+    running = running_job_ids(jobs)
+    going = {(job.season, job.episode) for job in jobs if job.id in running}
     waiting = {
         (request.season, request.episode)
         for request in ctx.limits.requests.all()

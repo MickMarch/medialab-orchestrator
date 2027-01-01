@@ -388,6 +388,41 @@ def test_undoing_an_episode_and_then_the_rest_leaves_nothing(
     assert watchlist.list() == []
 
 
+@pytest.mark.parametrize("added", [E1, {"season": 2}])
+def test_undo_takes_the_new_download_of_a_stuck_episode(call, finds_episodes, store, added):
+    home = finds_episodes
+    stuck = store.create_job(
+        release_name="old", media_type=MediaType.SHOW, tmdb_id=SHOW, season=2, episode=1
+    )
+    store.update_job(stuck.id, status=JobStatus.NEEDS_ATTENTION)
+    assert call(SAM, "POST", url(), params=added).json() == {"can_undo": True}
+    look(home)
+    assert len(scopes(home)) > 1
+    call(SAM, "DELETE", url(), params=added)
+    assert not [j for j in store.list_jobs() if j.status is JobStatus.DOWNLOAD_SUBMITTED]
+
+
+def test_undoing_a_season_that_became_episodes_and_then_the_show(
+    call, finds_episodes, store, watchlist
+):
+    home = finds_episodes
+    call(SAM, "POST", url(), params={"season": 2})
+    look(home)
+    call(SAM, "POST", url())
+    call(SAM, "DELETE", url(), params={"season": 2})
+    for episode in (1, 2, 3):
+        store.create_job(
+            release_name=f"again {episode}",
+            media_type=MediaType.SHOW,
+            tmdb_id=SHOW,
+            season=2,
+            episode=episode,
+            added_by=SAM,
+        )
+    assert call(SAM, "DELETE", url()).json()["downloads"] == 3
+    assert scopes(home) == [] and watchlist.list() == []
+
+
 def test_undo_keeps_a_request_that_was_there_before(call, finds_episodes, mocker):
     home = finds_episodes
     mocker.patch.object(home.limits, "passed_by", mocker.AsyncMock(return_value=LimitReason.SIZE))
