@@ -335,6 +335,17 @@ class TestTick:
             on_miss=ANY,
         )
 
+    async def test_why_an_episode_was_not_found_is_kept(
+        self, poller: FollowPoller, torrent_client, watchlist: WatchlistStore
+    ):
+        async def nothing(*_, on_miss, **__):
+            on_miss(MissReason.FEW_SHARERS)
+
+        torrent_client.pick_torrent.side_effect = nothing
+        await poller.tick()
+        reasons = watchlist.misses()[MediaType.SHOW, SHOW_ID]
+        assert reasons[1, 1].reason is MissReason.FEW_SHARERS
+
     async def test_a_pack_is_checked_against_the_first_day_of_its_season(
         self, poller: FollowPoller, torrent_client
     ):

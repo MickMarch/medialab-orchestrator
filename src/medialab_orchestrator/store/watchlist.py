@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS {WATCHLIST_TABLE} (
     last_checked_at   TEXT,
     last_submitted    TEXT,
     follow_looking_for TEXT,
+    follow_asked      TEXT,
     movie_quality     TEXT,
     movie_job_id      TEXT,
     movie_cam_job_id  TEXT,
@@ -139,6 +140,7 @@ _ADDED_COLUMNS: dict[str, str] = {
     "last_checked_at": "TEXT",
     "last_submitted": "TEXT",
     "follow_looking_for": "TEXT",
+    "follow_asked": "TEXT",
     "movie_quality": "TEXT",
     "movie_job_id": "TEXT",
     "movie_cam_job_id": "TEXT",
@@ -251,8 +253,9 @@ class LookingFor(NamedTuple):
     since: datetime
     """When the show was read."""
     episodes: list[WantedEpisode]
-    asked: list[WantedEpisode] = []  # noqa: RUF012
-    """Every episode that was asked for and is out, those included."""
+    asked: list[WantedEpisode] | None = None
+    """Every episode that was asked for and is out, those included. ``None`` when it
+    was read before this was kept."""
     ready: list[EpisodeKeyTuple] = []  # noqa: RUF012
     """Those of them that were in the library."""
 
@@ -358,10 +361,7 @@ class WatchlistStore:
                 f"DELETE FROM {WATCHLIST_TABLE} WHERE media_type = ? AND tmdb_id = ?",
                 (media_type.value, tmdb_id),
             )
-            cur.execute(
-                f"DELETE FROM {MISS_TABLE} WHERE media_type = ? AND tmdb_id = ?",
-                (media_type.value, tmdb_id),
-            )
+            _forget_misses(cur, media_type, tmdb_id)
             if media_type is MediaType.SHOW:
                 cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
 
@@ -451,6 +451,7 @@ class WatchlistStore:
             ) != (request.numbering.value, request.episode_group_id):
                 cur.execute(f"DELETE FROM {SEASON_TABLE} WHERE tmdb_id = ?", (tmdb_id,))
             before = _row_to_follow(previous) if previous is not None else None
+            _forget_misses(cur, MediaType.SHOW, tmdb_id)
             cur.execute(
                 _FOLLOW,
                 {
@@ -517,6 +518,7 @@ class WatchlistStore:
     def follow_movie(self, tmdb_id: int, request: MovieFollowRequest) -> WatchlistItem:
         """Download the movie automatically with these options; the row must exist."""
         with self._cursor() as cur:
+            _forget_misses(cur, MediaType.MOVIE, tmdb_id)
             cur.execute(
                 _FOLLOW_MOVIE,
                 (
@@ -551,6 +553,7 @@ class WatchlistStore:
     def set_movie_jobs(self, tmdb_id: int, jobs: MovieJobs) -> None:
         """Absent is a no-op: not every download is of a listed movie."""
         with self._cursor() as cur:
+            _forget_misses(cur, MediaType.MOVIE, tmdb_id)
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = ?, movie_cam_job_id = ? "
                 "WHERE media_type = ? AND tmdb_id = ?",
@@ -561,6 +564,7 @@ class WatchlistStore:
         """Forget what was downloaded before, except this recording, and look again."""
         with self._cursor() as cur:
             _require_row(cur, tmdb_id, MediaType.MOVIE, kind=WatchlistKind.FOLLOWING)
+            _forget_misses(cur, MediaType.MOVIE, tmdb_id)
             cur.execute(
                 f"UPDATE {WATCHLIST_TABLE} SET movie_job_id = NULL, movie_cam_job_id = ? "
                 "WHERE media_type = ? AND tmdb_id = ?",
@@ -598,12 +602,18 @@ class WatchlistStore:
             )
 
     def set_looking_for(self, tmdb_id: int, looking_for: LookingFor) -> None:
-        since, *episodes = looking_for
+        since, episodes, asked, ready = looking_for
         with self._cursor() as cur:
             cur.execute(
-                f"UPDATE {WATCHLIST_TABLE} SET follow_looking_for = ? "
+                f"UPDATE {WATCHLIST_TABLE} SET follow_looking_for = ?, follow_asked = ? "
                 "WHERE media_type = ? AND tmdb_id = ?",
-                (json.dumps([_timestamp(since), *episodes]), MediaType.SHOW.value, tmdb_id),
+                (
+                    json.dumps([_timestamp(since), episodes]),
+                    # By itself: an older version reads the other column.
+                    None if asked is None else json.dumps([asked, ready]),
+                    MediaType.SHOW.value,
+                    tmdb_id,
+                ),
             )
 
     def record_miss(
@@ -613,16 +623,18 @@ class WatchlistStore:
         reason: MissReason,
         episode: EpisodeKeyTuple = WHOLE_TITLE,
     ) -> None:
-        """Keep why the last search took no copy."""
+        """Keep why the last search took no copy, of a title that is still listed:
+        a search takes minutes."""
         with self._cursor() as cur:
             cur.execute(
-                f"INSERT OR REPLACE INTO {MISS_TABLE} VALUES (?, ?, ?, ?, ?, ?)",
-                (media_type.value, tmdb_id, *episode, reason.value, _timestamp(datetime.now(UTC))),
+                f"INSERT OR REPLACE INTO {MISS_TABLE} "
+                f"SELECT media_type, tmdb_id, ?, ?, ?, ? FROM {WATCHLIST_TABLE} "
+                "WHERE media_type = ? AND tmdb_id = ?",
+                (*episode, reason.value, _now(), media_type.value, tmdb_id),
             )
 
     def misses(self) -> dict[tuple[MediaType, int], dict[EpisodeKeyTuple, Miss]]:
-        """Why the last search for each took no copy. What was found since is
-        still there, so this only says something about what is wanted now."""
+        """Why the last search for each took no copy."""
         with self._cursor() as cur:
             rows = cur.execute(f"SELECT * FROM {MISS_TABLE}").fetchall()
         found: dict[tuple[MediaType, int], dict[EpisodeKeyTuple, Miss]] = {}
@@ -638,14 +650,14 @@ class WatchlistStore:
         first time. A show that is only followed for news is left out."""
         with self._cursor() as cur:
             rows = cur.execute(
-                f"SELECT tmdb_id, follow_looking_for FROM {WATCHLIST_TABLE} "
+                f"SELECT tmdb_id, follow_looking_for, follow_asked FROM {WATCHLIST_TABLE} "
                 "WHERE media_type = ? AND kind = ? AND NOT follow_paused",
                 (MediaType.SHOW.value, WatchlistKind.FOLLOWING.value),
             ).fetchall()
         return {
             row["tmdb_id"]: None
             if row["follow_looking_for"] is None
-            else _to_looking_for(row["follow_looking_for"])
+            else _to_looking_for(row["follow_looking_for"], row["follow_asked"])
             for row in rows
         }
 
@@ -719,6 +731,11 @@ class WatchlistStore:
                 _RECORD_SUBMISSION,
                 (tmdb_id, season, episode, job_id, SubmissionState.SUBMITTED.value, _now()),
             )
+            cur.execute(
+                f"DELETE FROM {MISS_TABLE} "
+                "WHERE media_type = ? AND tmdb_id = ? AND season = ? AND episode = ?",
+                (MediaType.SHOW.value, tmdb_id, season, episode),
+            )
 
     def ignore_episodes(self, tmdb_id: int, episodes: Iterable[EpisodeKeyTuple]) -> None:
         """Episodes deleted from the library stay off the wanted list."""
@@ -777,6 +794,13 @@ class WatchlistStore:
                 f"DELETE FROM {SUBMISSION_TABLE} WHERE tmdb_id = ? AND season = ? AND episode = ?",
                 (tmdb_id, season, episode),
             )
+
+
+def _forget_misses(cur: sqlite3.Cursor, media_type: MediaType, tmdb_id: int) -> None:
+    cur.execute(
+        f"DELETE FROM {MISS_TABLE} WHERE media_type = ? AND tmdb_id = ?",
+        (media_type.value, tmdb_id),
+    )
 
 
 def _migrate(cur: sqlite3.Cursor) -> None:
@@ -934,13 +958,13 @@ def _row_to_movie(row: sqlite3.Row) -> MovieFollowState | None:
     )
 
 
-def _to_looking_for(stored: str) -> LookingFor:
-    # Two lists more than before the counts.
-    since, episodes, asked, ready = [*json.loads(stored), [], []][:4]
+def _to_looking_for(stored: str, stored_asked: str | None) -> LookingFor:
+    since, episodes = json.loads(stored)
+    asked, ready = json.loads(stored_asked) if stored_asked else (None, [])
     return LookingFor(
         datetime.fromisoformat(since),
         [WantedEpisode(*e) for e in episodes],
-        [WantedEpisode(*e) for e in asked],
+        None if asked is None else [WantedEpisode(*e) for e in asked],
         [(season, episode) for season, episode in ready],
     )
 

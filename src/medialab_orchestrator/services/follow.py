@@ -361,15 +361,27 @@ def wanted_episodes(
 
 
 def asked_episodes(
-    browse: ShowBrowseResponse, follow: FollowState, *, now: datetime, delay_hours: int
+    browse: ShowBrowseResponse,
+    follow: FollowState,
+    submissions: Submissions,
+    *,
+    now: datetime,
+    delay_hours: int,
 ) -> list[EpisodeState]:
-    """Every chosen episode that is out, whether or not it is there already."""
+    """Every chosen episode that is out, whether or not it is there already, except
+    what was deleted or given up on purpose."""
     meant = _as_meant(browse, follow)
+
+    def is_dropped(episode: EpisodeState) -> bool:
+        state, _ = submissions.get((episode.season, episode.episode), (None, None))
+        return state is SubmissionState.IGNORED and not episode.in_library
+
     return [
         episode
         for episode in browse.episodes
         if _is_regular(episode)
         and _is_chosen(episode, meant)
+        and not is_dropped(episode)
         and _aired_long_enough(episode, now=now, delay_hours=delay_hours)
     ]
 
@@ -460,11 +472,12 @@ class FollowPoller:
 
     async def run_added(self) -> None:
         """Check each show that ``wake`` names, unless the poll is paused. What a
-        show wants is not known before its first check, so those come first."""
+        show wants is not known before its first check, so those come first, and so
+        do shows last checked before what was asked for was kept."""
         run_in_background()
         self._woken = woken = asyncio.Event()
         for tmdb_id, looking_for in self._watchlist.looking_for().items():
-            if looking_for is None:
+            if looking_for is None or looking_for.asked is None:
                 self.wake(tmdb_id)
         while True:
             await woken.wait()
@@ -654,7 +667,7 @@ class FollowPoller:
                 browse, follow, submissions, now=now, delay_hours=delay_hours
             )
         ]
-        asked = asked_episodes(browse, follow, now=now, delay_hours=delay_hours)
+        asked = asked_episodes(browse, follow, submissions, now=now, delay_hours=delay_hours)
         self._watchlist.set_looking_for(
             browse.tmdb_id,
             LookingFor(
