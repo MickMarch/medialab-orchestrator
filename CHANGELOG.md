@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.29.0] - 2027-01-01
+
 ### Added
 
 - `GET /coming-up` says how each title stands: `counts` in episodes that add up to what was asked for, `groups` of what is stuck by reason, and `not_found` with why the last search took no copy: too few sharers, only another quality, only copies that failed before, or not listed (MickMarch/medialab#286).
