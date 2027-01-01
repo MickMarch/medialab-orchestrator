@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Try another copy and Wrong show, pressed for several downloads in a row, wait for their turn instead of failing with a 429 of the downloader.
+
 ### Changed
 
 - `GET /library` answers from a list that is kept. It is read anew after every download, deletion and rename, and behind a visit when it is older than a minute, so nobody waits for it. What is deleted is off the list at once, and while Jellyfin does not answer, `outdated_since` says from when the list is. Deleting still reads everything when it is asked (MickMarch/medialab#295).
