@@ -45,6 +45,7 @@ from medialab_orchestrator.services.follow import (
     wanted_episodes,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, Verdict, WatchlistStore
+from medialab_orchestrator.store.watchlist import LookingFor
 
 SHOW_ID = 1396
 OTHER_SHOW_ID = 2
@@ -521,9 +522,17 @@ class TestAdded:
         await asyncio.wait_for(checked.wait(), timeout=1)
         running.cancel()
 
+    @pytest.mark.parametrize("was_read_by_an_older_version", [False, True])
     async def test_a_show_that_was_never_read_is_checked_at_the_start(
-        self, poller: FollowPoller, followed: WatchlistItem, mocker
+        self,
+        poller: FollowPoller,
+        followed: WatchlistItem,
+        watchlist: WatchlistStore,
+        mocker,
+        was_read_by_an_older_version: bool,
     ) -> None:
+        if was_read_by_an_older_version:
+            watchlist.set_looking_for(SHOW_ID, LookingFor(datetime.now(UTC), []))
         checked = asyncio.Event()
         mocker.patch.object(poller, "check_show", AsyncMock(side_effect=lambda _: checked.set()))
         running = asyncio.create_task(poller.run_added())
