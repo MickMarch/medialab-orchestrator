@@ -155,7 +155,9 @@ async def browse_show(
     over_limit = [
         request
         for request in LimitRequestStore(store).all()
+        # The rest of a listed show has its own marks.
         if (request.media_type, request.tmdb_id) == (MediaType.SHOW, tmdb_id)
+        and not request.is_listed
     ]
 
     def is_asked(season: int, episode: int) -> bool:

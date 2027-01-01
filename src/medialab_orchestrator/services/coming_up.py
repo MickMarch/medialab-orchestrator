@@ -647,7 +647,10 @@ def _add_wishes(page: _Page, jobs: list[JobView], finished: dict[str, datetime])
         missing = []
         for wish in wishes:
             # A whole season is looked for only until it is there or becomes its episodes.
-            episode = WantedEpisode(wish.season, wish.episode or 0, wish.season)
+            own = WantedEpisode(wish.season, wish.episode or 0, wish.season)
+            # A release can count the seasons otherwise, which the list knows.
+            listed = [*show.episodes, *(show.asked or [])]
+            episode = next((e for e in listed if e[:2] == own[:2]), own)
             if wish.reason is not None:
                 misses = page.misses.setdefault(key, {})
                 misses[wish.season, wish.episode or 0] = Miss(

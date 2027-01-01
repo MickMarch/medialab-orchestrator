@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import TYPE_CHECKING
 
+from fastapi import status as fastapi_status
 from medialab_contracts import (
     BestDownloadRequest,
     CancelResult,
@@ -55,8 +57,19 @@ REST_AFTER_REFUSAL_SECONDS = SEARCH_AGAIN_AFTER.total_seconds()
 UNDO_WITHIN = timedelta(minutes=1)
 """Longer than the button is there: the tap and the undo both take a while."""
 _Rest = tuple[int, int | None, int | None]
+_Scope = tuple[int | None, int | None]
+"""Season and episode, each ``None`` for all of them."""
 _ScopeKey = tuple[MediaType, int, int | None, int | None]
 _THERE_ALREADY = frozenset({ErrorCode.ALREADY_DOWNLOADED, ErrorCode.COPY_IN_LIBRARY})
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """What one tap added, for its undo."""
+
+    at: datetime
+    there: frozenset[_Scope]
+    """What of the title was asked for before."""
 
 
 class QuickAdds:
@@ -69,18 +82,42 @@ class QuickAdds:
         self._woken: asyncio.Event | None = None
         self._rests_until: dict[_Rest, float] = {}
         """Of a wish after a failure, and of a whole show after a refusal."""
-        self.receipts: dict[tuple[str | None, _ScopeKey], datetime] = {}
-        """What each tap of the last minute added, for its undo."""
+        self.receipts: dict[tuple[str | None, _ScopeKey], Receipt] = {}
+        """By person and what they added, for a minute."""
 
     def wake(self, tmdb_id: int) -> None:
         self._rests_until = {k: until for k, until in self._rests_until.items() if k[0] != tmdb_id}
         if self._woken is not None:
             self._woken.set()
 
-    def note(self, asker: Asker, scope: _ScopeKey, at: datetime) -> None:
+    def note(self, asker: Asker, scope: _ScopeKey, receipt: Receipt) -> None:
+        self.forget_old_receipts()
+        self.receipts[asker.id, scope] = receipt
+
+    def forget_old_receipts(self) -> None:
         since = datetime.now(UTC) - UNDO_WITHIN
-        self.receipts = {key: when for key, when in self.receipts.items() if when >= since}
-        self.receipts[asker.id, scope] = at
+        self.receipts = {key: kept for key, kept in self.receipts.items() if kept.at >= since}
+
+    def forget_receipts(self, media_type: MediaType, tmdb_id: int, owner_id: str | None) -> None:
+        """Of a title that was cancelled, by one person or for everybody."""
+        self.receipts = {
+            (who, scope): kept
+            for (who, scope), kept in self.receipts.items()
+            if scope[:2] != (media_type, tmdb_id) or owner_id not in (None, who)
+        }
+
+    def take_receipt(self, asker: Asker, scope: _ScopeKey) -> Receipt | None:
+        """What was added with it is not there before anything else anymore."""
+        self.forget_old_receipts()
+        taken = self.receipts.pop((asker.id, scope), None)
+        if taken is not None:
+            self.receipts = {
+                (who, other): replace(kept, there=kept.there - {scope[2:]})
+                if who == asker.id and other[:2] == scope[:2]
+                else kept
+                for (who, other), kept in self.receipts.items()
+            }
+        return taken
 
     async def run(self) -> None:
         run_in_background()
@@ -189,10 +226,12 @@ class QuickAdds:
             )
         except AppException as exc:
             if any(job.id not in before for job in self._refused(wish)):
-                # That item has it from here on, with its own ways to go on.
-                self._rests_until[wish.tmdb_id, None, None] = (
-                    monotonic() + REST_AFTER_REFUSAL_SECONDS
-                )
+                # That item has it from here on, with its own ways to go on. What is
+                # wrong with one release says nothing about the next.
+                if exc.status_code != fastapi_status.HTTP_409_CONFLICT:
+                    self._rests_until[wish.tmdb_id, None, None] = (
+                        monotonic() + REST_AFTER_REFUSAL_SECONDS
+                    )
             elif exc.code not in _THERE_ALREADY:
                 raise
             self.wishes.drop(wish)
@@ -245,14 +284,39 @@ async def add(
 ) -> QuickAddResult:
     """Idempotent: what was added already stays as it is, and is not theirs to undo."""
     now = datetime.now(UTC)
+    there = _asked_for(ctx, asker, media_type, tmdb_id)
     if media_type is MediaType.SHOW and season is not None:
-        can_undo = await _add_wish(ctx, asker, tmdb_id, season, episode, now)
+        is_new = await _add_wish(ctx, asker, tmdb_id, season, episode, now)
+        # It can have been on its way without a wish.
+        can_undo = is_new and not any(_covers(scope, season, episode) for scope in there)
     else:
         can_undo = await _add_title(ctx, asker, media_type, tmdb_id)
     if can_undo:
-        ctx.quick_adds.note(asker, (media_type, tmdb_id, season, episode), now)
+        receipt = Receipt(at=now, there=there)
+        ctx.quick_adds.note(asker, (media_type, tmdb_id, season, episode), receipt)
     ctx.coming_up.forget()
     return QuickAddResult(can_undo=can_undo)
+
+
+def _asked_for(
+    ctx: AppContext, asker: Asker, media_type: MediaType, tmdb_id: int
+) -> frozenset[_Scope]:
+    """Single downloads of a title: all that are going, and what this person waits for."""
+    jobs = ctx.store.list_jobs_for_title(media_type, tmdb_id)
+    going = {(job.season, job.episode) for job in jobs if is_unfinished(job)}
+    waiting = {
+        (request.season, request.episode)
+        for request in ctx.limits.requests.all()
+        if (request.media_type, request.tmdb_id, request.owner_id)
+        == (media_type, tmdb_id, asker.id)
+        and not request.is_listed
+    }
+    wished = {
+        (wish.season, wish.episode)
+        for wish in (ctx.quick_adds.wishes.all(tmdb_id) if media_type is MediaType.SHOW else [])
+        if wish.owner_id == asker.id
+    }
+    return frozenset(going | waiting | wished)
 
 
 async def _add_wish(
@@ -340,20 +404,22 @@ async def undo(
 ) -> CancelResult:
     """Take back what the asker's own tap just added, with the downloads that it
     started. What was there before it, and what another tap added, stays."""
-    receipts = ctx.quick_adds.receipts
     scope: _ScopeKey = (media_type, tmdb_id, season, episode)
-    added_at = receipts.pop((asker.id, scope), None)
-    if added_at is None or added_at < datetime.now(UTC) - UNDO_WITHIN:
+    receipt = ctx.quick_adds.take_receipt(asker, scope)
+    if receipt is None:
         return CancelResult()
-    others = [
-        other[2:] for owner_id, other in receipts if owner_id == asker.id and other[:2] == scope[:2]
-    ]
+    # What was asked for before or after by itself has its own undo.
+    spared = receipt.there | {
+        other[2:]
+        for owner_id, other in ctx.quick_adds.receipts
+        if owner_id == asker.id
+        and other[:2] == scope[:2]
+        and _covers((season, episode), *other[2:])
+    }
 
     def is_meant(of_season: int | None, of_episode: int | None) -> bool:
         return _covers((season, episode), of_season, of_episode) and not any(
-            # A wider one that came before or after has its own undo.
-            _covers(other, of_season, of_episode)
-            for other in others
+            _covers(other, of_season, of_episode) for other in spared
         )
 
     is_removed = False
@@ -365,11 +431,7 @@ async def undo(
             is_removed = True
     else:
         for wish in ctx.quick_adds.wishes.all(tmdb_id):
-            if (
-                wish.owner_id == asker.id
-                and wish.asked_at >= added_at
-                and is_meant(wish.season, wish.episode)
-            ):
+            if wish.owner_id == asker.id and is_meant(wish.season, wish.episode):
                 is_removed = ctx.quick_adds.wishes.drop(wish) or is_removed
         for request in ctx.limits.requests.all():
             if (
@@ -387,7 +449,7 @@ async def undo(
             and job.added_by == asker.id
             and is_meant(job.season, job.episode)
             # Kept to the second.
-            and datetime.fromisoformat(job.created_at) >= added_at.replace(microsecond=0)
+            and datetime.fromisoformat(job.created_at) >= receipt.at.replace(microsecond=0)
             and (await _delete(ctx, job)).status is JobStatus.DELETED
         ):
             ctx.watchlist.ignore_submission_for_job(job.id)
@@ -396,7 +458,7 @@ async def undo(
     return CancelResult(is_removed=is_removed, downloads=downloads)
 
 
-def _covers(scope: tuple[int | None, int | None], season: int | None, episode: int | None) -> bool:
+def _covers(scope: _Scope, season: int | None, episode: int | None) -> bool:
     return scope[0] in (None, season) and scope[1] in (None, episode)
 
 

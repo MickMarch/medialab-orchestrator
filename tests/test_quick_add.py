@@ -20,8 +20,14 @@ from medialab_contracts import (
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import quick_add
 from medialab_orchestrator.services.household import Asker
-from medialab_orchestrator.services.quick_add import SEARCH_AGAIN_AFTER, UNDO_WITHIN, QuickAdds
+from medialab_orchestrator.services.quick_add import (
+    SEARCH_AGAIN_AFTER,
+    UNDO_WITHIN,
+    QuickAdds,
+    Receipt,
+)
 from medialab_orchestrator.store import JobStatus
+from medialab_orchestrator.store.limit_requests import LimitRequest
 
 OUT = date(2020, 1, 1)
 LATER = date(2100, 1, 1)
@@ -248,7 +254,9 @@ def test_undo_leaves_what_others_added_and_what_is_older(call, finds_episodes, s
     with store.transaction() as cur:
         before = datetime.now(UTC) - UNDO_WITHIN - timedelta(seconds=5)
         cur.execute("UPDATE pipeline_job SET created_at = ?", (before.isoformat(),))
-    home.quick_adds.receipts = dict.fromkeys(home.quick_adds.receipts, before)
+    home.quick_adds.receipts = dict.fromkeys(
+        home.quick_adds.receipts, Receipt(at=before, there=frozenset())
+    )
     call(SAM, "DELETE", url(), params={"season": 2, "episode": 1})
     assert scopes(home) == [(2, 1)]
 
@@ -338,6 +346,92 @@ def test_a_general_user_gets_a_lower_resolution_at_once(call, show):
     call(ALEX, "POST", url(), params=E1)
     look(show)
     assert scopes(show) == [(2, 1)]
+
+
+def test_what_is_wrong_with_one_release_does_not_rest_the_show(call, finds_episodes):
+    home = finds_episodes
+    start = home.torrent.download.side_effect
+    refused = AppException(
+        status_code=409, code=ErrorCode.ALREADY_DOWNLOADED, detail="another job has it"
+    )
+    answers = iter([refused])
+
+    def first_is_refused(*args, **more):
+        if (answer := next(answers, None)) is not None:
+            raise answer
+        return start(*args, **more)
+
+    home.torrent.download.side_effect = first_is_refused
+    call(SAM, "POST", url(), params={"season": 2})
+    look(home)
+    assert scopes(home) == [(2, 1), (2, 2), (2, 3)] and wishes(home) == []
+
+
+def test_undo_after_a_cancel_works_again(call, show):
+    call(SAM, "POST", url(), params={"season": 2})
+    call(SAM, "DELETE", f"/coming-up/show/{SHOW}")
+    assert call(SAM, "POST", url(), params=E1).json() == {"can_undo": True}
+    assert call(SAM, "DELETE", url(), params=E1).json()["is_removed"]
+    assert wishes(show) == []
+
+
+@pytest.mark.parametrize("wider", [{"season": 2}, {}])
+def test_undoing_an_episode_and_then_the_rest_leaves_nothing(
+    call, finds_episodes, watchlist, wider
+):
+    call(SAM, "POST", url(), params=E1)
+    call(SAM, "POST", url(), params=wider)
+    call(SAM, "DELETE", url(), params=E1)
+    assert call(SAM, "DELETE", url(), params=wider).json()["is_removed"]
+    look(finds_episodes)
+    assert scopes(finds_episodes) == [] and wishes(finds_episodes) == []
+    assert watchlist.list() == []
+
+
+def test_undo_keeps_a_request_that_was_there_before(call, finds_episodes, mocker):
+    home = finds_episodes
+    mocker.patch.object(home.limits, "passed_by", mocker.AsyncMock(return_value=LimitReason.SIZE))
+    call(ALEX, "POST", url(), params=E1)
+    look(home)
+    assert call(ALEX, "POST", url(), params=E1).json() == {"can_undo": False}
+    call(ALEX, "POST", url(), params={"season": 2})
+    look(home)
+    call(ALEX, "DELETE", url(), params={"season": 2})
+    assert [(r.season, r.episode) for r in home.limits.requests.all()] == [(2, 1)]
+
+
+def test_the_rest_of_a_show_over_the_limit_marks_no_episode(call, show):
+    show.limits.requests.ask(
+        LimitRequest(
+            media_type=MediaType.SHOW,
+            tmdb_id=SHOW,
+            season=None,
+            episode=None,
+            is_listed=True,
+            title="Severance",
+            year=2022,
+            owner_id=ALEX,
+            reason=LimitReason.SIZE,
+            size_bytes=1,
+        )
+    )
+    episodes = call(ALEX, "GET", f"/shows/{SHOW}").json()["episodes"]
+    assert not any(e["is_asked"] for e in episodes)
+
+
+def test_a_new_tap_ends_the_rest(call, finds_episodes, mocker):
+    home = finds_episodes
+    mocker.stop(home.quick_adds.wake)
+    start = home.torrent.download.side_effect
+    home.torrent.download.side_effect = AppException(
+        status_code=403, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="VPN is not bound"
+    )
+    call(SAM, "POST", url(), params={"season": 2, "episode": 2})
+    look(home)
+    home.torrent.download.side_effect = start
+    call(SAM, "POST", url(), params={"season": 2, "episode": 3})
+    look(home)
+    assert wishes(home) == []
 
 
 def test_what_was_asked_for_before_a_restart_is_still_looked_for(call, finds_episodes):

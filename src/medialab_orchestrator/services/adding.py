@@ -99,7 +99,9 @@ async def cancel(
         ctx.watchlist.remove(media_type, tmdb_id)
     for wish in wishes:
         is_removed = ctx.quick_adds.wishes.drop(wish) or is_removed
-    ctx.limits.requests.drop_title(media_type, tmdb_id, None if asker.is_admin else asker.id)
+    whose = None if asker.is_admin else asker.id
+    ctx.limits.requests.drop_title(media_type, tmdb_id, whose)
+    ctx.quick_adds.forget_receipts(media_type, tmdb_id, whose)
     deletion = DeletionService(
         store=ctx.store, torrent_client=ctx.torrent, jellyfin_client=ctx.jellyfin
     )
