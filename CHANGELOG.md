@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.28.0] - 2027-01-01
+
 ### Added
 
 - Setting `unstarted_copy_hours` (1 by default): a download that never got any data is replaced after that time instead of `dead_copy_hours`, which is now for downloads that stopped partway (MickMarch/medialab#291).
