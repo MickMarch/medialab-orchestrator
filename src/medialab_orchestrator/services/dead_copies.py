@@ -58,8 +58,13 @@ _WHOLE_COPY = 1.0
 type _Transfer = dict[str, Any]
 
 
+def _has_data(transfer: _Transfer) -> bool:
+    return float(transfer.get("progress") or 0) > 0
+
+
 def _has_no_data_lately(transfer: _Transfer) -> bool:
-    limit = int(config.dead_copy_hours) * _SECONDS_PER_HOUR
+    hours = config.dead_copy_hours if _has_data(transfer) else config.unstarted_copy_hours
+    limit = int(hours) * _SECONDS_PER_HOUR
     if transfer.get("seeders"):
         limit *= _TIMES_WITH_SHARERS
     idle = transfer.get("idle_seconds")
@@ -72,17 +77,20 @@ def _has_data_again(transfer: _Transfer) -> bool:
     return is_complete(transfer) or (idle is not None and idle < _SECONDS_PER_HOUR)
 
 
-def is_dead(transfer: _Transfer) -> bool:
+def _looks_dead(transfer: _Transfer) -> bool:
     """What an older downloader does not tell counts as alive."""
     availability = transfer.get("availability")
     return (
         transfer.get("state") in _RUNNING_STATES
         and not is_complete(transfer)
-        and _has_no_data_lately(transfer)
         and transfer.get("seeders") is not None
         and availability is not None
         and availability < _WHOLE_COPY
     )
+
+
+def is_dead(transfer: _Transfer) -> bool:
+    return _looks_dead(transfer) and _has_no_data_lately(transfer)
 
 
 class DeadCopies:
@@ -111,15 +119,17 @@ class DeadCopies:
         transfers = index_transfers(payload)
         passed = self._passed_since_last_check()
         seen: dict[str, float] = {}
+        due: list[str] = []
         for job in self._ctx.store.list_jobs():
             transfer = transfers.get((job.torrent_hash or "").lower())
             if job.torrent_hash and attention_cause(job) is AttentionCause.NOBODY_SHARES:
                 self._look_again(job, transfer)
-            elif self._is_dead(job, transfer, payload):
+            elif self._is_watched(job, transfer, payload):
                 seen[job.id] = self._seen[job.id] + passed if job.id in self._seen else 0.0
+                if seen[job.id] >= SEEN_FOR_SECONDS and self._is_dead(job, transfer, payload):
+                    due.append(job.id)
         self._seen = seen
         until = monotonic() + SECONDS_PER_CHECK
-        due = [job_id for job_id, seconds in seen.items() if seconds >= SEEN_FOR_SECONDS]
         self._failures = Counter({i: n for i, n in self._failures.items() if i in seen})
         for job_id in sorted(due, key=lambda i: self._failures[i]):
             if monotonic() >= until:
@@ -135,14 +145,26 @@ class DeadCopies:
         return min(now - last, 2 * float(config.health_poll_interval_seconds))
 
     @staticmethod
-    def _is_dead(job: PipelineJob, transfer: _Transfer | None, payload: Any) -> bool:
+    def _looks_dead(job: PipelineJob, transfer: _Transfer | None, payload: Any) -> bool:
         return (
             job.status in AWAITING_DOWNLOAD
             and not is_kept_waiting(job)
             and transfer is not None
             and payload.get("is_connected") is True
-            and is_dead(transfer)
+            and _looks_dead(transfer)
         )
+
+    def _is_dead(self, job: PipelineJob, transfer: _Transfer | None, payload: Any) -> bool:
+        return (
+            self._looks_dead(job, transfer, payload) and transfer is not None and is_dead(transfer)
+        )
+
+    def _is_watched(self, job: PipelineJob, transfer: _Transfer | None, payload: Any) -> bool:
+        """One that never started is from the beginning; one that stopped partway
+        once it got no data for too long."""
+        if transfer is not None and _has_data(transfer):
+            return self._is_dead(job, transfer, payload)
+        return self._looks_dead(job, transfer, payload)
 
     def _look_again(self, job: PipelineJob, transfer: _Transfer | None) -> None:
         """It was flagged, and still runs."""
@@ -204,8 +226,7 @@ class DeadCopies:
             # person chose instead took the place of one.
             job.redo_of is None and is_fetched_by_follow(self._ctx, job)
         )
-        has_data = float(transfer.get("progress") or 0) > 0
-        return is_own_pick and not has_data and job.wait_until is None
+        return is_own_pick and not _has_data(transfer) and job.wait_until is None
 
     def _can_search(self, job: PipelineJob) -> bool:
         is_one_search = job.media_type is MediaType.MOVIE or job.season is not None

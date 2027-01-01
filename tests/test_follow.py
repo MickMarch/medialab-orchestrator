@@ -293,9 +293,9 @@ class TestTick:
         torrent_client.pick_torrent.side_effect = [_pick(1, 1), None, None]
         await poller.tick()
         assert len(watchlist.looking_for()[SHOW_ID].episodes) == 2
-        torrent_client.pick_torrent.side_effect = [_pick(1, 2), _pick(2, 1)]
+        torrent_client.pick_torrent.side_effect = [_pick(1, 2)]
         await poller.tick()
-        assert watchlist.looking_for()[SHOW_ID].episodes == []
+        assert len(watchlist.looking_for()[SHOW_ID].episodes) == 1
 
     async def test_a_check_ends_in_time_and_the_next_goes_on_from_there(
         self, poller: FollowPoller, torrent_client, mocker
@@ -545,13 +545,14 @@ class TestAdded:
         poller._retries[SHOW_ID].cancel()
 
     async def test_two_checks_of_one_show_fetch_an_episode_once(
-        self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore
+        self, poller: FollowPoller, followed: WatchlistItem, torrent_client, store: JobStore, mocker
     ) -> None:
+        mocker.patch.object(follow_module.config, "follow_max_submissions_per_tick", 3)
         torrent_client.pick_torrent = AsyncMock(
             side_effect=lambda query, *, season, episode, **_: _pick(season, episode)
         )
         checks = (poller.check_show(followed), poller.check_show(followed))
-        assert await asyncio.gather(*checks) == [["S01E01", "S01E02"], ["S02E01"]]
+        assert await asyncio.gather(*checks) == [["S01E01", "S01E02", "S02E01"], []]
 
     @pytest.mark.parametrize(
         ("last_days_ago", "listing", "stays"),
@@ -968,6 +969,147 @@ class TestPacks:
         await poller.tick()
         assert store.list_jobs() == []
         assert watchlist.season_states(SHOW_ID) == {}
+
+
+@pytest.mark.usefixtures("followed")
+class TestSpots:
+    """Two downloads of a show at once, and three episodes to get."""
+
+    @pytest.fixture(autouse=True)
+    def found(self, torrent_client):
+        torrent_client.pick_torrent.side_effect = lambda query, *, season, episode, **_: _pick(
+            season, episode
+        )
+
+    @pytest.fixture
+    def clock(self, mocker):
+        return mocker.patch.object(follow_module, "monotonic", return_value=1000.0)
+
+    @staticmethod
+    def _transfers(torrent_client, store: JobStore, *, is_connected=True, **first) -> None:
+        """The first download as told, and the others downloading."""
+        going = {"state": "downloading", "progress": 0.5, "idle_seconds": 0}
+        jobs = sorted(store.list_jobs(), key=lambda j: (j.season, j.episode))
+        torrent_client.transfers.return_value = {
+            "data": [
+                going | {"hash": job.torrent_hash} | (first if job is jobs[0] else {})
+                for job in jobs
+            ],
+            "is_connected": is_connected,
+        }
+
+    @staticmethod
+    def _codes(store: JobStore) -> list[tuple]:
+        return sorted((j.season, j.episode) for j in store.list_jobs())
+
+    @pytest.mark.parametrize(
+        ("first", "is_connected", "goes_on"),
+        [
+            ({}, True, False),
+            ({"idle_seconds": 3599}, True, False),
+            ({"idle_seconds": 3600}, True, True),
+            ({"idle_seconds": None}, True, False),
+            ({"idle_seconds": 3600}, False, False),
+            ({"idle_seconds": 3600, "state": "queuedDL"}, True, False),
+            ({"state": "stoppedDL"}, True, True),
+            ({"progress": 1.0, "state": "stalledUP"}, True, True),
+        ],
+        ids=["going", "short", "stalled", "untold", "offline", "queued", "paused", "complete"],
+    )
+    async def test_the_next_starts_when_a_spot_is_free(
+        self, poller, store, torrent_client, first, is_connected, goes_on
+    ):
+        await poller.tick()
+        assert self._codes(store) == [(1, 1), (1, 2)]
+        self._transfers(torrent_client, store, is_connected=is_connected, **first)
+        await poller.fill_spots()
+        assert ((2, 1) in self._codes(store)) is goes_on
+
+    @pytest.mark.parametrize(
+        "status",
+        [JobStatus.DONE, JobStatus.NEEDS_ATTENTION, JobStatus.DELETED, JobStatus.RENAME],
+    )
+    async def test_what_ended_takes_no_spot(self, poller, store, torrent_client, status):
+        await poller.tick()
+        self._transfers(torrent_client, store)
+        store.update_job(store.list_jobs()[0].id, status=status)
+        await poller.fill_spots()
+        assert (2, 1) in self._codes(store)
+
+    async def test_a_regular_check_adds_no_more_than_there_are_spots(
+        self, poller, store, torrent_client
+    ):
+        await poller.tick()
+        self._transfers(torrent_client, store)
+        await poller.tick()
+        assert self._codes(store) == [(1, 1), (1, 2)]
+        torrent_client.transfers.side_effect = _downloader_down()
+        await poller.tick()
+        assert self._codes(store) == [(1, 1), (1, 2)]
+
+    async def test_nothing_is_looked_for_twice_between_regular_checks(self, poller, torrent_client):
+        torrent_client.pick_torrent.side_effect = None
+        await poller.tick()
+        torrent_client.pick_torrent.reset_mock()
+        torrent_client.transfers.reset_mock()
+        await poller.fill_spots()
+        torrent_client.pick_torrent.assert_not_awaited()
+        torrent_client.transfers.assert_not_awaited()
+        await poller.tick()
+        assert torrent_client.pick_torrent.await_count == 3
+
+    async def test_after_a_start_free_spots_are_filled(
+        self, poller, store, watchlist, torrent_client, jellyfin_client
+    ):
+        await poller.tick()
+        self._transfers(torrent_client, store, state="stoppedDL")
+        restarted = FollowPoller(
+            store=store,
+            watchlist=watchlist,
+            torrent_client=torrent_client,
+            jellyfin_client=jellyfin_client,
+        )
+        await restarted.fill_spots()
+        assert (2, 1) in self._codes(store)
+
+    async def test_an_error_rests_the_show_for_a_while(self, poller, store, torrent_client, clock):
+        picks = torrent_client.pick_torrent
+        works, picks.side_effect = picks.side_effect, _downloader_down()
+        await poller.tick()
+        picks.side_effect = works
+        await poller.fill_spots()
+        assert store.list_jobs() == []
+        clock.return_value += follow_module.RETRY_CHECK_SECONDS
+        await poller.fill_spots()
+        assert self._codes(store) == [(1, 1), (1, 2)]
+
+    async def test_over_the_limit_waits_for_the_regular_check(
+        self, poller, store, torrent_client, clock, mocker
+    ):
+        kept = mocker.patch.object(poller.limits, "is_rest_kept", AsyncMock(return_value=False))
+        await poller.tick()
+        clock.return_value += 5 * follow_module.RETRY_CHECK_SECONDS
+        kept.return_value = True
+        await poller.fill_spots()
+        assert store.list_jobs() == []
+        await poller.tick()
+        assert self._codes(store) == [(1, 1), (1, 2)]
+
+    async def test_a_show_that_is_being_checked_is_left_alone(self, poller, torrent_client, store):
+        await poller.tick()
+        self._transfers(torrent_client, store, state="stoppedDL")
+        async with poller._checking[SHOW_ID]:
+            await asyncio.wait_for(poller.fill_spots(), timeout=1)
+        assert (2, 1) not in self._codes(store)
+
+    async def test_a_show_for_news_only_gets_nothing(
+        self, poller, watchlist, torrent_client, store
+    ):
+        await poller.tick()
+        self._transfers(torrent_client, store, state="stoppedDL")
+        watchlist.set_paused(MediaType.SHOW, SHOW_ID, True)
+        await poller.fill_spots()
+        assert (2, 1) not in self._codes(store)
 
 
 class TestPickClient:

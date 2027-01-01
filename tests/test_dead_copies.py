@@ -28,7 +28,8 @@ from medialab_orchestrator.store import JobStatus, Verdict
 
 HASH = "1" * 40
 NEW_HASH = "e" * 40
-TOO_LONG = 6 * 3600
+TOO_LONG = 3600
+PARTWAY = {"progress": 0.4, "idle_seconds": 6 * 3600}
 DEAD = {
     "hash": HASH,
     "state": "metaDL",
@@ -131,8 +132,44 @@ def test_sharers_that_never_send_anything_do_not_count():
 
 
 def test_zero_hours_turns_it_off(mocker):
+    mocker.patch.object(config, "unstarted_copy_hours", 0)
+    assert not is_dead(DEAD | {"idle_seconds": 100 * TOO_LONG})
+    assert is_dead(DEAD | PARTWAY)
     mocker.patch.object(config, "dead_copy_hours", 0)
-    assert not is_dead(DEAD)
+    assert not is_dead(DEAD | PARTWAY)
+
+
+def test_one_that_stopped_partway_has_more_time():
+    assert is_dead(DEAD | PARTWAY)
+    assert not is_dead(DEAD | PARTWAY | {"idle_seconds": 6 * 3600 - 1})
+    assert not is_dead(DEAD | PARTWAY | {"seeders": 1})
+
+
+@pytest.mark.parametrize(("sharers", "minutes"), [(0, 60), (3, 120)])
+async def test_one_that_never_starts_is_replaced_from_when_it_was_added(
+    home, clock, sharers, minutes
+):
+    job = download(home)
+    dead = DeadCopies(home)
+    for minute in range(0, minutes + 1, 5):
+        assert now(home, job).status is JobStatus.DOWNLOADING
+        shares(home, seeders=sharers, idle_seconds=minute * 60)
+        await dead.check()
+        clock(300)
+    assert now(home, job).verdict is Verdict.DEAD
+
+
+async def test_one_that_stops_partway_is_watched_once_its_time_is_up(home, clock):
+    job = download(home)
+    dead = DeadCopies(home)
+    for minute in range(0, 7 * 60, 5):
+        shares(home, progress=0.4, idle_seconds=minute * 60)
+        await dead.check()
+        assert now(home, job).status is JobStatus.DOWNLOADING
+        clock(300)
+    shares(home, progress=0.4, idle_seconds=7 * 3600)
+    await dead.check()
+    assert now(home, job).status is JobStatus.NEEDS_ATTENTION
 
 
 async def test_another_copy_takes_its_place(home, clock):
@@ -146,7 +183,7 @@ async def test_another_copy_takes_its_place(home, clock):
     home.torrent.remove_transfer.assert_awaited_once_with(HASH, delete_files=True)
 
 
-@pytest.mark.parametrize("change", [{"seeders": 1}, {"is_connected": False}])
+@pytest.mark.parametrize("change", [{"availability": 1.0}, {"is_connected": False}])
 async def test_it_has_to_look_dead_for_an_hour_on_end(home, clock, change):
     job = download(home)
     dead = DeadCopies(home)
@@ -220,7 +257,7 @@ async def test_what_is_not_thrown_away_by_itself(home, clock, why):
         home.store.update_job(job.id, status=JobStatus.DOWNLOADING)
         follow(home, job)
     if why == "has data":
-        shares(home, state="stalledDL", progress=0.4, availability=0.4)
+        shares(home, **PARTWAY, state="stalledDL", availability=0.4)
     await watched(home, clock)
     assert now(home, job).last_error == NOBODY_SHARES_MESSAGE
     home.torrent.pick_torrent.assert_not_awaited()

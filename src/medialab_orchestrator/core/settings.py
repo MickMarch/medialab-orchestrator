@@ -77,8 +77,20 @@ SETTINGS: tuple[SettingSpec, ...] = (
         min=0,
         max=_ONE_WEEK_HOURS,
         description=(
-            "Hours without any data after which a download that nobody shares is replaced, "
-            "twice as many while a tracker lists somebody; 0 turns this off."
+            "Hours without any data after which somebody is asked about a download that stopped "
+            "partway and that nobody shares, twice as many while a tracker lists somebody; "
+            "0 turns this off."
+        ),
+        applies=_APPLIES_NEXT_TICK,
+    ),
+    SettingSpec(
+        key="unstarted_copy_hours",
+        type=SettingType.INT,
+        min=0,
+        max=_ONE_WEEK_HOURS,
+        description=(
+            "Hours after which a download that never got any data and that nobody shares is "
+            "replaced, twice as many while a tracker lists somebody; 0 turns this off."
         ),
         applies=_APPLIES_NEXT_TICK,
     ),
@@ -118,7 +130,7 @@ SETTINGS: tuple[SettingSpec, ...] = (
         type=SettingType.INT,
         min=1,
         max=_MAX_SUBMISSIONS_PER_TICK,
-        description="How many episodes one followed show may submit per tick.",
+        description="How many downloads of one followed show are going at the same time.",
         applies=_APPLIES_NEXT_FOLLOW_TICK,
     ),
     SettingSpec(
