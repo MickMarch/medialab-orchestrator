@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Episodes of a season that come in within 24 hours of each other are one notification, and one Discord message that is sent again with all of them when `media_notice_detail` is `full` (MickMarch/medialab#299).
+
 ## [2.30.0] - 2027-01-01
 
 ### Fixed

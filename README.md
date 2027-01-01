@@ -79,8 +79,8 @@ everyone who was let in, whoever added the title, or only an admin. Refusals are
 | `GET` | `/attention` | What needs somebody (`AttentionResponse`), each item with its `text` and the `actions` that are possible now. An admin gets everything, a general user their own stuck downloads. |
 | `POST` | `/attention/{id}/{action}` | Do one of those actions; `text` says what came of it. `409` when it is not on the asker's list anymore, or for `choose_version` and `delete`, which need a choice first (`/jobs/{id}/redo`, `/library/delete`). Nobody is let in from Discord. |
 | `POST` | `/library/{item_id}/done-with` | Tell the admins that a title is not needed anymore. |
-| `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. |
-| `GET` | `/notifications/count` | How many are new. |
+| `GET` | `/notifications` | News about followed titles and finished downloads of the last 90 days, newest first, each with `is_new`. Episodes of a season of which each came within 24 hours of the one before are one, with its `parts`. |
+| `GET` | `/notifications/count` | How many are new, with the episodes of a season that are one line counted once. |
 | `POST` | `/notifications/seen` | Body `{up_to}`: that one and all before it were seen. `204`. |
 | `GET` | `/library/leftovers` | Files and torrents that belong to nothing anymore (`LeftoversResponse`), each with its reason and whether removing it is safe. No side effects. `409` while Tidy names is halfway or the media folder is empty. |
 | `POST` | `/library/leftovers/remove` | Delete those with the given `fingerprints`, for good. One that changed since is kept and named in `problems`. |
@@ -200,7 +200,10 @@ is stored in the same database step. medialab-bot collects waiting messages,
 sends them privately and reports what Discord said. A message is `waiting`
 until Discord accepts it (`sent`) or refuses it for good (`failed`, with the
 reason); a disconnect, rate limit or outage keeps it waiting. Downloads that
-finish before the bot collects share one message. Sent messages are kept 30
+finish before the bot collects share one message. At `full`, the episodes of a season
+have a message of their own: one that comes within 24 hours of the last, or while it still waits,
+is added to it, and it
+goes out again with `replaces`, the Discord message the bot then deletes. Sent messages are kept 30
 days; the others stay until they are delivered or the person turns messages off.
 `GET /health` lists `notice_warnings` when a message failed, one is overdue, or
 the bot has gone quiet.

@@ -5,7 +5,9 @@ transaction, so a job cannot finish without its message being stored.
 
 A message collects lines until the bot is handed it, so downloads that finish
 close together, or while the bot is away, arrive as one. A message that Discord
-could not take is reopened and keeps collecting. Discord ignores a quick repeat
+could not take is reopened and keeps collecting. The episodes of a season have a
+message of their own, which is reopened when another one comes in soon after: it is
+sent again with all of them, and the bot deletes the earlier one. Discord ignores a quick repeat
 of a nonce, which must drop a duplicate but never a message with something new
 in it, so the nonce changes with every added line, even when the wording (always
 the same at ``discreet``) does not.
@@ -17,6 +19,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from functools import partial
+from typing import NamedTuple
 
 from medialab_contracts import (
     DISCORD_CALLER_PREFIX,
@@ -41,11 +44,13 @@ from medialab_orchestrator.services.notify import (
     media_message,
     media_notice,
     news_message,
+    season_name,
+    season_notice,
 )
 from medialab_orchestrator.services.release_news import News
 from medialab_orchestrator.store.household import HouseholdStore
 from medialab_orchestrator.store.jobs import JobStore, PipelineJob
-from medialab_orchestrator.store.notifications import NotificationStore, Update
+from medialab_orchestrator.store.notifications import TOGETHER_WITHIN, NotificationStore, Update
 
 SENT_RETENTION = timedelta(days=30)
 SENT_HISTORY_LIMIT = 50
@@ -86,6 +91,29 @@ CREATE TABLE IF NOT EXISTS notice_poll (
     last_seen TEXT NOT NULL
 );
 """
+
+
+_ADDED_COLUMNS = {
+    "notice_message": {
+        "season_key": "TEXT",
+        "season_name": "TEXT NOT NULL DEFAULT ''",
+        # How many lines the message had when the bot got it.
+        "lines_out": "INTEGER",
+        "replaces": "TEXT",
+    },
+    "notice_line": {"episode": "INTEGER", "added_at": "TEXT", "added_by": "TEXT"},
+}
+
+
+class Line(NamedTuple):
+    """What one person is told about one job or change."""
+
+    text: str
+    added_by: str | None = None
+    season_key: str | None = None
+    """Shared by what has one message together; ``None`` joins whatever waits."""
+    season_name: str = ""
+    episode: int | None = None
 
 
 class NoticeKind(str, Enum):
@@ -139,8 +167,21 @@ def _bot_name(cur: sqlite3.Cursor, owner_id: str | None) -> str | None:
     return row["display_name"] if row is not None else None
 
 
-def _same_for_all(text: str, _discord_user_id: str) -> str:
-    return text
+def _same_for_all(text: str, _discord_user_id: str) -> Line:
+    return Line(text)
+
+
+def _episode_line(job: PipelineJob, arrival: Arrival, text: str, added_by: str | None) -> Line:
+    """Told together with the rest of its season, when it is a plain episode."""
+    if not job.tmdb_id or job.season is None or job.episode is None or arrival is not Arrival.PLAIN:
+        return Line(text)
+    return Line(
+        text,
+        added_by=added_by,
+        season_key=f"{job.tmdb_id}:{job.season}",
+        season_name=season_name(job),
+        episode=job.episode,
+    )
 
 
 def _new_nonce() -> str:
@@ -154,6 +195,11 @@ class NoticeStore:
         self._household = HouseholdStore(jobs)
         with jobs.transaction() as cur:
             cur.executescript(_SCHEMA)
+            for table, columns in _ADDED_COLUMNS.items():
+                present = {row["name"] for row in cur.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in present:
+                        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     # Recipients
 
@@ -225,20 +271,27 @@ class NoticeStore:
             self._notifications.add(cur, [ready])
             if detail is not NoticeDetail.OFF:
 
-                def line(discord_user_id: str) -> str | None:
+                def line(discord_user_id: str) -> Line | None:
                     """A general user hears about their own, an admin about whose it is.
                     Who has no account hears about everything."""
                     reader = people.get(discord_user_id)
+                    own = _episode_line(job, arrival, text, None)
+                    if detail is not NoticeDetail.FULL:
+                        # Says the same for everything, so one message is enough.
+                        own = Line(text)
                     if reader is None:
-                        return text
+                        return own
                     if not reader.is_enabled or reader.state is not PersonState.APPROVED:
                         return None
                     if reader.id == job.added_by:
-                        return text
+                        return own
                     if reader.role is not Role.ADMIN:
                         return None
                     name = names.get(job.added_by or "") or _bot_name(cur, job.added_by)
-                    return media_notice(job, arrival, name)
+                    told = media_notice(job, arrival, name)
+                    if own.season_key is None:
+                        return Line(told)
+                    return _episode_line(job, arrival, told, name)
 
                 self._add_line(cur, NoticeKind.MEDIA, job.id, line)
 
@@ -278,7 +331,8 @@ class NoticeStore:
             if not any(on & set(by_admin) for by_admin in lines.values()):
                 return False
             for source, by_admin in lines.items():
-                self._add_line(cur, NoticeKind.ATTENTION, source, by_admin.get)
+                texts = {admin: Line(text) for admin, text in by_admin.items()}
+                self._add_line(cur, NoticeKind.ATTENTION, source, texts.get)
         return True
 
     def _add_line(
@@ -286,14 +340,14 @@ class NoticeStore:
         cur: sqlite3.Cursor,
         kind: NoticeKind,
         source: str,
-        text_for: Callable[[str], str | None],
+        line_for: Callable[[str], Line | None],
     ) -> None:
-        """Add a line to the open message of this kind of everyone it has a text for.
+        """Add a line to the open message of this kind of everyone it has one for.
         ``source``, a job or a change, reaches each person once."""
         for recipient in cur.execute("SELECT discord_user_id FROM notice_recipient").fetchall():
             recipient_id = recipient["discord_user_id"]
-            text = text_for(recipient_id)
-            if text is None:
+            line = line_for(recipient_id)
+            if line is None:
                 continue
             told = cur.execute(
                 "SELECT 1 FROM notice_line WHERE job_id = ? AND recipient_id = ?",
@@ -301,24 +355,73 @@ class NoticeStore:
             ).fetchone()
             if told is not None:
                 continue
-            open_message = cur.execute(
-                "SELECT id FROM notice_message WHERE recipient_id = ? AND kind = ?"
-                " AND state = ? AND handed_out_at IS NULL ORDER BY id DESC LIMIT 1",
-                (recipient_id, kind.value, NoticeState.WAITING.value),
-            ).fetchone()
-            notice_id = (
-                open_message["id"]
-                if open_message is not None
-                else self._create(cur, recipient_id, kind)
+            notice_id = self._open_message(cur, recipient_id, kind, line)
+            if notice_id is None:
+                notice_id = self._create(cur, recipient_id, kind)
+                cur.execute(
+                    "UPDATE notice_message SET season_key = ?, season_name = ? WHERE id = ?",
+                    (line.season_key, line.season_name, notice_id),
+                )
+            cur.execute(
+                "INSERT INTO notice_line (notice_id, recipient_id, job_id, text, episode, added_at,"
+                " added_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    notice_id,
+                    recipient_id,
+                    source,
+                    line.text,
+                    line.episode,
+                    _stamp(_now()),
+                    line.added_by,
+                ),
             )
             cur.execute(
-                "INSERT INTO notice_line (notice_id, recipient_id, job_id, text)"
-                " VALUES (?, ?, ?, ?)",
-                (notice_id, recipient_id, source, text),
+                "UPDATE notice_message SET nonce = ? WHERE id = ? AND handed_out_at IS NULL",
+                (_new_nonce(), notice_id),
             )
-            cur.execute(
-                "UPDATE notice_message SET nonce = ? WHERE id = ?", (_new_nonce(), notice_id)
-            )
+
+    def _open_message(
+        self, cur: sqlite3.Cursor, recipient_id: str, kind: NoticeKind, line: Line
+    ) -> int | None:
+        """The message the line goes in. That of a season is reopened when it was sent,
+        and takes the line also while it is out: what became of it then reopens it."""
+        waiting = cur.execute(
+            "SELECT id FROM notice_message WHERE recipient_id = ? AND kind = ?"
+            " AND state = ? AND handed_out_at IS NULL AND season_key IS ?"
+            " ORDER BY id DESC LIMIT 1",
+            (recipient_id, kind.value, NoticeState.WAITING.value, line.season_key),
+        ).fetchone()
+        if waiting is not None:
+            return int(waiting["id"])
+        if line.season_key is None:
+            return None
+        recent = cur.execute(
+            "SELECT id, state FROM notice_message WHERE recipient_id = ? AND season_key = ?"
+            " AND state != ? AND (SELECT MAX(added_at) FROM notice_line"
+            " WHERE notice_id = notice_message.id) >= ? ORDER BY id DESC LIMIT 1",
+            (
+                recipient_id,
+                line.season_key,
+                NoticeState.FAILED.value,
+                _stamp(_now() - TOGETHER_WITHIN),
+            ),
+        ).fetchone()
+        if recent is None:
+            return None
+        if recent["state"] == NoticeState.SENT.value:
+            self._reopen(cur, recent["id"])
+        return int(recent["id"])
+
+    @staticmethod
+    def _reopen(cur: sqlite3.Cursor, notice_id: int) -> None:
+        """Sent again with what was added, in the place of what Discord has."""
+        now = _stamp(_now())
+        cur.execute(
+            "UPDATE notice_message SET state = ?, replaces = message_id, nonce = ?,"
+            " handed_out_at = NULL, lines_out = NULL, attempts = 0, sent_at = NULL,"
+            " created_at = ?, waiting_since = ? WHERE id = ?",
+            (NoticeState.WAITING.value, _new_nonce(), now, now, notice_id),
+        )
 
     def add_test(self) -> int:
         """Queue a test message for everyone; how many people that is."""
@@ -376,7 +479,9 @@ class NoticeStore:
                 nonce = row["nonce"] if content == row["content"] else _new_nonce()
                 cur.execute(
                     "UPDATE notice_message SET content = ?, nonce = ?,"
-                    " handed_out_at = COALESCE(handed_out_at, ?) WHERE id = ?",
+                    " handed_out_at = COALESCE(handed_out_at, ?), lines_out = CASE"
+                    " WHEN handed_out_at IS NULL THEN (SELECT COUNT(*) FROM notice_line"
+                    " WHERE notice_id = notice_message.id) ELSE lines_out END WHERE id = ?",
                     (content, nonce, _stamp(now), row["id"]),
                 )
                 pending.append(
@@ -387,6 +492,7 @@ class NoticeStore:
                         nonce=nonce,
                         show_menu=row["kind"] == NoticeKind.WELCOME.value,
                         show_attention=row["kind"] == NoticeKind.ATTENTION.value,
+                        replaces=row["replaces"],
                     )
                 )
         return pending
@@ -403,10 +509,27 @@ class NoticeStore:
             ).fetchone()
             told_when_ready = on is not None and detail is not NoticeDetail.OFF
             return f"{WELCOME_MESSAGE}\n{MESSAGES_ARE_ON}" if told_when_ready else WELCOME_MESSAGE
+        # While it is out it says what it said, whatever was added since.
+        is_out = row["state"] == NoticeState.WAITING.value and row["handed_out_at"] is not None
         lines = cur.execute(
-            "SELECT text FROM notice_line WHERE notice_id = ? ORDER BY id", (row["id"],)
+            "SELECT text, episode, added_by FROM notice_line WHERE notice_id = ?"
+            " ORDER BY id LIMIT ?",
+            (row["id"], row["lines_out"] if is_out and row["lines_out"] else -1),
         ).fetchall()
-        return _WORDING[NoticeKind(row["kind"])]([line["text"] for line in lines], detail)
+        texts = [line["text"] for line in lines]
+        episodes = {line["episode"] for line in lines}
+        if row["season_key"] is not None:
+            several = len(episodes) > 1
+            newest = lines[-1]
+            # Of several people nobody is named.
+            names = {line["added_by"] for line in lines}
+            name = newest["added_by"] if len(names) == 1 else None
+            texts = [
+                season_notice(row["season_name"], len(episodes), newest["episode"], name)
+                if several
+                else newest["text"]
+            ]
+        return _WORDING[NoticeKind(row["kind"])](texts, detail)
 
     def record(self, results: list[NoticeResult]) -> None:
         """Apply what Discord said. Only a message that is out for delivery
@@ -417,11 +540,15 @@ class NoticeStore:
                 where = " WHERE id = ? AND state = ? AND handed_out_at IS NOT NULL"
                 key = (result.id, NoticeState.WAITING.value)
                 if result.outcome is NoticeOutcome.SENT:
+                    # A late repeat names the message that is to be replaced.
                     cur.execute(
                         "UPDATE notice_message SET state = ?, sent_at = ?, message_id = ?,"
-                        " attempts = attempts + 1, last_error = ''" + where,
-                        (NoticeState.SENT.value, now, result.message_id, *key),
+                        " replaces = NULL, attempts = attempts + 1, last_error = ''"
+                        + where
+                        + " AND (replaces IS NULL OR replaces IS NOT ?)",
+                        (NoticeState.SENT.value, now, result.message_id, *key, result.message_id),
                     )
+                    self._send_what_was_added(cur, result.id)
                 elif result.outcome is NoticeOutcome.FAILED:
                     cur.execute(
                         "UPDATE notice_message SET state = ?, attempts = attempts + 1,"
@@ -434,6 +561,16 @@ class NoticeStore:
                         " attempts = attempts + 1, last_error = ?" + where,
                         (result.error, *key),
                     )
+
+    def _send_what_was_added(self, cur: sqlite3.Cursor, notice_id: int) -> None:
+        """An episode that came in while the message was on its way."""
+        added = cur.execute(
+            "SELECT 1 FROM notice_message WHERE id = ? AND state = ? AND season_key IS NOT NULL"
+            " AND lines_out < (SELECT COUNT(*) FROM notice_line WHERE notice_id = ?)",
+            (notice_id, NoticeState.SENT.value, notice_id),
+        ).fetchone()
+        if added is not None:
+            self._reopen(cur, notice_id)
 
     def retry(self, notice_id: int) -> None:
         with self._jobs.transaction() as cur:
@@ -461,8 +598,8 @@ class NoticeStore:
         with self._jobs.transaction() as cur:
             rows = cur.execute(
                 "SELECT * FROM notice_message WHERE state != ? OR id IN"
-                " (SELECT id FROM notice_message WHERE state = ? ORDER BY id DESC LIMIT ?)"
-                " ORDER BY id DESC",
+                " (SELECT id FROM notice_message WHERE state = ?"
+                " ORDER BY created_at DESC, id DESC LIMIT ?) ORDER BY created_at DESC, id DESC",
                 (NoticeState.SENT.value, NoticeState.SENT.value, SENT_HISTORY_LIMIT),
             ).fetchall()
             return [
