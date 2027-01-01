@@ -97,12 +97,11 @@ _ADDED_COLUMNS = {
     "notice_message": {
         "season_key": "TEXT",
         "season_name": "TEXT NOT NULL DEFAULT ''",
-        "added_by": "TEXT",
         # How many lines the message had when the bot got it.
         "lines_out": "INTEGER",
         "replaces": "TEXT",
     },
-    "notice_line": {"episode": "INTEGER", "added_at": "TEXT"},
+    "notice_line": {"episode": "INTEGER", "added_at": "TEXT", "added_by": "TEXT"},
 }
 
 
@@ -179,7 +178,7 @@ def _episode_line(job: PipelineJob, arrival: Arrival, text: str, added_by: str |
     return Line(
         text,
         added_by=added_by,
-        season_key=f"{job.tmdb_id}:{job.season}:{added_by or ''}",
+        season_key=f"{job.tmdb_id}:{job.season}",
         season_name=season_name(job),
         episode=job.episode,
     )
@@ -360,14 +359,21 @@ class NoticeStore:
             if notice_id is None:
                 notice_id = self._create(cur, recipient_id, kind)
                 cur.execute(
-                    "UPDATE notice_message SET season_key = ?, season_name = ?, added_by = ?"
-                    " WHERE id = ?",
-                    (line.season_key, line.season_name, line.added_by, notice_id),
+                    "UPDATE notice_message SET season_key = ?, season_name = ? WHERE id = ?",
+                    (line.season_key, line.season_name, notice_id),
                 )
             cur.execute(
-                "INSERT INTO notice_line (notice_id, recipient_id, job_id, text, episode, added_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (notice_id, recipient_id, source, line.text, line.episode, _stamp(_now())),
+                "INSERT INTO notice_line (notice_id, recipient_id, job_id, text, episode, added_at,"
+                " added_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    notice_id,
+                    recipient_id,
+                    source,
+                    line.text,
+                    line.episode,
+                    _stamp(_now()),
+                    line.added_by,
+                ),
             )
             cur.execute(
                 "UPDATE notice_message SET nonce = ? WHERE id = ? AND handed_out_at IS NULL",
@@ -412,8 +418,8 @@ class NoticeStore:
         now = _stamp(_now())
         cur.execute(
             "UPDATE notice_message SET state = ?, replaces = message_id, nonce = ?,"
-            " handed_out_at = NULL, lines_out = NULL, created_at = ?, waiting_since = ?"
-            " WHERE id = ?",
+            " handed_out_at = NULL, lines_out = NULL, attempts = 0, sent_at = NULL,"
+            " created_at = ?, waiting_since = ? WHERE id = ?",
             (NoticeState.WAITING.value, _new_nonce(), now, now, notice_id),
         )
 
@@ -506,7 +512,8 @@ class NoticeStore:
         # While it is out it says what it said, whatever was added since.
         is_out = row["state"] == NoticeState.WAITING.value and row["handed_out_at"] is not None
         lines = cur.execute(
-            "SELECT text, episode FROM notice_line WHERE notice_id = ? ORDER BY id LIMIT ?",
+            "SELECT text, episode, added_by FROM notice_line WHERE notice_id = ?"
+            " ORDER BY id LIMIT ?",
             (row["id"], row["lines_out"] if is_out and row["lines_out"] else -1),
         ).fetchall()
         texts = [line["text"] for line in lines]
@@ -514,8 +521,11 @@ class NoticeStore:
         if row["season_key"] is not None:
             several = len(episodes) > 1
             newest = lines[-1]
+            # Of several people nobody is named.
+            names = {line["added_by"] for line in lines}
+            name = newest["added_by"] if len(names) == 1 else None
             texts = [
-                season_notice(row["season_name"], len(episodes), newest["episode"], row["added_by"])
+                season_notice(row["season_name"], len(episodes), newest["episode"], name)
                 if several
                 else newest["text"]
             ]

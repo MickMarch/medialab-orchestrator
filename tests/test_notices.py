@@ -420,11 +420,12 @@ class TestSeason:
         assert self._out(notices) == [("Silo Season 6 Episode 1 is ready to watch", None)]
         self._sent(notices, "11")
         ready(2)
-        text = "Silo Season 6: 2 episodes are ready to watch. Newest: Episode 2"
+        text = "Silo Season 6: 2 episodes are ready to watch. Just added: Episode 2"
         assert self._out(notices) == [(text, "11")]
         self._sent(notices, "22")
         assert self._out(notices) == []
-        assert [n.content for n in notices.history(NoticeDetail.FULL)] == [text]
+        ((told, attempts),) = [(n.content, n.attempts) for n in notices.history(NoticeDetail.FULL)]
+        assert (told, attempts) == (text, 1)
         ready(3)
         assert self._out(notices)[0][1] == "22"
 

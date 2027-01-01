@@ -63,7 +63,7 @@ def season_name(job: PipelineJob) -> str:
 def season_notice(season: str, episodes: int, newest: int, added_by: str | None = None) -> str:
     """The episodes of a season that came in together, as one line."""
     added = f", added by {added_by}" if added_by else ""
-    return f"{season}: {episodes} episodes are ready to watch{added}. Newest: Episode {newest}"
+    return f"{season}: {episodes} episodes are ready to watch{added}. Just added: Episode {newest}"
 
 
 def media_message(lines: list[str], detail: NoticeDetail) -> str:

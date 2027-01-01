@@ -674,6 +674,24 @@ def ready(home, owner) -> dict[str, str]:
     }
 
 
+@pytest.mark.parametrize(("owners", "name"), [((ALEX, ALEX), ", added by Alex"), ((ALEX, SAM), "")])
+def test_a_season_is_one_message_whoever_added_its_episodes(sam_on_discord, owners, name):
+    home = sam_on_discord
+    for episode, owner in enumerate(owners, 1):
+        job = home.store.create_job(
+            release_name="silo", media_type=MediaType.SHOW, tmdb_id=125988, season=6,
+            episode=episode, added_by=owner,
+        )  # fmt: skip
+        home.store.update_job(job.id, resolved_title="Silo")
+        home.notices.finish_job(job.id, NoticeDetail.FULL)
+    told = [
+        n.content for n in home.notices.hand_out(NoticeDetail.FULL) if n.recipient_id == DISCORD
+    ]
+    assert [text for text in told if "Silo" in text] == [
+        f"Silo Season 6: 2 episodes are ready to watch{name}. Just added: Episode 2"
+    ]
+
+
 def test_ready_messages_say_who_added_it(sam_on_discord):
     home = sam_on_discord
     home.bot_people.seen("323456789012345678", "guest", "Guest")
