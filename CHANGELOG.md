@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.30.0] - 2027-01-01
+
 ### Fixed
 
 - Try another copy and Wrong show, pressed for several downloads in a row, wait for their turn instead of failing with a 429 of the downloader.
