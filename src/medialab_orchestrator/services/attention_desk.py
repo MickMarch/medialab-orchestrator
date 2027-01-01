@@ -24,6 +24,7 @@ from medialab_contracts import (
     Role,
 )
 
+from medialab_orchestrator.clients.pace import wait_when_refused
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import AppContext
 from medialab_orchestrator.core.errors import AppException, ErrorCode
@@ -101,6 +102,9 @@ async def act(
             raise _taken_care_of()
         if action in ATTENTION_CHOICES:
             raise _conflict("This needs a choice first.")
+        if action in _SEARCHING:
+            # Several pressed in a row wait for each other instead of being refused.
+            wait_when_refused()
         text = await _HANDLERS[action](ctx, asker, item)
         ctx.coming_up.forget()
         return AttentionResult(text=text)
@@ -303,6 +307,9 @@ _HANDLERS: dict[AttentionAction, Callable[[AppContext, Asker, AttentionItem], Aw
     AttentionAction.RIGHT_SHOW: _right_show,
     AttentionAction.WRONG_SHOW: _wrong_show,
 }
+
+
+_SEARCHING = frozenset({AttentionAction.TRY_ANOTHER, AttentionAction.WRONG_SHOW})
 
 
 async def done_with(ctx: AppContext, asker: Asker, item_id: str) -> AttentionResult:

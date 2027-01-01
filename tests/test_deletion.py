@@ -7,6 +7,7 @@ import pytest
 from medialab_contracts import STAGING_SUBDIR, MediaType
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services import deletion
 from medialab_orchestrator.services import deletion as deletion_module
 from medialab_orchestrator.services.deletion import DeletionService, plan_deletion
 from medialab_orchestrator.store import JobStatus, JobStore
@@ -118,6 +119,27 @@ class TestExecute:
         jellyfin_client.scan.assert_awaited_once_with(
             path=str(media / "Movies"), update_type="Deleted"
         )
+
+    async def test_a_failed_scan_does_not_hide_why_files_are_left(
+        self, service, store, media, jellyfin_client, mocker
+    ):
+        movie = media / "Movies" / "Movie (2021)" / "Movie (2021).mkv"
+        movie.parent.mkdir()
+        movie.write_text("x")
+        job = _job(
+            store,
+            JobStatus.DONE,
+            seeding_removed_at="t",
+            dest_path=str(movie.parent),
+            placed_paths=json.dumps([str(movie)]),
+        )
+        mocker.patch.object(deletion, "_delete_targets", side_effect=PermissionError("in use"))
+        jellyfin_client.scan.side_effect = AppException(
+            status_code=502, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="down"
+        )
+        with pytest.raises(PermissionError, match="in use"):
+            await service.execute(job)
+        jellyfin_client.scan.assert_awaited_once()
 
     async def test_downloading_job_deletes_torrent_with_files_and_folder(
         self, service, store, media, torrent_client, jellyfin_client

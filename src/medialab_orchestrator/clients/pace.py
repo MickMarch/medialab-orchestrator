@@ -14,6 +14,7 @@ SECONDS_PER_SEARCH = 4.0
 """Keeps a part of the searches per minute free for people."""
 
 _is_background: ContextVar[bool] = ContextVar("is_background", default=False)
+_is_patient: ContextVar[bool] = ContextVar("is_patient", default=False)
 
 
 def run_in_background() -> None:
@@ -23,6 +24,16 @@ def run_in_background() -> None:
 
 def is_background() -> bool:
     return _is_background.get()
+
+
+def wait_when_refused() -> None:
+    """For what a person asks several times in a row: no turns, but a call that is
+    refused for coming too soon waits like one in the background."""
+    _is_patient.set(True)
+
+
+def waits_when_refused() -> bool:
+    return _is_patient.get() or is_background()
 
 
 class SearchPace:

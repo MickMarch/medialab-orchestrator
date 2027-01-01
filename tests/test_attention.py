@@ -37,8 +37,10 @@ from medialab_contracts import (
     WatchlistAddRequest,
 )
 
+from medialab_orchestrator.clients.pace import is_background, waits_when_refused
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services import attention_desk
 from medialab_orchestrator.services import limits as limits_module
 from medialab_orchestrator.services.attention import (
     TORRENT_GONE_MESSAGE,
@@ -726,3 +728,20 @@ def test_a_name_that_is_shared_says_its_country(season, episode, text):
         episode=episode,
     )
     assert scoped_title(item) == text
+
+
+@pytest.mark.parametrize(("action", "waits"), [("try_another", True), ("give_up", False)])
+def test_what_searches_waits_for_its_turn(call, home, mocker, action, waits):
+    seen = []
+
+    async def handler(*_):
+        seen.append(waits_when_refused())
+        assert not is_background()
+        return "Done."
+
+    mocker.patch.dict(attention_desk._HANDLERS, {AttentionAction(action): handler})
+    job = show_job(home, SAM)
+    for _ in range(2):
+        assert press(call, f"job-{job.id}", action).is_success
+    assert seen == [waits] * 2
+    assert not waits_when_refused()

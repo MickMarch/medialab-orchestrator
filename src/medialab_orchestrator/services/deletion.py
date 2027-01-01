@@ -20,6 +20,7 @@ from fastapi import status as fastapi_status
 from medialab_contracts import MEDIA_TYPE_SUBDIRS, MediaType
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.clients.jellyfin import SCAN_UPDATE_DELETED
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
@@ -41,7 +42,6 @@ from medialab_orchestrator.services.rename import (
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
-SCAN_UPDATE_DELETED = "Deleted"
 _TORRENT_MAY_REMAIN = frozenset({JobStatus.DOWNLOAD_SUBMITTED, JobStatus.DOWNLOADING})
 SETTLED_STATUSES = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 PLACED_STATUSES = frozenset({JobStatus.SCAN, JobStatus.DONE})
@@ -271,9 +271,16 @@ class DeletionService:
         for copy in copies.values():
             await asyncio.to_thread(remove_path, copy, root)
             await asyncio.to_thread(prune_empty_parents, copy, root)
-        await asyncio.to_thread(_delete_targets, targets, root)
-        if plan.scan_path:
-            await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
+        try:
+            await asyncio.to_thread(_delete_targets, targets, root)
+        except Exception:
+            # Some may be gone. Why the rest is not matters more than a failed scan.
+            try:
+                await self._scan_deleted(plan)
+            except AppException as exc:
+                app_logger.warning("Jellyfin was not told about a deletion: %s", exc.detail)
+            raise
+        await self._scan_deleted(plan)
         app_logger.info("Deleted job %s: %s", job.id, plan)
         return self._store.update_job(
             job.id,
@@ -281,3 +288,7 @@ class DeletionService:
             last_error=None,
             deleted_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
+
+    async def _scan_deleted(self, plan: DeletionPlan) -> None:
+        if plan.scan_path:
+            await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)

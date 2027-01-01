@@ -77,6 +77,17 @@ async def test_a_person_is_answered_at_once(clock, answers):
     assert clock == [] and len(seen) == 4
 
 
+async def test_a_patient_person_waits_only_when_refused(clock, answers):
+    client, seen = answers(1)
+
+    async def work():
+        pace.wait_when_refused()
+        return [await client.pick_torrent("Show", resolution="1080p") for _ in range(3)]
+
+    assert await asyncio.create_task(work()) == [PICK] * 3
+    assert clock == [WAIT_SECONDS] and len(seen) == 4
+
+
 async def test_background_searches_are_spread_over_all_tasks(clock, answers):
     client, _ = answers(0)
     await _pick(client, 2)

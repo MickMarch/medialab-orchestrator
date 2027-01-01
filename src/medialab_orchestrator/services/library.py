@@ -26,18 +26,17 @@ from medialab_contracts import (
     LibraryFilesResponse,
     LibrarySelection,
     LibraryTitle,
-    LibraryTitlesResponse,
     MediaType,
     WatchlistKind,
 )
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.clients.jellyfin import SCAN_UPDATE_DELETED
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.deletion import (
     PLACED_STATUSES,
-    SCAN_UPDATE_DELETED,
     prune_empty_parents,
     remove_path,
 )
@@ -178,6 +177,17 @@ def _title_paths(title: LibraryTitle) -> list[str]:
     return title.paths or [title.path]
 
 
+async def titles_still_there(titles: list[LibraryTitle]) -> list[LibraryTitle]:
+    """Without those whose files are all gone, which Jellyfin lists for a while."""
+
+    def look() -> list[LibraryTitle]:
+        return [
+            t for t in titles if not all(is_gone(path, t.media_type) for path in _title_paths(t))
+        ]
+
+    return await asyncio.to_thread(look)
+
+
 class LibraryService:
     def __init__(
         self,
@@ -236,19 +246,9 @@ class LibraryService:
 
         return await asyncio.to_thread(lambda: [resolve(found) for found in wanted])
 
-    async def titles(self, *, details: bool = False) -> LibraryTitlesResponse:
-        found = await self._jellyfin.library_titles(details=details)
-        return await asyncio.to_thread(self._titles_still_there, found)
-
-    @staticmethod
-    def _titles_still_there(found: LibraryTitlesResponse) -> LibraryTitlesResponse:
-        return LibraryTitlesResponse(
-            titles=[
-                t
-                for t in found.titles
-                if not all(is_gone(path, t.media_type) for path in _title_paths(t))
-            ]
-        )
+    async def titles_now(self) -> list[LibraryTitle]:
+        """As Jellyfin has it at this moment, for what decides about files."""
+        return await titles_still_there((await self._jellyfin.library_titles()).titles)
 
     async def _build(self, selection: LibrarySelection, spare_others: bool = False) -> _Plan:
         found = await self._jellyfin.library_title_files(selection.item_id)

@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 from medialab_contracts import API_KEY_HEADER, HEALTH_PATH
 
-from medialab_orchestrator.clients.pace import WAIT_SECONDS, WAITS_MAX, is_background
+from medialab_orchestrator.clients.pace import WAIT_SECONDS, WAITS_MAX, waits_when_refused
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 
@@ -133,7 +133,7 @@ class DownstreamClient:
                         headers=self._headers,
                     )
                     is_too_soon = response.status_code == httpx.codes.TOO_MANY_REQUESTS
-                    if not (is_too_soon and waits_left and is_background()):
+                    if not (is_too_soon and waits_left and waits_when_refused()):
                         break
                     await asyncio.sleep(WAIT_SECONDS)
                 response.raise_for_status()

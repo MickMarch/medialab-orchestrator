@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks.append(asyncio.create_task(context.follow_poller.movies.run()))
     tasks.append(asyncio.create_task(context.releases.run()))
     tasks.append(asyncio.create_task(context.household.run()))
+    tasks.append(asyncio.create_task(context.library_list.run()))
     if context.credentials is not None:
         tasks.append(asyncio.create_task(context.credentials.run()))
         app_logger.info("Credential health on the health poll cadence.")
@@ -73,6 +74,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await context.tidy.stop()
+        context.library_list.stop()
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

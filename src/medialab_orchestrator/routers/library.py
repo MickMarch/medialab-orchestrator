@@ -54,9 +54,9 @@ def _service(ctx: AppContext = Depends(get_context)) -> LibraryService:
 )
 @limiter.limit(RATE_LIMIT_DEFAULT)
 async def list_library(
-    request: Request, details: bool = False, service: LibraryService = Depends(_service)
+    request: Request, details: bool = False, ctx: AppContext = Depends(get_context)
 ) -> LibraryTitlesResponse:
-    return await service.titles(details=details)
+    return await ctx.library_list.titles(details=details)
 
 
 @router.get(
