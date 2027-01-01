@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.27.1] - 2027-01-01
+
 ### Fixed
 
 - A download that got no data for twice as long as `dead_copy_hours` counts as dead, also while a tracker lists sharers (MickMarch/medialab#287).
