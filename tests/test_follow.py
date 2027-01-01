@@ -1147,9 +1147,7 @@ class TestSpots:
         torrent_client.pick_torrent.side_effect = slow
         await poller.tick()
         await poller.fill_spots()
-        series = [
-            c for c in torrent_client.pick_torrent.await_args_list if "season" not in c.kwargs
-        ]
+        calls = torrent_client.pick_torrent.await_args_list
         assert sum("season" not in call.kwargs for call in calls) == 1
 
     async def test_shows_take_turns(self, poller, torrent_client, store, clock, watched):
