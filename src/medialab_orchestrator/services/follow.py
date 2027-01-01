@@ -360,6 +360,20 @@ def wanted_episodes(
     return sorted(wanted, key=lambda e: (e.air_date or date.min, e.season, e.episode))
 
 
+def asked_episodes(
+    browse: ShowBrowseResponse, follow: FollowState, *, now: datetime, delay_hours: int
+) -> list[EpisodeState]:
+    """Every chosen episode that is out, whether or not it is there already."""
+    meant = _as_meant(browse, follow)
+    return [
+        episode
+        for episode in browse.episodes
+        if _is_regular(episode)
+        and _is_chosen(episode, meant)
+        and _aired_long_enough(episode, now=now, delay_hours=delay_hours)
+    ]
+
+
 def annotate_follow(
     browse: ShowBrowseResponse,
     follow: FollowState,
@@ -640,7 +654,16 @@ class FollowPoller:
                 browse, follow, submissions, now=now, delay_hours=delay_hours
             )
         ]
-        self._watchlist.set_looking_for(browse.tmdb_id, LookingFor(now, wanted))
+        asked = asked_episodes(browse, follow, now=now, delay_hours=delay_hours)
+        self._watchlist.set_looking_for(
+            browse.tmdb_id,
+            LookingFor(
+                now,
+                wanted,
+                [WantedEpisode(e.season, e.episode, pack_season(e)) for e in asked],
+                [(e.season, e.episode) for e in asked if e.in_library],
+            ),
+        )
 
     def _want_what_packs_lack(self, tmdb_id: int) -> None:
         """Every episode counts as fetched while its pack downloads. What the
@@ -838,6 +861,9 @@ class FollowPoller:
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=episode.air_date,
+            on_miss=lambda reason: self._watchlist.record_miss(
+                MediaType.SHOW, browse.tmdb_id, reason, (episode.season, episode.episode)
+            ),
             **self._identity(browse, episode),
         )
         if result is None:

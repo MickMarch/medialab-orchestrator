@@ -9,6 +9,7 @@ can catch one exception type and mark the job FAILED.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -80,6 +81,7 @@ class DownstreamClient:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         accept: tuple[int, ...] = (),
+        on_accepted: Callable[[Any], None] | None = None,
         relay: frozenset[ErrorCode] = _NO_RELAY,
         wait_seconds: float | None = None,
     ) -> Any:
@@ -90,6 +92,7 @@ class DownstreamClient:
             params=params,
             json=json,
             accept=accept,
+            on_accepted=on_accepted,
             relay=relay,
             wait_seconds=wait_seconds,
         )
@@ -106,11 +109,13 @@ class DownstreamClient:
         json: dict[str, Any] | None = None,
         content: bytes | None = None,
         accept: tuple[int, ...] = (),
+        on_accepted: Callable[[Any], None] | None = None,
         relay: frozenset[ErrorCode] = _NO_RELAY,
         wait_seconds: float | None = None,
     ) -> httpx.Response | None:
         """``accept`` lists non-2xx statuses that mean "already in the wanted
-        state" for an idempotent action; they return ``None`` instead of raising.
+        state" for an idempotent action; they return ``None`` instead of raising,
+        and ``on_accepted`` gets their body, ``None`` when it is not JSON.
         ``relay`` lists downstream error codes surfaced as-is (status and code)
         instead of as DOWNSTREAM_UNAVAILABLE. ``wait_seconds`` replaces the usual
         timeout for a call that takes long by nature. In the background a call
@@ -134,6 +139,8 @@ class DownstreamClient:
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in accept:
+                if on_accepted is not None:
+                    on_accepted(_json_or_none(exc.response))
                 return None
             if relay:
                 passthrough = relayed_error(

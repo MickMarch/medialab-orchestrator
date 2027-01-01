@@ -13,6 +13,7 @@ from medialab_contracts import (
     FollowStart,
     FollowStartMode,
     MediaType,
+    MissReason,
     MovieAvailability,
     MovieFollowRequest,
     NoticeDetail,
@@ -21,6 +22,7 @@ from medialab_contracts import (
     Season,
     SeriesEpisodesResponse,
     ShowOrigin,
+    StuckReason,
     TitleDetail,
     WatchlistAddRequest,
 )
@@ -28,6 +30,8 @@ from medialab_contracts import (
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import coming_up
 from medialab_orchestrator.services import releases as release_service
+from medialab_orchestrator.services.attention import NOBODY_SHARES_MESSAGE
+from medialab_orchestrator.services.attention_items import items_for
 from medialab_orchestrator.services.coming_up import READY_FOR
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.store import JobStatus
@@ -37,6 +41,7 @@ SEVERANCE, DUNE = 95396, 438631
 SOON = date.today() + timedelta(days=30)
 LATER = SOON + timedelta(days=30)
 LONG_AGO = date(2020, 1, 1)
+SECTIONS = ("needs_you", "downloading", "waiting", "ready")
 
 
 @pytest.fixture
@@ -95,6 +100,11 @@ class World:
     def wants(self, *episodes: WantedEpisode, since: datetime | None = None) -> None:
         since = since or datetime.now(UTC)
         self.watchlist.set_looking_for(SEVERANCE, LookingFor(since, list(episodes)))
+
+    def seen_by(self, page, role=Role.ADMIN, **who):
+        asker = Asker(role=role, **who)
+        items = items_for(self.context, asker, page.attention)
+        return coming_up.page_for(page, self.context.household, items)
 
     async def page(self):
         return await self.context.coming_up.read()
@@ -162,7 +172,8 @@ async def test_a_failed_download_without_a_torrent_is_not_tried_again(world):
     world.job(JobStatus.FAILED, 1, 1, torrent_hash=None)
     page = await world.page()
     assert len(page.attention) == 1
-    assert page.waiting == []
+    [card] = page.waiting
+    assert (card.parts, card.is_delayed) == ([], True)
 
 
 @pytest.mark.parametrize("status", [JobStatus.DELETED, JobStatus.DISMISSED])
@@ -377,7 +388,7 @@ async def test_a_show_that_shares_its_name_has_its_country_everywhere(world):
 async def test_a_show_with_only_a_problem_has_its_country(world):
     world.torrent.show_origin.side_effect = _from("UK")
     world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
-    assert [card.country for card in (await world.page()).delayed] == ["UK"]
+    assert [card.country for card in (await world.page()).waiting] == ["UK"]
 
 
 async def test_a_show_that_is_not_out_yet_has_its_country(world):
@@ -444,9 +455,154 @@ async def test_a_title_that_waits_for_an_admin_is_listed_once(world):
     world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
     await world.dates((3, 1, SOON))
     page = await world.page()
-    theirs, all_of_it = (
-        coming_up.page_for(Asker(role=role), page, world.context.household, [])
-        for role in (Role.GENERAL, Role.ADMIN)
+    for role, group in ((Role.GENERAL, "waiting"), (Role.ADMIN, "needs_you")):
+        seen = world.seen_by(page, role)
+        groups = {name: len(getattr(seen, name)) for name in SECTIONS}
+        assert groups == {**dict.fromkeys(SECTIONS, 0), group: 1}
+        assert seen.not_out.releases == []
+
+
+def eps(*numbers: int, season: int = 1) -> list[WantedEpisode]:
+    return [WantedEpisode(season, n, season) for n in numbers]
+
+
+def counts(card) -> dict:
+    return card.counts.model_dump(exclude_defaults=True)
+
+
+def transfer(job, *, progress=0.5, idle=0) -> dict:
+    return {
+        "hash": job.torrent_hash,
+        "state": "stalledDL",
+        "progress": progress,
+        "download_speed": 0,
+        "idle_seconds": idle,
+    }
+
+
+async def test_the_counts_add_up_to_what_was_asked_for(world):
+    world.show()
+    asked = eps(*range(1, 11))
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(8, 9, 10), asked, [(1, 1), (1, 2)])
     )
-    assert ([c.tmdb_id for c in theirs.waiting], theirs.not_out.releases) == ([SEVERANCE], [])
-    assert (all_of_it.waiting, len(all_of_it.not_out.releases)) == ([], 1)
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.FEW_SHARERS, (1, 8))
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, 9))
+    # Found since then: no longer missing.
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, 3))
+    moving, slow = world.job(JobStatus.DOWNLOADING, 1, 3), world.job(JobStatus.DOWNLOADING, 1, 4)
+    world.job(JobStatus.DOWNLOAD_SUBMITTED, 1, 5)
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 6)
+    world.job(JobStatus.DONE, 1, 7)
+    world.torrent.transfers.return_value = {"data": [transfer(moving), transfer(slow, idle=3600)]}
+    page = await world.page()
+    [card] = world.seen_by(page).needs_you
+    assert counts(card) == {
+        "asked": 10,
+        "ready": 3,
+        "downloading": 1,
+        "slow": 1,
+        "starting": 1,
+        "needs_you": 1,
+        "not_found": 2,
+        "looking_for": 1,
+    }
+    assert [(m.episode, m.reason) for m in card.not_found] == [
+        (8, MissReason.FEW_SHARERS),
+        (9, MissReason.NOT_LISTED),
+    ]
+    [theirs] = world.seen_by(page, Role.GENERAL).downloading
+    assert (theirs.counts.needs_you, theirs.counts.with_admin, theirs.groups) == (0, 1, [])
+
+
+async def test_a_season_in_one_piece_counts_its_episodes(world):
+    world.show()
+    now = datetime.now(UTC)
+    world.watchlist.set_looking_for(SEVERANCE, LookingFor(now, [], eps(1, 2, 3), []))
+    world.job(JobStatus.DOWNLOADING, 1)
+    world.job(JobStatus.DOWNLOADING, 4, 1)  # asked for by hand
+    [card] = (await world.page()).downloading
+    assert counts(card) == {"asked": 4, "downloading": 4}
+
+
+async def test_a_better_copy_on_its_way_leaves_the_episode_ready(world):
+    world.show()
+    world.watchlist.set_looking_for(SEVERANCE, LookingFor(datetime.now(UTC), [], eps(1), [(1, 1)]))
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1)
+    [card] = world.seen_by(await world.page()).needs_you
+    assert counts(card) == {"asked": 1, "ready": 1}
+
+
+async def test_what_was_read_before_the_counts_says_no_total(world):
+    world.show()
+    world.wants(*eps(1, 2))
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"looking_for": 2}
+
+
+@pytest.mark.parametrize(
+    ("idle", "state", "group"),
+    [
+        (3599, PartState.DOWNLOADING, "downloading"),
+        (3600, PartState.SLOW, "waiting"),
+    ],
+)
+async def test_slow_is_an_hour_without_data(world, idle, state, group):
+    job = world.job(JobStatus.DOWNLOADING, 1, 1)
+    world.torrent.transfers.return_value = {"data": [transfer(job, idle=idle)]}
+    [card] = getattr(await world.page(), group)
+    assert [part.state for part in card.parts] == [state]
+
+
+async def test_what_is_stuck_is_grouped_by_reason(world):
+    nobody = {"last_error": NOBODY_SHARES_MESSAGE}
+    for episode in (3, 1, 2):
+        world.job(JobStatus.NEEDS_ATTENTION, 1, episode, **nobody)
+    half = world.job(JobStatus.NEEDS_ATTENTION, 1, 4, **nobody)
+    world.job(JobStatus.FAILED, 1, 5, torrent_hash=None)
+    world.torrent.transfers.return_value = {"data": [transfer(half, progress=0.4)]}
+    [card] = world.seen_by(await world.page()).needs_you
+    assert [(g.reason, [i.episode for i in g.items]) for g in card.groups] == [
+        (StuckReason.NOBODY_SHARES, [1, 2, 3]),
+        (StuckReason.STOPPED_PARTWAY, [4]),
+        (StuckReason.NOT_STARTED, [5]),
+    ]
+    assert card.groups[1].items[0].progress == 0.4
+    assert counts(card) == {"needs_you": 5}
+
+
+async def test_stuck_downloads_without_a_title_are_cards_of_their_own(world):
+    jobs = [world.job(JobStatus.NEEDS_ATTENTION, tmdb_id=0) for _ in range(2)]
+    cards = world.seen_by(await world.page()).needs_you
+    assert {card.job_id for card in cards} == {job.id for job in jobs}
+    assert [len(card.groups) for card in cards] == [1, 1]
+
+
+async def test_a_movie_says_why_it_was_not_found(world):
+    world.movie(home_date=LONG_AGO)
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"looking_for": 1}
+    world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.OTHER_QUALITY)
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"not_found": 1}
+    assert [(m.season, m.episode, m.reason) for m in card.not_found] == [
+        (None, None, MissReason.OTHER_QUALITY)
+    ]
+
+
+async def test_a_title_off_the_list_forgets_why(world):
+    world.movie(home_date=LONG_AGO)
+    world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.OTHER_QUALITY)
+    world.watchlist.remove(MediaType.MOVIE, DUNE)
+    assert world.watchlist.misses() == {}
+
+
+def test_one_title_has_the_same_card(app_client, world):
+    world.show()
+    url = f"/api/v1/titles/show/{SEVERANCE}/status"
+    assert app_client.get(url).json()["title"] == "Severance"
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1)
+    world.context.coming_up.forget()
+    [card] = app_client.get("/api/v1/coming-up").json()["needs_you"]
+    assert app_client.get(url).json() == card
+    assert app_client.get("/api/v1/titles/show/1/status").status_code == 404

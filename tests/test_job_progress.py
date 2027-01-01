@@ -68,6 +68,7 @@ class TestListJobs:
             "download_speed": SPEED,
             "eta_seconds": ETA,
             "state": "downloading",
+            "idle_seconds": None,
         }
         torrent_client.transfers.assert_awaited_once()
 

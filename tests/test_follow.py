@@ -4,7 +4,7 @@ whole series to single episodes, and the episode view, Retry and Check now route
 import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -18,6 +18,7 @@ from medialab_contracts import (
     LibraryEpisodesResponse,
     LibraryTmdbIdsResponse,
     MediaType,
+    MissReason,
     NumberingMode,
     Season,
     SeasonFollowMode,
@@ -331,6 +332,7 @@ class TestTick:
             year=2008,
             tmdb_id=SHOW_ID,
             exclude=[],
+            on_miss=ANY,
         )
 
     async def test_a_pack_is_checked_against_the_first_day_of_its_season(
@@ -1293,8 +1295,28 @@ class TestPickClient:
                 "min_seeders": MIN_SEEDERS,
             },
             accept=(404,),
+            on_accepted=ANY,
             wait_seconds=300.0,
         )
+
+    @pytest.mark.parametrize(
+        ("body", "told"),
+        [
+            ({"reason": "few_sharers"}, [MissReason.FEW_SHARERS]),
+            ({}, []),  # a downloader from before the reasons
+            ({"reason": "moon_phase"}, []),
+        ],
+    )
+    async def test_it_passes_on_why_there_is_no_copy(self, mocker, body, told):
+        mocker.patch.object(torrent_downloader.config, "torrent_downloader_url", "http://td")
+        client = TorrentDownloaderClient()
+        answer = {"status": "error", "code": "NO_CANDIDATE", "detail": "None.", **body}
+        client._transport = httpx.MockTransport(lambda _: httpx.Response(404, json=answer))
+        reasons: list[MissReason] = []
+        picked = await client.pick_torrent(
+            TITLE, season=2, episode=5, resolution=RESOLUTION, on_miss=reasons.append
+        )
+        assert (picked, reasons) == (None, told)
 
     async def test_season_pick_omits_the_episode_and_carries_the_timeout(self, mocker):
         request = mocker.patch.object(TorrentDownloaderClient, "request", AsyncMock())

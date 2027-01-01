@@ -37,6 +37,7 @@ _STATE_KEY = "state"
 _PROGRESS_KEY = "progress"
 _SPEED_KEY = "download_speed"
 _ETA_KEY = "eta_seconds"
+_IDLE_KEY = "idle_seconds"
 _NO_PROGRESS = 0.0
 _NO_SPEED = 0
 _UNKNOWN_STATE = ""
@@ -72,26 +73,33 @@ def job_progress(transfer: dict[str, Any]) -> JobProgress:
         download_speed=int(transfer.get(_SPEED_KEY, _NO_SPEED)),
         eta_seconds=None if eta is None or int(eta) == ETA_UNKNOWN_SECONDS else int(eta),
         state=str(transfer.get(_STATE_KEY, _UNKNOWN_STATE)),
+        idle_seconds=transfer.get(_IDLE_KEY),
     )
 
 
-def _active_hash(job: PipelineJob) -> str | None:
+def _active_hash(job: PipelineJob, with_stuck: bool) -> str | None:
     """The lowercase hash of a job still waiting on qBittorrent, else None."""
-    if job.status in AWAITING_DOWNLOAD and job.torrent_hash:
+    is_stuck = with_stuck and job.status is JobStatus.NEEDS_ATTENTION
+    if (is_stuck or job.status in AWAITING_DOWNLOAD) and job.torrent_hash:
         return job.torrent_hash.lower()
     return None
 
 
 async def with_progress(
-    jobs: Iterable[PipelineJob], *, store: JobStore, torrent: TorrentDownloaderClient
+    jobs: Iterable[PipelineJob],
+    *,
+    store: JobStore,
+    torrent: TorrentDownloaderClient,
+    with_stuck: bool = False,
 ) -> list[JobView]:
-    """Job views with live progress attached to active downloads.
+    """Job views with live progress attached to active downloads, and when asked
+    for also to those that need attention.
 
     No active job means no downstream call. A failed transfers read is logged
     and the jobs are returned as stored.
     """
     jobs = list(jobs)
-    if not any(_active_hash(job) for job in jobs):
+    if not any(_active_hash(job, with_stuck) for job in jobs):
         return [JobView.from_job(job) for job in jobs]
     try:
         async with asyncio.timeout(_PROGRESS_TIMEOUT_SECONDS):
@@ -103,7 +111,7 @@ async def with_progress(
 
     views: list[JobView] = []
     for job in jobs:
-        active_hash = _active_hash(job)
+        active_hash = _active_hash(job, with_stuck)
         transfer = transfers.get(active_hash) if active_hash else None
         if transfer is None:
             views.append(JobView.from_job(job))

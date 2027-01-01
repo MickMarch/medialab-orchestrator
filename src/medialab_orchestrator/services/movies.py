@@ -393,5 +393,8 @@ class MovieFollower:
             year=year,
             # A recording is a stand-in: any resolution will do.
             fallback=True if wanted is ReleaseQuality.CAPTURE else None,
+            on_miss=lambda reason: self._watchlist.record_miss(
+                MediaType.MOVIE, item.tmdb_id, reason
+            ),
             exclude=bad_releases(self._store, MediaType.MOVIE, item.tmdb_id),
         )
