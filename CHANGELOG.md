@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `POST` and `DELETE /titles/{media_type}/{tmdb_id}/add`: add a title, a season or an episode and be answered before anything is searched, and take that back. Seasons and episodes that were added by themselves are looked for one after the other, again every 6 hours, and a season without a download of its own episode by episode (MickMarch/medialab#298).
+
 ### Changed
 
 - Episodes of a season that come in within 24 hours of each other are one notification, and one Discord message that is sent again with all of them when `media_notice_detail` is `full` (MickMarch/medialab#299).

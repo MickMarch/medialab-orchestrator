@@ -1,6 +1,8 @@
 """Coming Up router: when everything that was added can be watched."""
 
-from fastapi import APIRouter, Depends, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import status as fastapi_status
 from medialab_contracts import CancelResult, ComingUpCard, ComingUpResponse, MediaType
 
@@ -12,8 +14,60 @@ from medialab_orchestrator.services.adding import cancel
 from medialab_orchestrator.services.attention_items import items_for
 from medialab_orchestrator.services.coming_up import page_for, status_for
 from medialab_orchestrator.services.household import Asker
+from medialab_orchestrator.services.quick_add import add, undo
 
 router = APIRouter(tags=["Coming Up"])
+
+SeasonQuery = Annotated[int | None, Query(ge=0)]
+EpisodeQuery = Annotated[int | None, Query(ge=0)]
+
+
+def _scope(
+    media_type: MediaType, season: SeasonQuery = None, episode: EpisodeQuery = None
+) -> tuple[int | None, int | None]:
+    is_of_movie = media_type is MediaType.MOVIE and season is not None
+    if is_of_movie or (episode is not None and season is None):
+        raise AppException(
+            status_code=fastapi_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code=ErrorCode.INVALID_INPUT,
+            detail="An episode belongs to a season, and a season to a show.",
+        )
+    return season, episode
+
+
+@router.post(
+    "/titles/{media_type}/{tmdb_id}/add",
+    status_code=fastapi_status.HTTP_204_NO_CONTENT,
+    summary="Add a title, or one season or episode. Answers before anything is searched.",
+)
+@limiter.limit(RATE_LIMIT_COMING_UP)
+async def add_to_library(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    scope: tuple[int | None, int | None] = Depends(_scope),
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
+) -> Response:
+    await add(ctx, asker, media_type, tmdb_id, *scope)
+    return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/titles/{media_type}/{tmdb_id}/add",
+    response_model=CancelResult,
+    summary="Undo: take back what was added in the last minute.",
+)
+@limiter.limit(RATE_LIMIT_COMING_UP)
+async def undo_add(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    scope: tuple[int | None, int | None] = Depends(_scope),
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
+) -> CancelResult:
+    return await undo(ctx, asker, media_type, tmdb_id, *scope)
 
 
 @router.get(

@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tasks.append(asyncio.create_task(context.releases.run()))
     tasks.append(asyncio.create_task(context.household.run()))
     tasks.append(asyncio.create_task(context.library_list.run()))
+    tasks.append(asyncio.create_task(context.quick_adds.run()))
     if context.credentials is not None:
         tasks.append(asyncio.create_task(context.credentials.run()))
         app_logger.info("Credential health on the health poll cadence.")

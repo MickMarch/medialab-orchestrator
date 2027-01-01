@@ -4,7 +4,7 @@ there to answer. ``pick_resolution_fallback`` is for picks nobody sees."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +15,7 @@ from medialab_contracts import (
     ExistingCopy,
     LimitReason,
     MediaType,
+    MissReason,
     MovieAvailability,
 )
 
@@ -127,10 +128,11 @@ async def download_best(
     owner_id: str | None = None,
     is_simple: bool = False,
     is_allowed: bool = False,
+    on_miss: Callable[[MissReason], None] | None = None,
 ) -> BestDownloadResult:
     """``is_simple`` is for a general user, who chooses nothing: a lower resolution
     is taken at once, a copy in the library stays, and the limits count unless
-    ``is_allowed``."""
+    ``is_allowed``. ``on_miss`` is told why there is no copy."""
     if is_simple:
         request = request.model_copy(update={"existing": ExistingCopy.ASK})
     try:
@@ -161,9 +163,9 @@ async def download_best(
         watchlist=watchlist,
         torrent=torrent,
     )
-    found = await search.pick(fallback=False)
+    found = await search.pick(fallback=False, on_miss=on_miss)
     if found is None and is_simple:
-        found = await search.pick(fallback=True)
+        found = await search.pick(fallback=True, on_miss=on_miss)
     if found is not None:
         size = pick_size(found)
         if is_simple and not is_allowed and owner_id is not None:

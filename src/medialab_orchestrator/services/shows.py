@@ -30,6 +30,7 @@ from medialab_orchestrator.services.numbering import (
     release_code,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
+from medialab_orchestrator.store.wishes import WishStore
 
 
 class NumberingUnread:
@@ -149,6 +150,7 @@ async def browse_show(
     title, year = extract_title_year(MediaType.SHOW, detail)
     in_library = await library_episode_keys(jellyfin, tmdb_id, is_required=is_library_required)
     jobs = store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
+    wishes = WishStore(store).all(tmdb_id)
     today = datetime.now(UTC).date()
     return ShowBrowseResponse(
         tmdb_id=tmdb_id,
@@ -161,6 +163,8 @@ async def browse_show(
         episodes=[
             episode_state(
                 episode, today=today, in_library=in_library, jobs=jobs, numbering=numbering
+            ).model_copy(
+                update={"is_asked": any(w.covers(episode.season, episode.episode) for w in wishes)}
             )
             for episode in listing.episodes
         ],
