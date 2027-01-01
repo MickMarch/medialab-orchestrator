@@ -184,6 +184,7 @@ src/medialab_orchestrator/
 │                notices (messages and their delivery, written through JobStore's transaction),
 │                bot_people (who may use the bot; removing one drops their messages in the same step),
 │                household (who signed in: role, state, session key, Discord person),
+│                wishes (seasons and episodes asked for by themselves, until they have a download),
 │                limit_requests (downloads over a limit, until an admin decides),
 │                attention (since when an item is open, and the titles people are done with),
 │                tidy (runs of Tidy names: the moves, items and play states of each title,
@@ -216,6 +217,8 @@ src/medialab_orchestrator/
 │                movies (MovieFollower: stages, when to search, what a finished job means for
 │                the list), copies (LibraryCopies: versions of a movie in the library, replace
 │                them once the new one is in), best_download (one-tap download or offer),
+│                quick_add (adding with one tap: what it wrote down is looked for behind the
+│                answer, one after the other, and can be undone for a minute),
 │                numbering (a show's ShowNumbering from the downloader, the follow's
 │                group, release codes),
 │                notify (Discord wording and the webhook; the one httpx use outside clients/),

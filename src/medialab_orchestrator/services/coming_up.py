@@ -575,7 +575,7 @@ class ComingUpReader:
         page.attention += [_over_limit_item(request) for request in over_limit]
         self._add_shows(page, jobs, finished)
         self._add_movies(page)
-        _add_wishes(page, jobs)
+        _add_wishes(page, jobs, finished)
         return _grouped(page, jobs, upcoming)
 
     async def _jobs(self, finished: Iterable[str]) -> list[JobView]:
@@ -636,13 +636,15 @@ class ComingUpReader:
                 )
 
 
-def _add_wishes(page: _Page, jobs: list[JobView]) -> None:
+def _add_wishes(page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
     """Counted with what the show is looked for, each episode once."""
     for key, wishes in page.wishes.items():
         show = page.shows.get(key) or LookingFor(datetime.now(UTC), [])
-        known = {(e.season, e.episode) for e in [*(show.asked or []), *show.episodes]}
+        wanted = {(e.season, e.episode) for e in show.episodes}
+        asked = {(e.season, e.episode) for e in show.asked or []}
+        searched = {(e.season, e.episode) for e in page.looking_for.get(key, [])}
         of_show = [j for j in jobs if (j.media_type, j.tmdb_id) == key and not is_stuck(j)]
-        added = []
+        missing = []
         for wish in wishes:
             # A whole season is looked for only until it is there or becomes its episodes.
             episode = WantedEpisode(wish.season, wish.episode or 0, wish.season)
@@ -651,13 +653,18 @@ def _add_wishes(page: _Page, jobs: list[JobView]) -> None:
                 misses[wish.season, wish.episode or 0] = Miss(
                     wish.reason, wish.searched_at or wish.asked_at
                 )
-            if (wish.season, wish.episode or 0) not in known:
-                added.append(episode)
-        page.shows[key] = show._replace(
-            episodes=[*show.episodes, *added],
-            asked=None if show.asked is None else [*show.asked, *added],
-        )
-        missing = [e for e in added if not any(_brings(job, e) for job in of_show)]
+            if episode[:2] not in wanted:
+                show = show._replace(episodes=[*show.episodes, episode])
+            if show.asked is not None and episode[:2] not in asked:
+                show = show._replace(asked=[*show.asked, episode])
+            # What came in before it was asked for did not bring it.
+            if episode[:2] not in searched and not any(
+                _brings(job, episode)
+                for job in of_show
+                if job.status is not JobStatus.DONE or finished[job.id] > wish.asked_at
+            ):
+                missing.append(episode)
+        page.shows[key] = show
         if missing:
             page.looking_for[key] = [*page.looking_for.get(key, []), *missing]
 

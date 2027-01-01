@@ -37,7 +37,7 @@ from medialab_orchestrator.services.numbering import (
     fetch_numbering,
     numbering_group,
 )
-from medialab_orchestrator.store import JobStore, WatchlistStore
+from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob, WatchlistStore
 from medialab_orchestrator.store.limit_requests import LimitRequest
 
 
@@ -129,10 +129,12 @@ async def download_best(
     is_simple: bool = False,
     is_allowed: bool = False,
     on_miss: Callable[[MissReason], None] | None = None,
+    is_wanted: Callable[[PipelineJob], bool] | None = None,
 ) -> BestDownloadResult:
     """``is_simple`` is for a general user, who chooses nothing: a lower resolution
     is taken at once, a copy in the library stays, and the limits count unless
-    ``is_allowed``. ``on_miss`` is told why there is no copy."""
+    ``is_allowed``. ``on_miss`` is told why there is no copy, and
+    ``is_wanted`` is asked before the download starts."""
     if is_simple:
         request = request.model_copy(update={"existing": ExistingCopy.ASK})
     try:
@@ -193,8 +195,17 @@ async def download_best(
         job = create_submitted_job(
             store, download, replaces=replaces, added_by=owner_id, size_bytes=size, is_picked=True
         )
-        job = await submit_job(job, download, store=store, torrent=torrent, refuse_known=True)
-        note_submitted(watchlist, job)
+        own = job
+        job = await submit_job(
+            job,
+            download,
+            store=store,
+            torrent=torrent,
+            refuse_known=True,
+            is_wanted=None if is_wanted is None else lambda: is_wanted(own),
+        )
+        if job.status is not JobStatus.DISMISSED:
+            note_submitted(watchlist, job)
         return BestDownloadResult(
             resolution=resolution, job_id=job.id, release_name=job.release_name
         )

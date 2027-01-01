@@ -8,8 +8,10 @@ from household_helpers import ALEX, DUNE, SAM, SHOW, found
 from medialab_contracts import (
     Episode,
     FollowStartMode,
+    LimitReason,
     MediaType,
     MissReason,
+    Role,
     Season,
     SeriesEpisodesResponse,
     TitleDetail,
@@ -17,11 +19,14 @@ from medialab_contracts import (
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import quick_add
-from medialab_orchestrator.services.quick_add import SEARCH_AGAIN_AFTER, UNDO_WITHIN
+from medialab_orchestrator.services.household import Asker
+from medialab_orchestrator.services.quick_add import SEARCH_AGAIN_AFTER, UNDO_WITHIN, QuickAdds
 from medialab_orchestrator.store import JobStatus
 
 OUT = date(2020, 1, 1)
 LATER = date(2100, 1, 1)
+E1 = {"season": 2, "episode": 1}
+NOTHING = {"is_removed": False, "downloads": 0}
 
 
 def url(media_type: str = "show", tmdb_id: int = SHOW) -> str:
@@ -83,7 +88,7 @@ def scopes(home) -> list[tuple[int | None, int | None]]:
     return sorted(
         (job.season, job.episode)
         for job in home.store.list_jobs()
-        if job.status is not JobStatus.DELETED
+        if job.status not in (JobStatus.DELETED, JobStatus.DISMISSED)
     )
 
 
@@ -99,7 +104,7 @@ def card(call, who=SAM) -> dict | None:
 def test_several_are_written_down_and_then_looked_for(call, finds_episodes):
     home = finds_episodes
     for episode in (1, 3, 1):
-        assert call(SAM, "POST", url(), params={"season": 2, "episode": episode}).status_code == 204
+        assert call(SAM, "POST", url(), params={"season": 2, "episode": episode}).is_success
     home.torrent.pick_torrent.assert_not_awaited()
     assert wishes(home) == [(2, 1), (2, 3)]
     found_card = card(call)
@@ -216,8 +221,9 @@ def test_undo_during_the_search(call, finds_episodes):
     pick = home.torrent.pick_torrent.side_effect
 
     async def undone_meanwhile(*args, **more):
-        for wish in home.quick_adds.wishes.all():
-            home.quick_adds.wishes.drop(wish)
+        await quick_add.undo(
+            home, Asker(id=SAM, role=Role.ADMIN), MediaType.SHOW, SHOW, season=2, episode=1
+        )
         return await pick(*args, **more)
 
     home.torrent.pick_torrent.side_effect = undone_meanwhile
@@ -242,14 +248,15 @@ def test_undo_leaves_what_others_added_and_what_is_older(call, finds_episodes, s
     with store.transaction() as cur:
         before = datetime.now(UTC) - UNDO_WITHIN - timedelta(seconds=5)
         cur.execute("UPDATE pipeline_job SET created_at = ?", (before.isoformat(),))
+    home.quick_adds.receipts = dict.fromkeys(home.quick_adds.receipts, before)
     call(SAM, "DELETE", url(), params={"season": 2, "episode": 1})
     assert scopes(home) == [(2, 1)]
 
 
 @pytest.mark.parametrize("who", [SAM, ALEX])
 def test_a_movie_and_a_show_go_on_the_list(call, show, watchlist, who):
-    assert call(who, "POST", url("movie", DUNE)).status_code == 204
-    assert call(who, "POST", url()).status_code == 204
+    assert call(who, "POST", url("movie", DUNE)).is_success
+    assert call(who, "POST", url()).is_success
     movie, series = watchlist.get(MediaType.MOVIE, DUNE), watchlist.get(MediaType.SHOW, SHOW)
     assert movie.movie and not movie.movie.paused and movie.added_by.id == who
     assert series.follow.start.mode is FollowStartMode.BEGINNING and series.follow.new_episodes
@@ -259,22 +266,130 @@ def test_a_movie_and_a_show_go_on_the_list(call, show, watchlist, who):
     assert watchlist.list() == []
 
 
-def test_adding_again_changes_nothing_and_undo_by_another_is_refused(call, show, watchlist):
+def test_adding_again_changes_nothing_and_undo_by_another_does_too(call, show, watchlist):
     call(SAM, "POST", url())
-    assert call(ALEX, "POST", url()).status_code == 204
+    assert call(ALEX, "POST", url()).is_success
     assert watchlist.get(MediaType.SHOW, SHOW).added_by.id == SAM
-    assert call(ALEX, "DELETE", url()).status_code == 403
+    assert call(ALEX, "DELETE", url()).json() == NOTHING
+    assert watchlist.get(MediaType.SHOW, SHOW) is not None
 
 
-def test_a_title_followed_for_news_goes_back_to_that(call, show, watchlist, store):
+def test_what_was_on_the_list_is_not_theirs_to_undo(call, show, watchlist):
     call(SAM, "POST", url("movie", DUNE))
     watchlist.set_paused(MediaType.MOVIE, DUNE, True)
-    with watchlist._cursor() as cur:
-        cur.execute("UPDATE watchlist_item SET added_at = '2026-01-01T00:00:00+00:00'")
-    call(SAM, "POST", url("movie", DUNE))
+    show.quick_adds.receipts.clear()
+    assert call(SAM, "POST", url("movie", DUNE)).json() == {"can_undo": False}
     assert not watchlist.get(MediaType.MOVIE, DUNE).movie.paused
-    call(SAM, "DELETE", url("movie", DUNE))
-    assert watchlist.get(MediaType.MOVIE, DUNE).movie.paused
+    assert call(SAM, "DELETE", url("movie", DUNE)).json() == NOTHING
+    assert not watchlist.get(MediaType.MOVIE, DUNE).movie.paused
+
+
+def test_undo_never_takes_what_another_person_asked_for(call, finds_episodes):
+    home = finds_episodes
+    assert call(ALEX, "POST", url(), params=E1).json() == {"can_undo": True}
+    assert call(SAM, "POST", url(), params=E1).json() == {"can_undo": False}
+    assert call(SAM, "DELETE", url(), params=E1).json() == NOTHING
+    look(home)
+    assert call(SAM, "POST", url(), params={"season": 2}).json() == {"can_undo": True}
+    call(SAM, "DELETE", url(), params={"season": 2})
+    assert scopes(home) == [(2, 1)] and wishes(home) == []
+
+
+def test_undo_of_a_show_leaves_an_episode_asked_for_before(call, finds_episodes, watchlist):
+    call(SAM, "POST", url(), params=E1)
+    look(finds_episodes)
+    call(SAM, "POST", url())
+    assert call(SAM, "DELETE", url()).json()["is_removed"]
+    assert scopes(finds_episodes) == [(2, 1)] and watchlist.list() == []
+
+
+def test_a_refused_download_leaves_one_item_and_no_more_tries(call, finds_episodes):
+    home = finds_episodes
+    home.torrent.download.side_effect = AppException(
+        status_code=403, code=ErrorCode.DOWNSTREAM_UNAVAILABLE, detail="VPN is not bound"
+    )
+    for episode in (1, 2):
+        call(SAM, "POST", url(), params={"season": 2, "episode": episode})
+    for _ in range(3):
+        look(home)
+    assert [job.status for job in home.store.list_jobs()] == [JobStatus.NEEDS_ATTENTION]
+    assert wishes(home) == [(2, 2)]
+
+
+def test_over_the_limit_waits_for_an_admin_and_can_be_undone(call, finds_episodes, mocker):
+    home = finds_episodes
+    mocker.patch.object(home.limits, "passed_by", mocker.AsyncMock(return_value=LimitReason.SIZE))
+    call(ALEX, "POST", url(), params={"season": 2})
+    look(home)
+    requests = home.limits.requests
+    assert [(r.season, r.episode) for r in requests.all()] == [(2, 1), (2, 2), (2, 3)]
+    assert scopes(home) == [] and wishes(home) == []
+    episodes = call(ALEX, "GET", f"/shows/{SHOW}").json()["episodes"]
+    assert [e["episode"] for e in episodes if e["is_asked"]] == [1, 2, 3]
+    assert call(ALEX, "DELETE", url(), params={"season": 2}).json()["is_removed"]
+    assert requests.all() == []
+
+
+def test_a_general_user_gets_a_lower_resolution_at_once(call, show):
+    async def pick(*_, fallback, **__):
+        return found(1) | {"resolution": "480p"} if fallback else None
+
+    show.torrent.pick_torrent.side_effect = pick
+    call(ALEX, "POST", url(), params=E1)
+    look(show)
+    assert scopes(show) == [(2, 1)]
+
+
+def test_what_was_asked_for_before_a_restart_is_still_looked_for(call, finds_episodes):
+    home = finds_episodes
+    call(SAM, "POST", url(), params=E1)
+    asyncio.run(QuickAdds(home).look())
+    assert scopes(home) == [(2, 1)] and wishes(home) == []
+
+
+def test_a_show_without_a_free_place_is_read_once_a_look(call, finds_episodes, mocker):
+    mocker.patch("medialab_orchestrator.services.follow.config.follow_max_submissions_per_tick", 1)
+    call(SAM, "POST", url(), params={"season": 2})
+    look(finds_episodes)
+    finds_episodes.torrent.series_episodes.reset_mock()
+    finds_episodes.torrent.transfers.reset_mock()
+    look(finds_episodes)
+    finds_episodes.torrent.series_episodes.assert_not_awaited()
+    assert finds_episodes.torrent.transfers.await_count <= 1
+
+
+def test_one_that_is_not_out_yet_stays(call, show):
+    call(SAM, "POST", url(), params={"season": 2, "episode": 4})
+    look(show)
+    show.torrent.pick_torrent.assert_not_awaited()
+    assert wishes(show) == [(2, 4)]
+
+
+def test_one_started_by_hand_during_the_search_is_not_started_twice(call, finds_episodes):
+    home = finds_episodes
+    pick = home.torrent.pick_torrent.side_effect
+
+    async def started_meanwhile(*args, **more):
+        home.store.create_job(
+            release_name="S02E01", media_type=MediaType.SHOW, tmdb_id=SHOW, season=2, episode=1
+        )
+        return await pick(*args, **more)
+
+    home.torrent.pick_torrent.side_effect = started_meanwhile
+    call(SAM, "POST", url(), params=E1)
+    look(home)
+    home.torrent.download.assert_not_awaited()
+    look(home)
+    assert wishes(home) == []
+
+
+def test_an_episode_missing_from_an_old_season_download_is_looked_for(call, show, store):
+    job = show.store.create_job(
+        release_name="S02", media_type=MediaType.SHOW, tmdb_id=SHOW, season=2
+    )
+    store.update_job(job.id, status=JobStatus.DONE)
+    call(SAM, "POST", url(), params={"season": 2, "episode": 3})
+    assert card(call)["looking_for"] == 1
 
 
 def test_cancel_takes_the_wishes_along(call, show):

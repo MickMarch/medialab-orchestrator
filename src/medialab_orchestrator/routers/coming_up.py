@@ -2,9 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi import status as fastapi_status
-from medialab_contracts import CancelResult, ComingUpCard, ComingUpResponse, MediaType
+from medialab_contracts import (
+    CancelResult,
+    ComingUpCard,
+    ComingUpResponse,
+    MediaType,
+    QuickAddResult,
+)
 
 from medialab_orchestrator.core.access import get_asker
 from medialab_orchestrator.core.deps import AppContext, get_context
@@ -37,7 +43,7 @@ def _scope(
 
 @router.post(
     "/titles/{media_type}/{tmdb_id}/add",
-    status_code=fastapi_status.HTTP_204_NO_CONTENT,
+    response_model=QuickAddResult,
     summary="Add a title, or one season or episode. Answers before anything is searched.",
 )
 @limiter.limit(RATE_LIMIT_COMING_UP)
@@ -48,15 +54,14 @@ async def add_to_library(
     scope: tuple[int | None, int | None] = Depends(_scope),
     asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
-) -> Response:
-    await add(ctx, asker, media_type, tmdb_id, *scope)
-    return Response(status_code=fastapi_status.HTTP_204_NO_CONTENT)
+) -> QuickAddResult:
+    return await add(ctx, asker, media_type, tmdb_id, *scope)
 
 
 @router.delete(
     "/titles/{media_type}/{tmdb_id}/add",
     response_model=CancelResult,
-    summary="Undo: take back what was added in the last minute.",
+    summary="Undo: take back what the asker added in the last minute.",
 )
 @limiter.limit(RATE_LIMIT_COMING_UP)
 async def undo_add(

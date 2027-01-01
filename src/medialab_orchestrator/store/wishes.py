@@ -128,6 +128,10 @@ class WishStore:
             if self._drop(cur, season):
                 self._ask(cur, [season._replace(episode=episode) for episode in episodes])
 
+    def change_owner(self, before: str, after: str) -> None:
+        with self._jobs.transaction() as cur:
+            cur.execute("UPDATE wish SET owner_id = ? WHERE owner_id = ?", (after, before))
+
     def missed(self, wish: Wish, reason: MissReason | None) -> None:
         with self._jobs.transaction() as cur:
             cur.execute(
