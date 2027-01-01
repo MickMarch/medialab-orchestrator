@@ -121,6 +121,12 @@ def test_any_sign_of_life_is_enough(alive):
     assert not is_dead(DEAD | alive)
 
 
+def test_sharers_that_never_send_anything_do_not_count():
+    listed = DEAD | {"seeders": 5}
+    assert not is_dead(listed | {"idle_seconds": 2 * TOO_LONG - 1})
+    assert is_dead(listed | {"idle_seconds": 2 * TOO_LONG})
+
+
 def test_zero_hours_turns_it_off(mocker):
     mocker.patch.object(config, "dead_copy_hours", 0)
     assert not is_dead(DEAD)

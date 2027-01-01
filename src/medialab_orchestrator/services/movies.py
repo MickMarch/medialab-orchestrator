@@ -25,6 +25,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
+from medialab_orchestrator.clients.pace import run_in_background
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
@@ -213,6 +214,7 @@ class MovieFollower:
             self._woken.set()
 
     async def run(self) -> None:
+        run_in_background()
         self._woken = woken = asyncio.Event()
         while True:
             await woken.wait()

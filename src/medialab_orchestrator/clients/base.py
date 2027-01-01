@@ -8,11 +8,13 @@ can catch one exception type and mark the job FAILED.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
 from medialab_contracts import API_KEY_HEADER, HEALTH_PATH
 
+from medialab_orchestrator.clients.pace import WAIT_SECONDS, WAITS_MAX, is_background
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 
@@ -111,18 +113,24 @@ class DownstreamClient:
         state" for an idempotent action; they return ``None`` instead of raising.
         ``relay`` lists downstream error codes surfaced as-is (status and code)
         instead of as DOWNSTREAM_UNAVAILABLE. ``wait_seconds`` replaces the usual
-        timeout for a call that takes long by nature."""
+        timeout for a call that takes long by nature. In the background a call
+        that is refused for coming too soon waits and goes again."""
         url = f"{self._base_url}{path}"
         try:
             async with self._http_client(wait_seconds) as client:
-                response = await client.request(
-                    method,
-                    url,
-                    params=params,
-                    json=json,
-                    content=content,
-                    headers=self._headers,
-                )
+                for waits_left in reversed(range(WAITS_MAX + 1)):
+                    response = await client.request(
+                        method,
+                        url,
+                        params=params,
+                        json=json,
+                        content=content,
+                        headers=self._headers,
+                    )
+                    is_too_soon = response.status_code == httpx.codes.TOO_MANY_REQUESTS
+                    if not (is_too_soon and waits_left and is_background()):
+                        break
+                    await asyncio.sleep(WAIT_SECONDS)
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in accept:
