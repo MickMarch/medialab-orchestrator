@@ -193,3 +193,75 @@ def test_a_job_that_does_not_finish_leaves_no_update(finish, store, notices, not
 @pytest.mark.parametrize(("method", "path"), [("get", ""), ("get", "/count"), ("post", "/seen")])
 def test_routes_need_the_key(unauthed_client, method, path):
     assert getattr(unauthed_client, method)(f"{URL}{path}").status_code == 403
+
+
+@pytest.fixture
+def episode(store, notices, mocker):
+    """An episode that is ready so many hours after the start."""
+    start = datetime.now(UTC) - timedelta(days=10)
+
+    def ready(number: int | None, hours: float, season: int = 6, tmdb_id: int = SILO) -> str:
+        job = store.create_job(
+            release_name="Silo", media_type=MediaType.SHOW, tmdb_id=tmdb_id, season=season,
+            episode=number,
+        )  # fmt: skip
+        store.update_job(job.id, resolved_title="Silo")
+        notices.finish_job(job.id, NoticeDetail.OFF)
+        with store.transaction() as cur:
+            cur.execute(
+                "UPDATE notification SET created_at = ? WHERE source = ?",
+                ((start + timedelta(hours=hours)).isoformat(timespec="seconds"), job.id),
+            )
+        return job.id
+
+    return ready
+
+
+def _episodes(line: dict) -> list[int]:
+    return [part["episode"] for part in line["parts"]]
+
+
+def test_episodes_of_a_season_are_one_line_counted_from_the_last(episode, listing, app_client):
+    for number, hours in ((1, 0), (2, 23), (3, 46), (4, 71)):
+        episode(number, hours)
+    later, earlier = listing()
+    assert _episodes(earlier) == [3, 2, 1] and _episodes(later) == []
+    assert earlier["text"] == "Silo Season 6: 3 episodes are ready to watch"
+    assert later["text"] == "Silo Season 6 Episode 4 is ready to watch"
+    assert earlier["id"] == earlier["parts"][0]["id"]
+    assert app_client.get(f"{URL}/count").json() == {"new": 2}
+
+
+def test_what_stands_by_itself(episode, finish, listing):
+    episode(1, 0)
+    episode(1, 1, season=7)
+    episode(1, 2, tmdb_id=DUNE)
+    episode(None, 3)
+    finish()
+    assert [_episodes(line) for line in listing()] == [[]] * 5
+
+
+def test_an_episode_that_came_again_counts_once(episode, listing):
+    episode(1, 0)
+    episode(1, 1)
+    (line,) = listing()
+    assert line["text"] == "Silo Season 6 Episode 1 is ready to watch" and not line["parts"]
+    episode(2, 2)
+    assert _episodes(listing()[0]) == [2, 1]
+
+
+def test_a_line_is_new_again_with_the_next_episode(episode, listing, app_client):
+    episode(1, 0)
+    episode(2, 1)
+    app_client.post(f"{URL}/seen", json={"up_to": listing()[0]["id"]})
+    assert app_client.get(f"{URL}/count").json() == {"new": 0}
+    episode(3, 2)
+    episode(4, 3)
+    (line,) = listing()
+    assert line["is_new"] and [part["is_new"] for part in line["parts"]] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert app_client.get(f"{URL}/count").json() == {"new": 1}

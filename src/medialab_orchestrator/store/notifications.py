@@ -4,15 +4,17 @@ as the Discord messages, but does not depend on anyone getting those.
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from medialab_contracts import MediaType, Notification, NotificationKind
+from medialab_contracts import MediaType, Notification, NotificationKind, NotificationPart
 
 from medialab_orchestrator.store.jobs import JobStore
 
 RETENTION = timedelta(days=90)
+TOGETHER_WITHIN = timedelta(hours=24)
+"""An episode joins the earlier ones of its season when it comes this soon after the last."""
 _NO_POSTER = ""
 _NOBODY = ""
 """Whoever has no name, such as with the emergency key."""
@@ -56,6 +58,72 @@ def _stamp(moment: datetime) -> str:
     return moment.isoformat(timespec="seconds")
 
 
+_SELECT = (
+    "SELECT notification.*, pipeline_job.season, pipeline_job.episode FROM notification"
+    " LEFT JOIN pipeline_job ON pipeline_job.id = notification.source"
+    " AND notification.kind = ? WHERE notification.created_at >= ?"
+)
+
+
+def _by_season(rows: Iterable[sqlite3.Row]) -> list[list[sqlite3.Row]]:
+    """The rows, newest first, with the episodes of a season that came in together
+    in one list, in the place of the newest."""
+    groups: list[list[sqlite3.Row]] = []
+    latest: dict[tuple[int, int], list[sqlite3.Row]] = {}
+    for row in rows:
+        if not row["tmdb_id"] or row["season"] is None or row["episode"] is None:
+            groups.append([row])
+            continue
+        key = (row["tmdb_id"], row["season"])
+        group = latest.get(key)
+        if group is None or _when(group[-1]) - _when(row) > TOGETHER_WITHIN:
+            latest[key] = group = []
+            groups.append(group)
+        group.append(row)
+    return groups
+
+
+def _when(row: sqlite3.Row) -> datetime:
+    return datetime.fromisoformat(row["created_at"])
+
+
+def _parts(group: list[sqlite3.Row], seen: int) -> list[NotificationPart]:
+    """An episode that was downloaded again counts once, as its newest."""
+    newest: dict[int, sqlite3.Row] = {}
+    for row in group:
+        newest.setdefault(row["episode"], row)
+    if len(newest) < 2:  # noqa: PLR2004 - several
+        return []
+    return [
+        NotificationPart(
+            id=row["id"],
+            episode=episode,
+            created_at=row["created_at"],
+            is_new=row["id"] > seen,
+        )
+        for episode, row in newest.items()
+    ]
+
+
+def _notification(group: list[sqlite3.Row], seen: int) -> Notification:
+    row, parts = group[0], _parts(group, seen)
+    text = row["text"]
+    if parts:
+        text = f"{row['title']} Season {row['season']}: {len(parts)} episodes are ready to watch"
+    return Notification(
+        id=row["id"],
+        kind=NotificationKind(row["kind"]),
+        media_type=MediaType(row["media_type"]),
+        tmdb_id=row["tmdb_id"],
+        title=row["title"],
+        text=text,
+        poster_path=next((r["poster_path"] for r in group if r["poster_path"]), None),
+        created_at=row["created_at"],
+        is_new=row["id"] > seen,
+        parts=parts,
+    )
+
+
 class NotificationStore:
     def __init__(self, jobs: JobStore) -> None:
         self._jobs = jobs
@@ -91,22 +159,9 @@ class NotificationStore:
         with self._jobs.transaction() as cur:
             seen = self._seen(cur, who)
             rows = cur.execute(
-                "SELECT * FROM notification WHERE created_at >= ? ORDER BY id DESC", (oldest,)
+                f"{_SELECT} ORDER BY notification.id DESC", (NotificationKind.READY.value, oldest)
             ).fetchall()
-        return [
-            Notification(
-                id=row["id"],
-                kind=NotificationKind(row["kind"]),
-                media_type=MediaType(row["media_type"]),
-                tmdb_id=row["tmdb_id"],
-                title=row["title"],
-                text=row["text"],
-                poster_path=row["poster_path"] or None,
-                created_at=row["created_at"],
-                is_new=row["id"] > seen,
-            )
-            for row in rows
-        ]
+        return [_notification(group, seen) for group in _by_season(rows)]
 
     def ready_jobs(self, since: datetime) -> dict[str, datetime]:
         """The jobs that finished since then and when, newest first."""
@@ -121,12 +176,12 @@ class NotificationStore:
     def new_count(self, who: str | None = None) -> int:
         oldest = _stamp(datetime.now(UTC) - RETENTION)
         with self._jobs.transaction() as cur:
-            return int(
-                cur.execute(
-                    "SELECT COUNT(*) FROM notification WHERE id > ? AND created_at >= ?",
-                    (self._seen(cur, who), oldest),
-                ).fetchone()[0]
-            )
+            # What is new is the newest, so nothing in between is missed by grouping it alone.
+            rows = cur.execute(
+                f"{_SELECT} AND notification.id > ? ORDER BY notification.id DESC",
+                (NotificationKind.READY.value, oldest, self._seen(cur, who)),
+            ).fetchall()
+        return len(_by_season(rows))
 
     def mark_seen(self, up_to: int, who: str | None = None) -> None:
         """Never backwards, and never past what exists: ids to come stay new."""

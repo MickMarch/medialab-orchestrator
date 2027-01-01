@@ -191,21 +191,21 @@ class TestDelivery:
         notices.add_recipient(MICK)
 
     def test_downloads_that_finish_together_are_one_message(self, store, notices):
-        _finish(store, notices, episode=3)
-        _finish(store, notices, episode=4)
+        _finish(store, notices, season=3, episode=None)
+        _finish(store, notices, season=4, episode=None)
         pending = notices.hand_out(NoticeDetail.FULL)
         assert [n.content for n in pending] == [
-            "Stick Season 2 Episode 3 is ready to watch\nStick Season 2 Episode 4 is ready to watch"
+            "Stick Season 3 is ready to watch\nStick Season 4 is ready to watch"
         ]
 
     def test_unconfirmed_goes_out_again_unchanged(self, store, notices):
         """The bot stopped between sending and reporting."""
         _finish(store, notices)
         first = notices.hand_out(NoticeDetail.FULL)
-        _finish(store, notices, episode=4)
+        _finish(store, notices, season=4, episode=None)
         again = notices.hand_out(NoticeDetail.FULL)
         assert again[0] == first[0]
-        assert [n.content for n in again[1:]] == ["Stick Season 2 Episode 4 is ready to watch"]
+        assert [n.content for n in again[1:]] == ["Stick Season 4 is ready to watch"]
 
     def test_sent_is_recorded_and_not_sent_again(self, store, notices):
         _finish(store, notices)
@@ -216,10 +216,10 @@ class TestDelivery:
         assert view.sent_at is not None
 
     def test_an_outage_becomes_one_catch_up_message(self, store, notices):
-        _finish(store, notices, episode=3)
+        _finish(store, notices, season=3, episode=None)
         first = notices.hand_out(NoticeDetail.FULL)[0]
         _report(notices, first, NoticeOutcome.RETRY)
-        _finish(store, notices, episode=4)
+        _finish(store, notices, season=4, episode=None)
         pending = notices.hand_out(NoticeDetail.FULL)
         assert [n.content.count("is ready to watch") for n in pending] == [2]
         assert pending[0].nonce != first.nonce, "Discord would drop the new line as a repeat"
@@ -385,3 +385,119 @@ class TestRoutes:
 
     def test_needs_the_key(self, unauthed_client: TestClient):
         assert unauthed_client.get(PENDING).status_code in (401, 403)
+
+
+class TestSeason:
+    """The episodes of a season are one message that is sent again with the next one."""
+
+    @pytest.fixture(autouse=True)
+    def _signed_up(self, notices: NoticeStore) -> None:
+        notices.add_recipient(MICK)
+
+    @pytest.fixture
+    def ready(self, store, notices):
+        def ready(episode: int | None, season: int = 6, detail=NoticeDetail.FULL) -> None:
+            job = store.create_job(
+                release_name="Silo", media_type=MediaType.SHOW, tmdb_id=125988, season=season,
+                episode=episode,
+            )  # fmt: skip
+            store.update_job(job.id, resolved_title="Silo")
+            notices.finish_job(job.id, detail)
+
+        return ready
+
+    def _out(self, notices) -> list[tuple[str, str | None]]:
+        return [(n.content, n.replaces) for n in notices.hand_out(NoticeDetail.FULL)]
+
+    def _sent(self, notices, message_id: str) -> None:
+        for notice in notices.hand_out(NoticeDetail.FULL):
+            notices.record(
+                [NoticeResult(id=notice.id, outcome=NoticeOutcome.SENT, message_id=message_id)]
+            )
+
+    def test_the_next_episode_takes_the_place_of_the_message(self, notices, ready):
+        ready(1)
+        assert self._out(notices) == [("Silo Season 6 Episode 1 is ready to watch", None)]
+        self._sent(notices, "11")
+        ready(2)
+        text = "Silo Season 6: 2 episodes are ready to watch. Newest: Episode 2"
+        assert self._out(notices) == [(text, "11")]
+        self._sent(notices, "22")
+        assert self._out(notices) == []
+        assert [n.content for n in notices.history(NoticeDetail.FULL)] == [text]
+        ready(3)
+        assert self._out(notices)[0][1] == "22"
+
+    def test_one_that_comes_in_while_the_message_is_out(self, notices, ready):
+        ready(1)
+        (first,) = notices.hand_out(NoticeDetail.FULL)
+        ready(2)
+        (again,) = notices.hand_out(NoticeDetail.FULL)
+        assert (again.content, again.nonce) == (first.content, first.nonce)
+        _report(notices, first, NoticeOutcome.SENT)
+        ((text, replaces),) = self._out(notices)
+        assert "2 episodes" in text and replaces
+
+    def test_a_late_repeat_of_a_report_loses_no_episode(self, notices, ready):
+        ready(1)
+        (first,) = notices.hand_out(NoticeDetail.FULL)
+        report = NoticeResult(id=first.id, outcome=NoticeOutcome.SENT, message_id="11")
+        notices.record([report])
+        ready(2)
+        self._out(notices)
+        notices.record([report])
+        assert self._out(notices)[0][1] == "11"
+
+    def test_an_outage_keeps_what_is_to_be_replaced(self, notices, ready):
+        ready(1)
+        self._sent(notices, "11")
+        ready(2)
+        (notice,) = notices.hand_out(NoticeDetail.FULL)
+        _report(notices, notice, NoticeOutcome.RETRY)
+        ready(3)
+        ((text, replaces),) = self._out(notices)
+        assert "3 episodes" in text and replaces == "11"
+
+    def test_after_a_day_it_is_a_new_message(self, store, notices, ready):
+        ready(1)
+        self._sent(notices, "11")
+        long_ago = (datetime.now(UTC) - timedelta(hours=25)).isoformat(timespec="seconds")
+        with store.transaction() as cur:
+            cur.execute("UPDATE notice_line SET added_at = ?", (long_ago,))
+        ready(2)
+        assert self._out(notices) == [("Silo Season 6 Episode 2 is ready to watch", None)]
+
+    def test_a_refused_message_is_not_opened_again(self, notices, ready):
+        ready(1)
+        _report(notices, notices.hand_out(NoticeDetail.FULL)[0], NoticeOutcome.FAILED)
+        ready(2)
+        assert self._out(notices) == [("Silo Season 6 Episode 2 is ready to watch", None)]
+
+    def test_other_seasons_and_whole_ones_stand_by_themselves(self, notices, ready):
+        ready(1)
+        ready(1, season=7)
+        ready(None)
+        assert len(self._out(notices)) == 3
+
+    def test_without_titles_all_of_it_is_one_message(self, notices, ready):
+        ready(1, detail=NoticeDetail.DISCREET)
+        ready(1, season=7, detail=NoticeDetail.DISCREET)
+        assert [n.content for n in notices.hand_out(NoticeDetail.DISCREET)] == [DISCREET_TEXT]
+
+    def test_a_database_from_before(self, tmp_path: Path):
+        jobs = JobStore(str(tmp_path / "old.db"))
+        with jobs.transaction() as cur:
+            cur.execute("DROP TABLE IF EXISTS notice_message")
+            cur.execute(
+                "CREATE TABLE notice_message (id INTEGER PRIMARY KEY, recipient_id TEXT,"
+                " kind TEXT, content TEXT DEFAULT '', nonce TEXT DEFAULT '', state TEXT,"
+                " created_at TEXT, waiting_since TEXT, handed_out_at TEXT, sent_at TEXT,"
+                " message_id TEXT, attempts INTEGER DEFAULT 0, last_error TEXT DEFAULT '')"
+            )
+            cur.execute(
+                "INSERT INTO notice_message (recipient_id, kind, state, created_at, waiting_since)"
+                " VALUES ('1', 'test', 'waiting', '2027-01-01', '2027-01-01')"
+            )
+        for _ in range(2):
+            notices = NoticeStore(jobs, NotificationStore(jobs))
+            assert [n.content for n in notices.hand_out(NoticeDetail.FULL)] == [TEST_MESSAGE]

@@ -56,6 +56,16 @@ def media_notice(
     return ". ".join([f"{' '.join(parts)} {what}", *more])
 
 
+def season_name(job: PipelineJob) -> str:
+    return f"{job.resolved_title or job.release_name} Season {job.season}"
+
+
+def season_notice(season: str, episodes: int, newest: int, added_by: str | None = None) -> str:
+    """The episodes of a season that came in together, as one line."""
+    added = f", added by {added_by}" if added_by else ""
+    return f"{season}: {episodes} episodes are ready to watch{added}. Newest: Episode {newest}"
+
+
 def media_message(lines: list[str], detail: NoticeDetail) -> str:
     """One message for all ``lines``. Anything but ``full`` names no title."""
     return _joined(lines) if detail is NoticeDetail.FULL else _DISCREET_MESSAGE
