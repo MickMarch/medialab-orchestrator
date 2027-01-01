@@ -396,6 +396,7 @@ class _Round:
     """No spot is filled before then."""
     is_regular: bool = True
     """Whether the regular check itself is under way."""
+    is_series_looked_for: bool = False
 
 
 class FollowPoller:
@@ -753,12 +754,11 @@ class FollowPoller:
         states = self._watchlist.season_states(browse.tmdb_id)
         count = whole_series_seasons(browse, wanted, submissions, now=now, delay_hours=delay_hours)
         # A season that was looked at means the series was looked for before.
-        if (
-            count is not None
-            and not states
-            and await self._try_series(browse, follow, count, submitted)
-        ):
-            return
+        if count is not None and not states and not this_round.is_series_looked_for:
+            is_found = await self._try_series(browse, follow, count, submitted)
+            this_round.is_series_looked_for = True
+            if is_found:
+                return
         again: list[EpisodeState] = []
         fallen_back: set[int] = set()
 
@@ -982,8 +982,10 @@ class FollowPoller:
                 ),
             )
         except AppException:
-            # Each refused download leaves a job that needs attention.
-            self._rest(browse.tmdb_id, inf)
+            # One that is refused needs attention, and each try would leave one
+            # more. A known dead release under another name is only put aside.
+            if self._store.get_job_by_id(job.id).status is not JobStatus.DISMISSED:
+                self._rest(browse.tmdb_id, inf)
             raise
 
     def _is_on_its_way(self, episodes: list[EpisodeState], own: PipelineJob) -> bool:

@@ -43,7 +43,7 @@ from medialab_orchestrator.services.follow import (
     season_code,
     wanted_episodes,
 )
-from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
+from medialab_orchestrator.store import JobStatus, JobStore, Verdict, WatchlistStore
 
 SHOW_ID = 1396
 OTHER_SHOW_ID = 2
@@ -1105,6 +1105,52 @@ class TestSpots:
             clock.return_value += follow_module.RETRY_CHECK_SECONDS
             await poller.fill_spots()
         assert len(store.list_jobs()) == 1
+
+    async def test_a_known_dead_release_under_another_name_stops_the_show_only_shortly(
+        self, poller, store, torrent_client, clock
+    ):
+        same = hashlib.sha1(b"magnet:?xt=urn:btih:11").hexdigest()
+        dead = store.create_job(
+            torrent_hash=same,
+            release_name="Dead.S01E01",
+            media_type=MediaType.SHOW,
+            tmdb_id=SHOW_ID,
+            season=1,
+            episode=1,
+        )
+        store.update_job(dead.id, status=JobStatus.DELETED, verdict=Verdict.DEAD)
+        await poller.tick()
+        assert (1, 2) not in self._codes(store)
+        torrent_client.pick_torrent.side_effect = lambda query, *, season, episode, **_: (
+            None if episode == 1 and season == 1 else _pick(season, episode)
+        )
+        clock.return_value += follow_module.RETRY_CHECK_SECONDS
+        await poller.fill_spots()
+        assert {(1, 2), (2, 1)} <= set(self._codes(store))
+
+    async def test_the_whole_series_is_looked_for_once_between_regular_checks(
+        self, poller, torrent_client, clock
+    ):
+        torrent_client.series_episodes.return_value = SeriesEpisodesResponse(
+            tmdb_id=SHOW_ID,
+            status="Ended",
+            seasons=[Season(season=1), Season(season=2)],
+            episodes=[
+                Episode(season=season, episode=1, air_date=TODAY - timedelta(days=90 - season))
+                for season in (1, 2)
+            ],
+        )
+
+        async def slow(*_, **__):
+            clock.return_value += follow_module.LOOK_SECONDS_PER_CHECK
+
+        torrent_client.pick_torrent.side_effect = slow
+        await poller.tick()
+        await poller.fill_spots()
+        series = [
+            c for c in torrent_client.pick_torrent.await_args_list if "season" not in c.kwargs
+        ]
+        assert sum("season" not in call.kwargs for call in calls) == 1
 
     async def test_shows_take_turns(self, poller, torrent_client, store, clock, watched):
         await poller.tick()
