@@ -93,11 +93,19 @@ def is_dead(transfer: _Transfer) -> bool:
     return _looks_dead(transfer) and _has_no_data_lately(transfer)
 
 
+def _go_on_counting(
+    now: dict[str, float], before: dict[str, float], job_id: str, passed: float
+) -> None:
+    now[job_id] = before[job_id] + passed if job_id in before else 0.0
+
+
 class DeadCopies:
     def __init__(self, ctx: AppContext) -> None:
         self._ctx = ctx
         self._seen: dict[str, float] = {}
         """Seconds that each job was seen dead, without a break."""
+        self._seen_alone: dict[str, float] = {}
+        """The same, without a tracker that lists sharers."""
         self._last_check: float | None = None
         self._failures: Counter[str] = Counter()
         """Searches in a row that broke off, by job."""
@@ -119,16 +127,22 @@ class DeadCopies:
         transfers = index_transfers(payload)
         passed = self._passed_since_last_check()
         seen: dict[str, float] = {}
+        seen_alone: dict[str, float] = {}
         due: list[str] = []
         for job in self._ctx.store.list_jobs():
             transfer = transfers.get((job.torrent_hash or "").lower())
             if job.torrent_hash and attention_cause(job) is AttentionCause.NOBODY_SHARES:
                 self._look_again(job, transfer)
-            elif self._is_watched(job, transfer, payload):
-                seen[job.id] = self._seen[job.id] + passed if job.id in self._seen else 0.0
+            elif transfer is not None and self._is_watched(job, transfer, payload):
+                _go_on_counting(seen, self._seen, job.id, passed)
+                if not transfer.get("seeders"):
+                    _go_on_counting(seen_alone, self._seen_alone, job.id, passed)
+                if seen_alone.get(job.id, 0.0) < SEEN_FOR_SECONDS:
+                    # One answer without sharers says little.
+                    transfer = transfer | {"seeders": transfer.get("seeders") or 1}
                 if seen[job.id] >= SEEN_FOR_SECONDS and self._is_dead(job, transfer, payload):
                     due.append(job.id)
-        self._seen = seen
+        self._seen, self._seen_alone = seen, seen_alone
         until = monotonic() + SECONDS_PER_CHECK
         self._failures = Counter({i: n for i, n in self._failures.items() if i in seen})
         for job_id in sorted(due, key=lambda i: self._failures[i]):
@@ -159,10 +173,10 @@ class DeadCopies:
             self._looks_dead(job, transfer, payload) and transfer is not None and is_dead(transfer)
         )
 
-    def _is_watched(self, job: PipelineJob, transfer: _Transfer | None, payload: Any) -> bool:
+    def _is_watched(self, job: PipelineJob, transfer: _Transfer, payload: Any) -> bool:
         """One that never started is from the beginning; one that stopped partway
         once it got no data for too long."""
-        if transfer is not None and _has_data(transfer):
+        if _has_data(transfer):
             return self._is_dead(job, transfer, payload)
         return self._looks_dead(job, transfer, payload)
 

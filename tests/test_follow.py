@@ -33,7 +33,7 @@ from medialab_orchestrator.clients import torrent_downloader
 from medialab_orchestrator.clients.torrent_downloader import TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import follow as follow_module
-from medialab_orchestrator.services import notify
+from medialab_orchestrator.services import notify, spots
 from medialab_orchestrator.services.follow import (
     FollowPoller,
     annotate_follow,
@@ -1002,6 +1002,19 @@ class TestSpots:
     def _codes(store: JobStore) -> list[tuple]:
         return sorted((j.season, j.episode) for j in store.list_jobs())
 
+    @pytest.fixture
+    def watched(self, poller, mocker):
+        """Minutes that medialab looks on, once a minute."""
+        now = mocker.patch.object(spots, "monotonic", return_value=0.0)
+
+        async def look_on(minutes: int) -> None:
+            for _ in range(minutes):
+                await poller.fill_spots()
+                now.return_value += 60
+
+        look_on.now = now
+        return look_on
+
     @pytest.mark.parametrize(
         ("first", "is_connected", "goes_on"),
         [
@@ -1017,12 +1030,12 @@ class TestSpots:
         ids=["going", "short", "stalled", "untold", "offline", "queued", "paused", "complete"],
     )
     async def test_the_next_starts_when_a_spot_is_free(
-        self, poller, store, torrent_client, first, is_connected, goes_on
+        self, poller, store, torrent_client, watched, first, is_connected, goes_on
     ):
         await poller.tick()
         assert self._codes(store) == [(1, 1), (1, 2)]
         self._transfers(torrent_client, store, is_connected=is_connected, **first)
-        await poller.fill_spots()
+        await watched(12)
         assert ((2, 1) in self._codes(store)) is goes_on
 
     @pytest.mark.parametrize(
@@ -1035,6 +1048,105 @@ class TestSpots:
         store.update_job(store.list_jobs()[0].id, status=status)
         await poller.fill_spots()
         assert (2, 1) in self._codes(store)
+
+    async def test_after_a_night_asleep_downloads_get_time_to_go_on(
+        self, poller, store, torrent_client, watched
+    ):
+        await poller.tick()
+        self._transfers(torrent_client, store)
+        await watched(1)
+        watched.now.return_value += 8 * 3600
+        self._transfers(torrent_client, store, idle_seconds=8 * 3600)
+        await watched(9)
+        self._transfers(torrent_client, store)
+        await watched(1)
+        self._transfers(torrent_client, store, idle_seconds=3600)
+        await watched(9)
+        assert self._codes(store) == [(1, 1), (1, 2)]
+
+    async def test_one_that_comes_back_stops_nothing(self, poller, store, torrent_client, watched):
+        await poller.tick()
+        self._transfers(torrent_client, store, idle_seconds=3600)
+        await watched(12)
+        self._transfers(torrent_client, store)
+        await watched(2)
+        assert len(self._codes(store)) == 3
+        torrent_client.remove_transfer.assert_not_awaited()
+
+    async def test_one_is_tried_when_no_tracker_answers_any_more(
+        self, poller, store, torrent_client
+    ):
+        await poller.tick()
+        self._transfers(torrent_client, store, is_connected=False)
+        for transfer in torrent_client.transfers.return_value["data"]:
+            transfer["idle_seconds"] = 90 * 3600
+        await poller.fill_spots()
+        assert len(self._codes(store)) == 2
+        await poller.tick()
+        assert len(self._codes(store)) == 3
+
+    async def test_one_that_is_gone_for_long_takes_no_spot(
+        self, poller, store, torrent_client, mocker
+    ):
+        await poller.tick()
+        torrent_client.transfers.return_value = {"data": [], "is_connected": True}
+        await poller.fill_spots()
+        assert len(self._codes(store)) == 2
+        mocker.patch.object(spots.config, "unsubmitted_grace_seconds", 0)
+        await poller.fill_spots()
+        assert len(self._codes(store)) == 3
+
+    async def test_a_refused_download_is_not_tried_again_before_the_regular_check(
+        self, poller, store, torrent_client, clock
+    ):
+        torrent_client.download.side_effect = _downloader_down()
+        await poller.tick()
+        for _ in range(3):
+            clock.return_value += follow_module.RETRY_CHECK_SECONDS
+            await poller.fill_spots()
+        assert len(store.list_jobs()) == 1
+
+    async def test_shows_take_turns(self, poller, torrent_client, store, clock, watched):
+        await poller.tick()
+        for job in store.list_jobs():
+            store.update_job(job.id, status=JobStatus.DONE)
+        torrent_client.series_episodes.return_value = _listing(
+            *(_episode(1, n, 40 - n) for n in range(1, 8)), _episode(1, 9, None)
+        )
+
+        async def in_vain(*_, **__):
+            clock.return_value += follow_module.LOOK_SECONDS_PER_TURN
+
+        torrent_client.pick_torrent.side_effect = in_vain
+        torrent_client.pick_torrent.reset_mock()
+        await poller.fill_spots()
+        assert torrent_client.pick_torrent.await_count == 1
+
+    async def test_the_loop_waits_while_paused_and_survives_an_error(self, poller, mocker):
+        mocker.patch.object(follow_module, "SPOTS_CHECK_SECONDS", 0)
+        mocker.patch.object(follow_module.config, "follow_poll_interval_seconds", 0)
+        fill = mocker.patch.object(poller, "fill_spots", AsyncMock(side_effect=_downloader_down()))
+        loop = asyncio.create_task(poller.run_spots())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        fill.assert_not_awaited()
+        mocker.patch.object(follow_module.config, "follow_poll_interval_seconds", 60)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        loop.cancel()
+        assert fill.await_count > 1
+
+    async def test_a_pack_takes_one_spot(self, poller, store, torrent_client):
+        torrent_client.series_episodes.return_value = _listing(
+            *(_episode(1, n, 40 - n) for n in range(1, 5)),
+            *(_episode(2, n, 20 - n) for n in range(1, 4)),
+            next_episode=Episode(season=2, episode=4, air_date=TODAY + timedelta(days=7)),
+        )
+        torrent_client.pick_torrent.side_effect = lambda query, *, season, episode=None, **_: (
+            _pack(season) if episode is None else _pick(season, episode)
+        )
+        await poller.tick()
+        assert {(j.season, j.episode) for j in store.list_jobs()} == {(1, None), (2, 1)}
 
     async def test_a_regular_check_adds_no_more_than_there_are_spots(
         self, poller, store, torrent_client

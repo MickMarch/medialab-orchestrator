@@ -65,7 +65,7 @@ from medialab_orchestrator.services.numbering import (
 )
 from medialab_orchestrator.services.rename import placed_episodes
 from medialab_orchestrator.services.shows import browse_show, queued_job_id
-from medialab_orchestrator.services.spots import spots_taken
+from medialab_orchestrator.services.spots import Spots, is_standstill
 from medialab_orchestrator.store import (
     JobNotFoundError,
     JobStatus,
@@ -90,6 +90,8 @@ PACK_AGAIN_AFTER = timedelta(days=7)
 # How long one check goes on starting searches for a show, so that one of which
 # little can be found does not hold up the others. The next check goes on from there.
 LOOK_SECONDS_PER_CHECK = 1200.0
+# The same for filling free spots, where shows take turns.
+LOOK_SECONDS_PER_TURN = 120.0
 SPECIALS_SEASON = 0
 # TMDB's words for a show that gets no more episodes.
 _ENDED_STATUSES = frozenset({"Ended", "Canceled"})
@@ -392,6 +394,8 @@ class _Round:
     looked_for: set[EpisodeKeyTuple] = field(default_factory=set)
     rests_until: float = 0.0
     """No spot is filled before then."""
+    is_regular: bool = True
+    """Whether the regular check itself is under way."""
 
 
 class FollowPoller:
@@ -417,6 +421,7 @@ class FollowPoller:
         # When an episode was last looked for in vain.
         self._missed: dict[tuple[int, int, int], float] = {}
         self._rounds: defaultdict[int, _Round] = defaultdict(_Round)
+        self._spots = Spots()
         self.copies = LibraryCopies(
             store=store,
             watchlist=watchlist,
@@ -510,6 +515,7 @@ class FollowPoller:
         if not open_shows:
             return
         payload = await self._torrent.transfers()
+        self._spots.look(self._store.list_jobs(), payload)
         for tmdb_id in open_shows:
             jobs = self._store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
             item = self._watchlist.get(MediaType.SHOW, tmdb_id)
@@ -517,7 +523,7 @@ class FollowPoller:
                 item is None
                 or not self._is_downloaded(tmdb_id)
                 or self._checking[tmdb_id].locked()
-                or spots_taken(jobs, payload) >= int(config.follow_max_submissions_per_tick)
+                or self._spots.taken(jobs, payload) >= int(config.follow_max_submissions_per_tick)
             ):
                 continue
             try:
@@ -532,12 +538,18 @@ class FollowPoller:
             for episode in looking_for.episodes
         )
 
-    async def _count_going(self, tmdb_id: int) -> int:
+    async def _count_free(self, tmdb_id: int) -> int:
+        """How many downloads the show may start."""
         try:
             payload = await self._torrent.transfers()
         except AppException:
             payload = None
-        return spots_taken(self._store.list_jobs_for_title(MediaType.SHOW, tmdb_id), payload)
+        jobs = self._store.list_jobs_for_title(MediaType.SHOW, tmdb_id)
+        free = int(config.follow_max_submissions_per_tick) - self._spots.taken(jobs, payload)
+        if free <= 0 and self._rounds[tmdb_id].is_regular and is_standstill(jobs, payload):
+            # One that works shows that it was not the connection.
+            return 1
+        return max(free, 0)
 
     async def tick(self) -> None:
         """One pass over every unpaused follow, and the old copies that could
@@ -566,6 +578,7 @@ class FollowPoller:
                 return []
             if is_regular:
                 self._rounds[item.tmdb_id] = _Round()
+            self._rounds[item.tmdb_id].is_regular = is_regular
             try:
                 return await self._check(current, current.follow)
             except Exception:
@@ -573,7 +586,8 @@ class FollowPoller:
                 raise
 
     def _rest(self, tmdb_id: int, seconds: float) -> None:
-        self._rounds[tmdb_id].rests_until = monotonic() + seconds
+        this_round = self._rounds[tmdb_id]
+        this_round.rests_until = max(this_round.rests_until, monotonic() + seconds)
 
     async def _check(self, item: WatchlistItem, follow: FollowState) -> list[str]:
         now = datetime.now(UTC)
@@ -646,6 +660,7 @@ class FollowPoller:
             missing = sorted(episodes - placed) if placed else []
             for season, number in missing:
                 self._watchlist.clear_submission(tmdb_id, season, number)
+                self._rounds[tmdb_id].looked_for.discard((season, number))
             if missing and job.season is not None:
                 # The same pack would be found again.
                 self._watchlist.set_season_mode(tmdb_id, job.season, SeasonFollowMode.EPISODES)
@@ -714,10 +729,13 @@ class FollowPoller:
         before, otherwise the episodes one at a time. A pack counts as one
         download. What was looked for in vain before goes last, and no search is
         started once the time is up."""
-        until = monotonic() + LOOK_SECONDS_PER_CHECK
-        looked_for = self._rounds[browse.tmdb_id].looked_for
+        this_round = self._rounds[browse.tmdb_id]
+        until = monotonic() + (
+            LOOK_SECONDS_PER_CHECK if this_round.is_regular else LOOK_SECONDS_PER_TURN
+        )
+        looked_for = this_round.looked_for
         wanted = [e for e in wanted if (e.season, e.episode) not in looked_for]
-        going = await self._count_going(browse.tmdb_id)
+        free = await self._count_free(browse.tmdb_id)
         missed_before = dict(self._missed)
 
         def last_missed(episode: EpisodeState) -> float | None:
@@ -725,12 +743,11 @@ class FollowPoller:
 
         def is_over() -> bool:
             return (
-                going + len(submitted) >= cap
+                len(submitted) >= free
                 or monotonic() >= until
                 or not self._is_downloaded(browse.tmdb_id)
             )
 
-        cap = int(config.follow_max_submissions_per_tick)
         if is_over():
             return
         states = self._watchlist.season_states(browse.tmdb_id)
@@ -953,16 +970,21 @@ class FollowPoller:
             size_bytes=size,
             is_picked=True,
         )
-        return await submit_job(
-            job,
-            request,
-            store=self._store,
-            torrent=self._torrent,
-            takes_from_gone=True,
-            is_wanted=lambda: (
-                self._is_downloaded(browse.tmdb_id) and not self._is_on_its_way(scope, job)
-            ),
-        )
+        try:
+            return await submit_job(
+                job,
+                request,
+                store=self._store,
+                torrent=self._torrent,
+                takes_from_gone=True,
+                is_wanted=lambda: (
+                    self._is_downloaded(browse.tmdb_id) and not self._is_on_its_way(scope, job)
+                ),
+            )
+        except AppException:
+            # Each refused download leaves a job that needs attention.
+            self._rest(browse.tmdb_id, inf)
+            raise
 
     def _is_on_its_way(self, episodes: list[EpisodeState], own: PipelineJob) -> bool:
         """Whether somebody started a download of any of them during the search."""

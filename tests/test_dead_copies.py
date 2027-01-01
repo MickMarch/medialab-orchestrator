@@ -159,6 +159,16 @@ async def test_one_that_never_starts_is_replaced_from_when_it_was_added(
     assert now(home, job).verdict is Verdict.DEAD
 
 
+async def test_one_answer_without_sharers_does_not_end_their_time(home, clock):
+    job = download(home)
+    dead = DeadCopies(home)
+    for minute in range(0, 115, 5):
+        shares(home, seeders=0 if minute == 70 else 3, idle_seconds=minute * 60)
+        await dead.check()
+        clock(300)
+    assert now(home, job).status is JobStatus.DOWNLOADING
+
+
 async def test_one_that_stops_partway_is_watched_once_its_time_is_up(home, clock):
     job = download(home)
     dead = DeadCopies(home)
