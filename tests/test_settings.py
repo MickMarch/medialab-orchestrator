@@ -33,6 +33,7 @@ class TestEngine:
             "auto_resume_max",
             "auto_retry_max",
             "dead_copy_hours",
+            "unstarted_copy_hours",
             "preferred_resolution",
             "limit_request_gb",
             "limit_free_disk_gb",

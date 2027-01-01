@@ -136,10 +136,11 @@ tick of the loop it tunes.
 | `health_poll_interval_seconds` | 0 to 3600 | 300 | Seconds between health-poll ticks; 0 pauses it. |
 | `auto_resume_max` | 0 to 10 | 3 | Resumes of a stalled download before `NEEDS_ATTENTION`. |
 | `auto_retry_max` | 0 to 10 | 2 | Retries of a `FAILED` job before `NEEDS_ATTENTION`. |
-| `dead_copy_hours` | 0 to 168 | 6 | Hours without any data after which a download that nobody shares is replaced, twice as many while a tracker lists somebody; 0 turns this off. |
+| `dead_copy_hours` | 0 to 168 | 6 | Hours without any data after which somebody is asked about a download that stopped partway and that nobody shares, twice as many while a tracker lists somebody; 0 turns this off. |
+| `unstarted_copy_hours` | 0 to 168 | 1 | Hours after which a download that never got any data and that nobody shares is replaced, or asked about when a person chose it, twice as many while a tracker lists somebody; 0 turns this off. |
 | `preferred_resolution` | 4K, 1080p, 720p | 1080p | Resolution of the one-tap download. |
 | `follow_poll_interval_seconds` | 0 to 604800 | 21600 | Seconds between follow-poll ticks; 0 pauses it. |
-| `follow_max_submissions_per_tick` | 1 to 20 | 3 | Episodes one followed show may submit per tick. |
+| `follow_max_submissions_per_tick` | 1 to 20 | 3 | Downloads of one followed show that are going at the same time; the next starts when one finishes, is paused or gets no data for an hour. Another copy of one that never started comes on top. |
 | `follow_delay_hours` | 0 to 168 | 12 | Hours after an episode's air date (start of that day, UTC) before a follow fetches it. |
 | `follow_minimum_seeders` | 0 to 1000 | 50 | Seeder floor passed to the downloader's automatic pick. |
 | `movie_check_interval_hours` | 1 to 168 | 12 | Hours between two searches for the same movie. |

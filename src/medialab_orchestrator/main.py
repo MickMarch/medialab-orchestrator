@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app_logger.info("Health poll every %.0fs (0 pauses).", config.health_poll_interval_seconds)
     tasks.append(asyncio.create_task(context.follow_poller.run()))
     tasks.append(asyncio.create_task(context.follow_poller.run_added()))
+    tasks.append(asyncio.create_task(context.follow_poller.run_spots()))
     tasks.append(asyncio.create_task(context.follow_poller.movies.run()))
     tasks.append(asyncio.create_task(context.releases.run()))
     tasks.append(asyncio.create_task(context.household.run()))

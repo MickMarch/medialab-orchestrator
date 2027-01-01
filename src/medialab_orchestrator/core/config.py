@@ -42,9 +42,11 @@ class AppConfig(BaseSettings):
     # qBittorrent; the health poll flags it NEEDS_ATTENTION.
     unsubmitted_grace_seconds: float = Field(default=600.0)
 
-    # A download without any data for so long that nobody shares, or for twice as long
-    # while a tracker lists somebody; 0 never replaces one.
+    # A download that stopped partway and got no data for so long is asked about when
+    # nobody shares it, or after twice as long while a tracker lists somebody; 0 never asks.
     dead_copy_hours: int = Field(default=6)
+    # The same for one that never got any data; that is replaced.
+    unstarted_copy_hours: int = Field(default=1)
 
     # Resolution of a one-tap download, unless the title's own options say another.
     preferred_resolution: str = Field(default=DEFAULT_FOLLOW_RESOLUTION)
