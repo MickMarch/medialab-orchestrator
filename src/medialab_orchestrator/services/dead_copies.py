@@ -11,6 +11,7 @@ from typing import Any
 
 from medialab_contracts import AttentionCause, MediaType, SeasonFollowMode
 
+from medialab_orchestrator.clients.pace import run_in_background
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.deps import AppContext
 from medialab_orchestrator.core.errors import AppException
@@ -48,6 +49,9 @@ FAILURES_MAX = 3
 """After so many searches that broke off, somebody is asked."""
 
 _SECONDS_PER_HOUR = 3600
+_TIMES_WITH_SHARERS = 2
+"""How many times as long it may have no data while a tracker lists sharers: some
+of those are gone, or cannot be reached."""
 _RUNNING_STATES = ACTIVE_DOWNLOAD_STATES | {"forcedMetaDL"}
 _WHOLE_COPY = 1.0
 
@@ -56,6 +60,8 @@ type _Transfer = dict[str, Any]
 
 def _has_no_data_lately(transfer: _Transfer) -> bool:
     limit = int(config.dead_copy_hours) * _SECONDS_PER_HOUR
+    if transfer.get("seeders"):
+        limit *= _TIMES_WITH_SHARERS
     idle = transfer.get("idle_seconds")
     return bool(limit) and idle is not None and idle >= limit
 
@@ -73,7 +79,7 @@ def is_dead(transfer: _Transfer) -> bool:
         transfer.get("state") in _RUNNING_STATES
         and not is_complete(transfer)
         and _has_no_data_lately(transfer)
-        and transfer.get("seeders") == 0
+        and transfer.get("seeders") is not None
         and availability is not None
         and availability < _WHOLE_COPY
     )
@@ -90,6 +96,7 @@ class DeadCopies:
 
     async def run(self) -> None:
         """Checks as often as the health poll does."""
+        run_in_background()
         while True:
             interval = float(config.health_poll_interval_seconds)
             await asyncio.sleep(interval if interval > 0 else PAUSED_POLL_RECHECK_SECONDS)

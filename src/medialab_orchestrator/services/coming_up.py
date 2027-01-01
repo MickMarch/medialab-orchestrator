@@ -167,13 +167,14 @@ def page_for(
 
     delayed = [card for card in page.delayed if (card.media_type, card.tmdb_id) not in theirs]
     waiting = page.waiting if asker.is_admin else [*page.waiting, *delayed]
+    shown = {(card.media_type, card.tmdb_id) for card in waiting}
     return ComingUpResponse(
         attention=attention,
         downloading=named(page.downloading),
         waiting=named(waiting),
         ready=named(page.ready),
         out_now=page.out_now,
-        not_out=page.not_out,
+        not_out=_without(page.not_out, shown),
     )
 
 

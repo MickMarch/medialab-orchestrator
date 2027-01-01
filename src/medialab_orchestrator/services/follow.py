@@ -41,6 +41,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.clients.pace import run_in_background
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
@@ -426,6 +427,7 @@ class FollowPoller:
     async def run_added(self) -> None:
         """Check each show that ``wake`` names, unless the poll is paused. What a
         show wants is not known before its first check, so those come first."""
+        run_in_background()
         self._woken = woken = asyncio.Event()
         for tmdb_id, looking_for in self._watchlist.looking_for().items():
             if looking_for is None:
@@ -463,6 +465,7 @@ class FollowPoller:
     async def run(self) -> None:
         """Tick forever; the interval is re-read before every sleep and 0 pauses
         the poll (checked again after ``PAUSED_POLL_RECHECK_SECONDS``)."""
+        run_in_background()
         while True:
             interval = float(config.follow_poll_interval_seconds)
             if interval <= 0:

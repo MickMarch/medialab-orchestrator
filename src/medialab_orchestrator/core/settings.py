@@ -77,8 +77,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         min=0,
         max=_ONE_WEEK_HOURS,
         description=(
-            "Hours without any data after which a download that nobody shares is replaced; "
-            "0 turns this off."
+            "Hours without any data after which a download that nobody shares is replaced, "
+            "twice as many while a tracker lists somebody; 0 turns this off."
         ),
         applies=_APPLIES_NEXT_TICK,
     ),

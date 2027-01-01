@@ -17,6 +17,7 @@ from medialab_contracts import (
     MovieFollowRequest,
     NoticeDetail,
     PartState,
+    Role,
     Season,
     SeriesEpisodesResponse,
     ShowOrigin,
@@ -28,6 +29,7 @@ from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import coming_up
 from medialab_orchestrator.services import releases as release_service
 from medialab_orchestrator.services.coming_up import READY_FOR
+from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.store import JobStatus
 from medialab_orchestrator.store.watchlist import LookingFor, MovieJobs, WantedEpisode
 
@@ -435,3 +437,16 @@ async def test_more_shows_than_one_visit_asks_for_all_get_their_country(world):
         world.job(JobStatus.DOWNLOADING, 1, 1, tmdb_id=tmdb_id)
     await world.page()
     assert {card.country for card in (await world.page()).downloading} == {"UK"}
+
+
+async def test_a_title_that_waits_for_an_admin_is_listed_once(world):
+    world.show()
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
+    await world.dates((3, 1, SOON))
+    page = await world.page()
+    theirs, all_of_it = (
+        coming_up.page_for(Asker(role=role), page, world.context.household, [])
+        for role in (Role.GENERAL, Role.ADMIN)
+    )
+    assert ([c.tmdb_id for c in theirs.waiting], theirs.not_out.releases) == ([SEVERANCE], [])
+    assert (all_of_it.waiting, len(all_of_it.not_out.releases)) == ([], 1)

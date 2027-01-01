@@ -28,6 +28,7 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.clients.base import DownstreamClient
+from medialab_orchestrator.clients.pace import SearchPace
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import ErrorCode
 
@@ -81,6 +82,7 @@ class TorrentDownloaderClient(DownstreamClient):
             base_url=config.torrent_downloader_url or "",
             api_key=config.torrent_downloader_api_key,
         )
+        self._search_pace = SearchPace()
 
     async def vpn_bound(self) -> bool:
         """Whether the downloader reports qBittorrent bound to an accepted VPN
@@ -285,6 +287,7 @@ class TorrentDownloaderClient(DownstreamClient):
             params["prefer_multi_audio"] = _QUERY_TRUE
         if exclude:
             params["exclude"] = list(dict.fromkeys(exclude))[:EXCLUDED_MAX]
+        await self._search_pace.turn()
         return await self.request(
             "GET",
             f"{API_PREFIX}/search/torrents/pick",
