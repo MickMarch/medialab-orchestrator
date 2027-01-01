@@ -37,7 +37,7 @@ from medialab_contracts import (
     WatchlistAddRequest,
 )
 
-from medialab_orchestrator.clients.pace import is_background
+from medialab_orchestrator.clients.pace import is_background, waits_when_refused
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import attention_desk
@@ -735,7 +735,8 @@ def test_what_searches_waits_for_its_turn(call, home, mocker, action, waits):
     seen = []
 
     async def handler(*_):
-        seen.append(is_background())
+        seen.append(waits_when_refused())
+        assert not is_background()
         return "Done."
 
     mocker.patch.dict(attention_desk._HANDLERS, {AttentionAction(action): handler})
@@ -743,4 +744,4 @@ def test_what_searches_waits_for_its_turn(call, home, mocker, action, waits):
     for _ in range(2):
         assert press(call, f"job-{job.id}", action).is_success
     assert seen == [waits] * 2
-    assert not is_background()
+    assert not waits_when_refused()

@@ -273,10 +273,14 @@ class DeletionService:
             await asyncio.to_thread(prune_empty_parents, copy, root)
         try:
             await asyncio.to_thread(_delete_targets, targets, root)
-        finally:
-            # Some may be gone even when not all are.
-            if plan.scan_path:
-                await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
+        except Exception:
+            # Some may be gone. Why the rest is not matters more than a failed scan.
+            try:
+                await self._scan_deleted(plan)
+            except AppException as exc:
+                app_logger.warning("Jellyfin was not told about a deletion: %s", exc.detail)
+            raise
+        await self._scan_deleted(plan)
         app_logger.info("Deleted job %s: %s", job.id, plan)
         return self._store.update_job(
             job.id,
@@ -284,3 +288,7 @@ class DeletionService:
             last_error=None,
             deleted_at=datetime.now(UTC).isoformat(timespec="seconds"),
         )
+
+    async def _scan_deleted(self, plan: DeletionPlan) -> None:
+        if plan.scan_path:
+            await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
