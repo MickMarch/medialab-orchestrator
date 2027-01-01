@@ -271,9 +271,12 @@ class DeletionService:
         for copy in copies.values():
             await asyncio.to_thread(remove_path, copy, root)
             await asyncio.to_thread(prune_empty_parents, copy, root)
-        await asyncio.to_thread(_delete_targets, targets, root)
-        if plan.scan_path:
-            await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
+        try:
+            await asyncio.to_thread(_delete_targets, targets, root)
+        finally:
+            # Some may be gone even when not all are.
+            if plan.scan_path:
+                await self._jellyfin.scan(path=plan.scan_path, update_type=SCAN_UPDATE_DELETED)
         app_logger.info("Deleted job %s: %s", job.id, plan)
         return self._store.update_job(
             job.id,

@@ -711,3 +711,13 @@ def test_routes(library, jellyfin_client, request):
 @pytest.mark.parametrize("path", ["deletion-plan", "deletion-plans", "delete"])
 def test_routes_need_the_key(unauthed_client, path):
     assert unauthed_client.post(f"/api/v1/library/{path}", json={}).status_code == 403
+
+
+async def test_what_decides_about_files_never_uses_the_kept_list(
+    context, library, service, jellyfin_client
+):
+    movie = library.movie("Dune/Dune.mkv")
+    assert len((await context.library_list.titles()).titles) == 1
+    library.titles[movie] = library.titles[movie].model_copy(update={"title": "Now"})
+    assert (await service.plan(LibrarySelection(item_id=movie))).title == "Now"
+    assert [title.title for title in await service.titles_now()] == ["Now"]

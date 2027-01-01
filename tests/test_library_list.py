@@ -207,4 +207,84 @@ async def test_every_scan_tells_the_list(mocker, update, is_deletion, error):
         await client.scan(path="F:/x", **update)
     except AppException as exc:
         assert exc is error
-    client.on_scan.assert_called_once_with(is_deletion=is_deletion)
+    client.on_scan.assert_called_with(is_deletion=is_deletion)
+
+
+@pytest.fixture
+def slow_look(mocker):
+    """The look at the disk waits for the gate."""
+    gate, real = asyncio.Event(), list_module.titles_still_there
+
+    async def look(titles):
+        await gate.wait()
+        return await real(titles)
+
+    gate.set()
+    mocker.patch.object(list_module, "titles_still_there", look)
+    return gate
+
+
+@pytest.mark.parametrize("is_scanned_again", [False, True])
+async def test_visits_during_the_look_do_not_show_what_was_deleted(
+    movies, jellyfin, slow_look, is_scanned_again
+):
+    library = LibraryList(jellyfin)
+    await library.titles()
+    jellyfin.library_titles.side_effect = RuntimeError("down")
+    slow_look.clear()
+    (movies / "Dune.mkv").unlink()
+    library.after_scan(is_deletion=True)
+    visits = [asyncio.create_task(library.titles()) for _ in range(2)]
+    await _settle()
+    if is_scanned_again:
+        library.after_scan(is_deletion=False)
+    slow_look.set()
+    assert [_names(answer) for answer in await asyncio.gather(*visits)] == [["Heat"]] * 2
+    assert _names(await library.titles()) == ["Heat"]
+
+
+async def test_a_deletion_during_the_first_reading_counts(movies, jellyfin):
+    library = LibraryList(jellyfin)
+    found = jellyfin.library_titles.return_value
+
+    async def read(**_):
+        return found
+
+    real = library._read
+
+    async def read_then_delete():
+        reading = await real()
+        (movies / "Dune.mkv").unlink(missing_ok=True)
+        library.after_scan(is_deletion=True)
+        library._kept._read = real
+        return reading
+
+    jellyfin.library_titles.side_effect = read
+    library._kept._read = read_then_delete
+    assert _names(await library.titles()) == ["Heat"]
+
+
+async def test_a_folder_that_cannot_be_read_is_looked_at_again(movies, jellyfin, mocker):
+    library = LibraryList(jellyfin)
+    await library.titles()
+    jellyfin.library_titles.side_effect = RuntimeError("down")
+    (movies / "Dune.mkv").unlink()
+    library.after_scan(is_deletion=True)
+    broken = mocker.patch.object(list_module, "titles_still_there", side_effect=OSError)
+    assert _names(await library.titles()) == ["Dune", "Heat"]
+    mocker.stop(broken)
+    assert _names(await library.titles()) == ["Heat"]
+
+
+async def test_after_a_failure_it_is_read_until_it_works(movies, jellyfin, mocker):
+    mocker.patch.object(list_module, "RETRY_SECONDS", 0.01)
+    good = jellyfin.library_titles.return_value
+    jellyfin.library_titles.side_effect = [RuntimeError("down"), RuntimeError("down"), good]
+    library = LibraryList(jellyfin)
+    running = asyncio.create_task(library.run())
+    while jellyfin.library_titles.await_count < 3:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert jellyfin.library_titles.await_count == 3
+    assert (await library.titles()).outdated_since is None
+    running.cancel()

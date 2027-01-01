@@ -76,14 +76,17 @@ class Kept[T]:
         if self._last is not None:
             self._last = (float("-inf"), self._last[1]) if self._is_old_given else None
 
-    async def correct(self, change: Callable[[T], Awaitable[T]]) -> None:
-        """Change what is kept until it is read anew."""
+    async def correct(self, change: Callable[[T], Awaitable[T]]) -> bool:
+        """Change what is kept until it is read anew. ``False`` when it was read
+        anew meanwhile, and that is not changed."""
         if self._last is None:
-            return
-        last = self._last
-        changed = await change(last[1])
-        if self._last is last:
-            self._last = last[0], changed
+            return True
+        kept = self._last[1]
+        changed = await change(kept)
+        if self._last is None or self._last[1] is not kept:
+            return False
+        self._last = self._last[0], changed
+        return True
 
     def stop(self) -> None:
         if self._behind is not None:

@@ -59,15 +59,19 @@ class JellyfinClient(DownstreamClient):
 
     async def scan(self, *, path: str, update_type: str = _SCAN_UPDATE_TYPE_CREATED) -> Any:
         # Idempotent: a repeat scan of the same path is safe.
+        # Before as well: the files are changed already, and telling can take a while.
+        self._tell_of_scan(update_type)
         try:
             return await self.post(
                 f"{API_PREFIX}/library/scan",
                 json={"path": path, "update_type": update_type},
             )
         finally:
-            # Also when Jellyfin was not told: the files are changed either way.
-            if self.on_scan is not None:
-                self.on_scan(is_deletion=update_type == SCAN_UPDATE_DELETED)
+            self._tell_of_scan(update_type)
+
+    def _tell_of_scan(self, update_type: str) -> None:
+        if self.on_scan is not None:
+            self.on_scan(is_deletion=update_type == SCAN_UPDATE_DELETED)
 
     async def library_tmdb_ids(self, media_type: MediaType) -> LibraryTmdbIdsResponse:
         body = await self.get(
