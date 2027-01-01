@@ -42,6 +42,7 @@ from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.schemas.jobs import JobView
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
 from medialab_orchestrator.services.household import Household
+from medialab_orchestrator.services.kept import Kept
 from medialab_orchestrator.services.movies import movie_stage
 from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, with_progress
 from medialab_orchestrator.services.release_news import level_of
@@ -67,7 +68,7 @@ _LOOKUP_RETRY = timedelta(minutes=10)
 _ORIGIN_KEPT_FOR = timedelta(days=1)
 _COMPLETE = 1.0
 # Several open pages share one reading.
-_KEPT_FOR = timedelta(seconds=3)
+_KEPT_SECONDS = 3.0
 _PLACING_CAUSES = frozenset({AttentionCause.RENAME, AttentionCause.SCAN})
 """Failures after the download itself was complete."""
 _OF_A_CARD = frozenset(
@@ -519,25 +520,15 @@ class ComingUpReader:
         self._torrent = torrent_client
         self._details = _LookUps[TitleDetail]("details")
         self._origins = _LookUps[ShowOrigin]("origin", kept_for=_ORIGIN_KEPT_FOR)
-        self._last: tuple[datetime, ComingUpPage] | None = None
-        self._reading = asyncio.Lock()
-        self._changes = 0
+        self._kept = Kept("Coming Up", self.read, fresh_for=_KEPT_SECONDS)
 
     async def current(self) -> ComingUpPage:
         """The page as it was read within the last seconds, or now."""
-        async with self._reading:
-            if self._last is None or datetime.now(UTC) - self._last[0] > _KEPT_FOR:
-                changes = self._changes
-                page = await self.read()
-                if changes != self._changes:
-                    return page
-                self._last = datetime.now(UTC), page
-            return self._last[1]
+        return await self._kept.current()
 
     def forget(self) -> None:
         """Something was changed: the next visit reads it."""
-        self._changes += 1
-        self._last = None
+        self._kept.forget()
 
     async def read(self) -> ComingUpPage:
         finished = self._notifications.ready_jobs(datetime.now(UTC) - READY_FOR)

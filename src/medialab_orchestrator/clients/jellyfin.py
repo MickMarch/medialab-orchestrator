@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 
 from medialab_contracts import (
     API_PREFIX,
@@ -26,8 +26,13 @@ from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import ErrorCode
 
 _SCAN_UPDATE_TYPE_CREATED = "Created"
+SCAN_UPDATE_DELETED = "Deleted"
 _RELAYED = frozenset({ErrorCode.TITLE_NOT_FOUND})
 _PICTURE_RELAYED = frozenset({ErrorCode.ACCOUNT_NOT_FOUND, ErrorCode.NOT_A_PICTURE})
+
+
+class OnScan(Protocol):
+    def __call__(self, *, is_deletion: bool) -> None: ...
 
 
 class JellyfinClient(DownstreamClient):
@@ -39,6 +44,7 @@ class JellyfinClient(DownstreamClient):
             base_url=config.medialab_jellyfin_url or "",
             api_key=config.medialab_jellyfin_api_key,
         )
+        self.on_scan: OnScan | None = None
 
     async def register_path(self, *, media_type: MediaType, path: str) -> Any:
         # Idempotent: registering an already-known path is safe to repeat.
@@ -53,10 +59,15 @@ class JellyfinClient(DownstreamClient):
 
     async def scan(self, *, path: str, update_type: str = _SCAN_UPDATE_TYPE_CREATED) -> Any:
         # Idempotent: a repeat scan of the same path is safe.
-        return await self.post(
-            f"{API_PREFIX}/library/scan",
-            json={"path": path, "update_type": update_type},
-        )
+        try:
+            return await self.post(
+                f"{API_PREFIX}/library/scan",
+                json={"path": path, "update_type": update_type},
+            )
+        finally:
+            # Also when Jellyfin was not told: the files are changed either way.
+            if self.on_scan is not None:
+                self.on_scan(is_deletion=update_type == SCAN_UPDATE_DELETED)
 
     async def library_tmdb_ids(self, media_type: MediaType) -> LibraryTmdbIdsResponse:
         body = await self.get(

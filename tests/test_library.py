@@ -34,6 +34,7 @@ from medialab_orchestrator.services.library import (
     PLAN_CHANGED,
     SIZE_DIFFERS,
     LibraryService,
+    titles_still_there,
 )
 from medialab_orchestrator.store import JobStatus
 
@@ -520,7 +521,10 @@ async def test_what_was_deleted_is_not_listed_while_jellyfin_catches_up(library,
     await _delete(service, movie)
     left = await service.files(show)
     assert [f.episode for f in left.files] == [2] and left.title.episode_count == 1
-    assert [t.item_id for t in (await service.titles()).titles] == [show, other]
+    assert [t.item_id for t in await titles_still_there(list(library.titles.values()))] == [
+        show,
+        other,
+    ]
 
 
 async def test_a_drive_that_is_away_hides_and_deletes_nothing(library, service, store, mocker):
@@ -536,7 +540,10 @@ async def test_a_drive_that_is_away_hides_and_deletes_nothing(library, service, 
     assert store.get_job_by_id(job.id).status is JobStatus.DONE
     (library.root / "Movies").rename(library.root / "gone")
     (library.root / "Movies").mkdir()
-    assert {t.item_id for t in (await service.titles()).titles} == {show, movie}
+    assert {t.item_id for t in await titles_still_there(list(library.titles.values()))} == {
+        show,
+        movie,
+    }
 
 
 async def test_a_name_spelled_in_another_case_is_found(library, service):
@@ -549,7 +556,7 @@ async def test_a_name_spelled_in_another_case_is_found(library, service):
 async def test_a_title_outside_the_media_folder_is_still_listed(library, service):
     movie = library.movie("Dune/Dune.mkv")
     library.titles[movie].path = "E:\\Films\\Dune.mkv"
-    assert len((await service.titles()).titles) == 1
+    assert len(await titles_still_there(list(library.titles.values()))) == 1
 
 
 # --- Auto-download ---
@@ -671,19 +678,23 @@ def test_plans_route(app_client, library):
         assert app_client.post(url, json={"item_ids": item_ids}).status_code == 422
 
 
-@pytest.mark.parametrize("details", [False, True])
-def test_the_list_asks_for_details_only_when_told_to(app_client, library, jellyfin_client, details):
-    library.movie("Dune/Dune.mkv")
-    query = "?details=true" if details else ""
-    assert app_client.get(f"/api/v1/library{query}").status_code == 200
-    jellyfin_client.library_titles.assert_awaited_once_with(details=details)
+@pytest.mark.parametrize(("query", "genres"), [("", []), ("?details=true", ["Drama"])])
+def test_the_list_has_details_only_when_told_to(library, request, query, genres):
+    library.titles[library.movie("Dune/Dune.mkv")].genres = ["Drama"]
+    app_client = request.getfixturevalue("app_client")
+    [title] = app_client.get(f"/api/v1/library{query}").json()["titles"]
+    assert title["genres"] == genres
 
 
 # --- routes ---
 
 
-def test_routes(app_client, unauthed_client, library, jellyfin_client):
+def test_routes(library, jellyfin_client, request):
     movie = library.movie("Dune/Dune.mkv")
+    other = library.movie("Heat/Heat.mkv")
+    jellyfin_client.scan.side_effect = lambda **_: jellyfin_client.on_scan(is_deletion=True)
+    # The list is read when the gateway starts.
+    app_client = request.getfixturevalue("app_client")
     assert app_client.get("/api/v1/library").json()["titles"][0]["item_id"] == movie
     jellyfin_client.library_poster.return_value = (b"img", "image/webp")
     assert app_client.get(f"/api/v1/library/{movie}/poster").content == b"img"
@@ -693,6 +704,8 @@ def test_routes(app_client, unauthed_client, library, jellyfin_client):
     plan = app_client.post("/api/v1/library/deletion-plan", json={"item_id": movie}).json()
     body = {"item_id": movie, "fingerprint": plan["fingerprint"]}
     assert app_client.post("/api/v1/library/delete", json=body).json()["files_removed"] == 1
+    left = app_client.get("/api/v1/library").json()["titles"]
+    assert [title["item_id"] for title in left] == [other]
 
 
 @pytest.mark.parametrize("path", ["deletion-plan", "deletion-plans", "delete"])

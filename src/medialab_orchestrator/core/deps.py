@@ -9,7 +9,7 @@ in-memory store, then override the dependency.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import Request
@@ -21,6 +21,7 @@ from medialab_orchestrator.services.credentials import CredentialLedger, Credent
 from medialab_orchestrator.services.follow import FollowPoller
 from medialab_orchestrator.services.health_poll import HealthPoller
 from medialab_orchestrator.services.household import Household
+from medialab_orchestrator.services.library_list import LibraryList
 from medialab_orchestrator.services.limits import Limits
 from medialab_orchestrator.services.releases import ReleaseReader
 from medialab_orchestrator.services.tidy import TidyService
@@ -53,6 +54,10 @@ class AppContext:
     done_with: DoneWithStore
     poller: HealthPoller | None = None
     credentials: CredentialMonitor | None = None
+    library_list: LibraryList = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.library_list = LibraryList(self.jellyfin)
 
     @property
     def limits(self) -> Limits:

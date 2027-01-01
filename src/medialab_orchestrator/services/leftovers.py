@@ -32,11 +32,11 @@ from medialab_contracts import (
 )
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.clients.jellyfin import SCAN_UPDATE_DELETED
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.services.deletion import (
-    SCAN_UPDATE_DELETED,
     SETTLED_STATUSES,
     prune_empty_parents,
 )

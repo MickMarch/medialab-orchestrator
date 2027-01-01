@@ -20,6 +20,7 @@ from fastapi import status as fastapi_status
 from medialab_contracts import MEDIA_TYPE_SUBDIRS, MediaType
 
 from medialab_orchestrator.clients import JellyfinClient, TorrentDownloaderClient
+from medialab_orchestrator.clients.jellyfin import SCAN_UPDATE_DELETED
 from medialab_orchestrator.core.config import config
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.core.logger import app_logger
@@ -41,7 +42,6 @@ from medialab_orchestrator.services.rename import (
 )
 from medialab_orchestrator.store import JobStatus, JobStore, PipelineJob
 
-SCAN_UPDATE_DELETED = "Deleted"
 _TORRENT_MAY_REMAIN = frozenset({JobStatus.DOWNLOAD_SUBMITTED, JobStatus.DOWNLOADING})
 SETTLED_STATUSES = frozenset({JobStatus.DONE, JobStatus.DELETED, JobStatus.DISMISSED})
 PLACED_STATUSES = frozenset({JobStatus.SCAN, JobStatus.DONE})

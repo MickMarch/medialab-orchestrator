@@ -106,7 +106,7 @@ class LibraryCopies:
 
         return [
             Copy(item_id=title.item_id, file=file, is_cam=is_cam(file))
-            for title in (await self._library.titles()).titles
+            for title in await self._library.titles_now()
             if title.media_type is MediaType.MOVIE and title.tmdb_id == tmdb_id
             for file in (await self._library.files(title.item_id)).files
         ]
