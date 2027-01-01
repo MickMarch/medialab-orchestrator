@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Any
 
@@ -13,7 +13,9 @@ from medialab_contracts import (
     EpisodeGroupsResponse,
     GenresResponse,
     MediaType,
+    MissReason,
     MovieAvailability,
+    NoCandidateResponse,
     PeopleSearchResponse,
     PersonDetail,
     ReleaseQuality,
@@ -26,6 +28,7 @@ from medialab_contracts import (
     TorrentSearchScope,
     VideosResponse,
 )
+from pydantic import ValidationError
 
 from medialab_orchestrator.clients.base import DownstreamClient
 from medialab_orchestrator.clients.pace import SearchPace
@@ -56,6 +59,14 @@ def _search_params(query: str, scope: TorrentSearchScope, alt_query: str | None)
     if scope.episode is not None:
         params["episode"] = scope.episode
     return params
+
+
+def miss_reason(body: Any) -> MissReason | None:
+    """Why there is no copy. ``None`` when it is not said, or not known here."""
+    try:
+        return NoCandidateResponse.model_validate(body).reason
+    except ValidationError:
+        return None
 
 
 _QUERY_TRUE = "true"
@@ -246,6 +257,7 @@ class TorrentDownloaderClient(DownstreamClient):
         tmdb_id: int | None = None,
         aired: date | None = None,
         whole_series_of: int | None = None,
+        on_miss: Callable[[MissReason], None] | None = None,
     ) -> Any:
         """The downloader's automatic pick: a movie, one episode, a season's
         pack when ``episode`` is unset, or all ``whole_series_of`` seasons. A bare
@@ -256,7 +268,8 @@ class TorrentDownloaderClient(DownstreamClient):
         refuse a release of another title; ``fallback`` decides about a lower
         resolution instead of the downloader's setting. ``exclude`` are the
         hashes and release names of copies that failed. ``tmdb_id`` tells a show
-        from others of its name, and ``aired`` refuses older uploads. Any other failure
+        from others of its name, and ``aired`` refuses older uploads. ``on_miss`` is
+        told why there is no copy. Any other failure
         (qBittorrent down, unreachable) raises as usual."""
         params: dict[str, Any] = {
             "query": query,
@@ -287,12 +300,19 @@ class TorrentDownloaderClient(DownstreamClient):
             params["prefer_multi_audio"] = _QUERY_TRUE
         if exclude:
             params["exclude"] = list(dict.fromkeys(exclude))[:EXCLUDED_MAX]
+
+        def note_miss(body: Any) -> None:
+            reason = miss_reason(body)
+            if on_miss is not None and reason is not None:
+                on_miss(reason)
+
         await self._search_pace.turn()
         return await self.request(
             "GET",
             f"{API_PREFIX}/search/torrents/pick",
             params=params,
             accept=(_NOT_FOUND,),
+            on_accepted=note_miss,
             wait_seconds=max(
                 _PICK_WAIT_SECONDS,
                 (timeout_seconds or 0) * _PICK_SEARCHES_MAX + _PICK_MARGIN_SECONDS,

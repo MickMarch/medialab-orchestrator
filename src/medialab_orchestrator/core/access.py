@@ -39,6 +39,7 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("GET", "/search/suggest"): Access.GENERAL,
     ("GET", "/search/people"): Access.GENERAL,
     ("GET", "/titles/{media_type}/{tmdb_id}"): Access.GENERAL,
+    ("GET", "/titles/{media_type}/{tmdb_id}/status"): Access.GENERAL,
     ("GET", "/people/{person_id}"): Access.GENERAL,
     ("GET", "/discover/{media_type}"): Access.GENERAL,
     ("GET", "/discover/{media_type}/genres"): Access.GENERAL,

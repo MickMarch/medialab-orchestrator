@@ -1,9 +1,11 @@
 """The Coming Up page: jobs, the list and its release dates, grouped by title.
 
-A title is in the first group that applies: downloading, waiting, ready to
-watch, not out yet. See "Part 2" in ``docs/specs/household.md``."""
+A title is in the first group that applies: needs attention from whoever looks,
+downloading, waiting, ready to watch, not out yet. See "Part 2" in
+``docs/specs/title-status.md``."""
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,9 +22,13 @@ from medialab_contracts import (
     FollowedTitle,
     FollowLevel,
     MediaType,
+    MissedPart,
     MovieStage,
     PartState,
     ShowOrigin,
+    StuckGroup,
+    StuckReason,
+    TitleCounts,
     TitleDetail,
     UpcomingRelease,
     UpcomingResponse,
@@ -35,16 +41,23 @@ from medialab_orchestrator.core.errors import AppException
 from medialab_orchestrator.core.logger import app_logger
 from medialab_orchestrator.schemas.jobs import JobView
 from medialab_orchestrator.services.deletion import SETTLED_STATUSES
-from medialab_orchestrator.services.household import Asker, Household
+from medialab_orchestrator.services.household import Household
 from medialab_orchestrator.services.movies import movie_stage
 from medialab_orchestrator.services.progress import AWAITING_DOWNLOAD, with_progress
 from medialab_orchestrator.services.release_news import level_of
 from medialab_orchestrator.services.releases import ReleaseReader
+from medialab_orchestrator.services.spots import QUEUED_STATES, STALLED_AFTER_SECONDS
 from medialab_orchestrator.store import JobStatus, JobStore, WatchlistStore
 from medialab_orchestrator.store.limit_requests import LimitRequest, LimitRequestStore
 from medialab_orchestrator.store.notifications import NotificationStore
 from medialab_orchestrator.store.releases import TitleKey
-from medialab_orchestrator.store.watchlist import WantedEpisode
+from medialab_orchestrator.store.watchlist import (
+    WHOLE_TITLE,
+    EpisodeKeyTuple,
+    LookingFor,
+    Miss,
+    WantedEpisode,
+)
 
 READY_FOR = timedelta(days=7)
 # A download of a title that is not on the list brings no name or poster.
@@ -57,13 +70,60 @@ _COMPLETE = 1.0
 _KEPT_FOR = timedelta(seconds=3)
 _PLACING_CAUSES = frozenset({AttentionCause.RENAME, AttentionCause.SCAN})
 """Failures after the download itself was complete."""
+_OF_A_CARD = frozenset(
+    {AttentionKind.STUCK_DOWNLOAD, AttentionKind.OVER_LIMIT, AttentionKind.MOVIE_STOPPED}
+)
 
 CardKey = tuple[MediaType, int, str]
 """A download without a title is a card of its own, told apart by its job."""
 
 
+_STUCK_REASONS = {
+    AttentionCause.TORRENT_GONE: StuckReason.GONE,
+    AttentionCause.DOWNLOAD_ERROR: StuckReason.DOWNLOAD_ERROR,
+    AttentionCause.NOBODY_SHARES: StuckReason.NOBODY_SHARES,
+    AttentionCause.RENAME: StuckReason.NOT_PLACED,
+    AttentionCause.SCAN: StuckReason.NOT_SCANNED,
+    AttentionCause.MAY_BE_WRONG: StuckReason.MAY_BE_WRONG,
+}
+_COUNTED_AS = {
+    PartState.READY: "ready",
+    PartState.DOWNLOADING: "downloading",
+    PartState.FINISHING: "downloading",
+    PartState.SLOW: "slow",
+    PartState.WAITING: "starting",
+}
+"""The nearest to ready first: what several downloads bring counts once."""
+_STATE_ORDER = list(_COUNTED_AS)
+
+
 def _card_key(job: JobView) -> CardKey:
     return job.media_type, job.tmdb_id, "" if job.tmdb_id else job.id
+
+
+def _item_key(item: AttentionItem) -> CardKey | None:
+    """The card it belongs to; ``None`` for what is not about getting a title."""
+    if item.kind not in _OF_A_CARD or item.media_type is None:
+        return None
+    return item.media_type, item.tmdb_id, "" if item.tmdb_id else item.job_id or ""
+
+
+def stuck_reason(job: JobView) -> StuckReason:
+    cause = job.attention_cause or AttentionCause.OTHER
+    if cause is AttentionCause.NOBODY_SHARES and job.progress and job.progress.progress:
+        return StuckReason.STOPPED_PARTWAY
+    if cause is AttentionCause.OTHER and job.torrent_hash is None:
+        return StuckReason.NOT_STARTED
+    return _STUCK_REASONS.get(cause, StuckReason.OTHER)
+
+
+def groups_of(items: Iterable[AttentionItem]) -> list[StuckGroup]:
+    """By reason, those that somebody can do something about first."""
+    by_reason: dict[StuckReason, list[AttentionItem]] = {}
+    for item in items:
+        by_reason.setdefault(item.reason or StuckReason.OTHER, []).append(item)
+    groups = [StuckGroup(reason=reason, items=found) for reason, found in by_reason.items()]
+    return sorted(groups, key=lambda g: (not any(i.actions for i in g.items), -len(g.items)))
 
 
 def is_stuck(job: JobView) -> bool:
@@ -85,10 +145,17 @@ def part_state(job: JobView) -> PartState:
         return PartState.FINISHING
     if job.status is JobStatus.DOWNLOAD_SUBMITTED:
         return PartState.WAITING
+    if job.progress is None:
+        return PartState.DOWNLOADING
+    if job.progress.state in QUEUED_STATES:
+        return PartState.WAITING
+    idle = job.progress.idle_seconds
+    if idle is not None and idle >= STALLED_AFTER_SECONDS:
+        return PartState.SLOW
     return PartState.DOWNLOADING
 
 
-def _brings(job: JobView, wanted: WantedEpisode) -> bool:
+def _brings(job: JobView | AttentionItem, wanted: WantedEpisode) -> bool:
     if job.season is None:
         return True
     if job.episode is None:
@@ -144,37 +211,96 @@ def _without(upcoming: UpcomingResponse, shown: set[TitleKey]) -> UpcomingRespon
 
 
 class ComingUpPage(ComingUpResponse):
-    """As it was read for everyone. The names are filled in for each visit."""
+    """As it was read for everyone. What depends on who looks is filled in for
+    each visit by ``page_for``."""
 
-    delayed: list[ComingUpCard] = []
-    """Titles of which there is only a problem. An admin sees that instead."""
+    others: list[ComingUpCard] = []
+    """Of titles on the list with nothing going on."""
+    stuck_episodes: list[set[str]] = []
+    """For each episode that is stuck, the ids of the attention items about it."""
+
+
+class _Viewer:
+    """The cards as one person sees them."""
+
+    def __init__(
+        self, page: ComingUpPage, household: Household, attention: list[AttentionItem]
+    ) -> None:
+        self._names = household.names()
+        self._episodes = page.stuck_episodes
+        self._items: dict[CardKey, list[AttentionItem]] = {}
+        for item in attention:
+            key = _item_key(item)
+            if key is not None:
+                self._items.setdefault(key, []).append(item)
+
+    def name[T: (ComingUpCard, FollowedTitle)](self, entry: T) -> T:
+        if entry.added_by is None:
+            return entry
+        return entry.model_copy(update={"added_by": self._names.get(entry.added_by.id)})
+
+    def card(self, card: ComingUpCard) -> ComingUpCard:
+        items = self._items.get(_key_of(card), [])
+        ids = {item.id for item in items if item.actions}
+        theirs = sum(1 for about in self._episodes if about & ids)
+        counts = card.counts.model_copy(
+            update={"needs_you": theirs, "with_admin": card.counts.with_admin - theirs}
+        )
+        return self.name(card).model_copy(update={"counts": counts, "groups": groups_of(items)})
+
+
+def _key_of(card: ComingUpCard) -> CardKey:
+    return card.media_type, card.tmdb_id, "" if card.tmdb_id else card.job_id or ""
+
+
+def _needs_them(card: ComingUpCard) -> bool:
+    return any(item.actions for group in card.groups for item in group.items)
 
 
 def page_for(
-    asker: Asker, page: ComingUpPage, household: Household, attention: list[AttentionItem]
+    page: ComingUpPage, household: Household, attention: list[AttentionItem]
 ) -> ComingUpResponse:
-    """The page as this person sees it, with the items that are for them."""
-    names = household.names()
-    theirs = {(item.media_type, item.tmdb_id) for item in attention}
-
-    def named(entries: list[ComingUpCard]) -> list[ComingUpCard]:
-        return [
-            entry.model_copy(update={"added_by": names.get(entry.added_by.id)})
-            if entry.added_by
-            else entry
-            for entry in entries
-        ]
-
-    delayed = [card for card in page.delayed if (card.media_type, card.tmdb_id) not in theirs]
-    waiting = page.waiting if asker.is_admin else [*page.waiting, *delayed]
-    shown = {(card.media_type, card.tmdb_id) for card in waiting}
+    """The page as one person sees it, with the items that are for them."""
+    viewer = _Viewer(page, household, attention)
+    seen = {
+        name: [viewer.card(card) for card in cards]
+        for name, cards in (
+            ("downloading", page.downloading),
+            ("waiting", page.waiting),
+            ("ready", page.ready),
+        )
+    }
+    needs_you = [card for cards in seen.values() for card in cards if _needs_them(card)]
     return ComingUpResponse(
         attention=attention,
-        downloading=named(page.downloading),
-        waiting=named(waiting),
-        ready=named(page.ready),
-        out_now=page.out_now,
-        not_out=_without(page.not_out, shown),
+        needs_you=sorted(needs_you, key=lambda card: card.title.casefold()),
+        **{name: [c for c in cards if not _needs_them(c)] for name, cards in seen.items()},
+        out_now=[viewer.name(title) for title in page.out_now],
+        not_out=_each(page.not_out, viewer.name),
+    )
+
+
+def status_for(
+    page: ComingUpPage,
+    household: Household,
+    attention: list[AttentionItem],
+    media_type: MediaType,
+    tmdb_id: int,
+) -> ComingUpCard | None:
+    """One title as this person sees it; ``None`` when nothing is known of it."""
+    cards = [*page.downloading, *page.waiting, *page.ready, *page.others]
+    found = next((c for c in cards if (c.media_type, c.tmdb_id) == (media_type, tmdb_id)), None)
+    return _Viewer(page, household, attention).card(found) if found else None
+
+
+def _each(
+    upcoming: UpcomingResponse, change: Callable[[FollowedTitle], FollowedTitle]
+) -> UpcomingResponse:
+    return upcoming.model_copy(
+        update={
+            name: [change(title) for title in getattr(upcoming, name)]
+            for name in ("releases", "in_cinemas", "undated", "ended")
+        }
     )
 
 
@@ -190,7 +316,14 @@ class _Page:
     details: dict[TitleKey, TitleDetail]
     next_release: dict[TitleKey, UpcomingRelease]
     in_cinemas: set[TitleKey]
-    looking_for: dict[TitleKey, int]
+    looking_for: dict[TitleKey, list[WantedEpisode]] = field(default_factory=dict)
+    """Wanted now; one entry for a movie."""
+    shows: dict[TitleKey, LookingFor] = field(default_factory=dict)
+    """What a show was found to have and want when it was last read."""
+    misses: dict[TitleKey, dict[EpisodeKeyTuple, Miss]] = field(default_factory=dict)
+    finished: dict[str, datetime] = field(default_factory=dict)
+    """When each of the latest finished downloads was."""
+    stuck_episodes: list[set[str]] = field(default_factory=list)
     countries: dict[TitleKey, str | None] = field(default_factory=dict)
     """Of shows that share their name with another."""
     attention: list[AttentionItem] = field(default_factory=list)
@@ -205,13 +338,20 @@ class _Page:
         known = self.items.get(key) or self.details.get(key)
         if known is not None:
             return known.title, known.year
-        assert job is not None
+        if job is None:
+            asked = next(a for a in self.attention if (a.media_type, a.tmdb_id) == key)
+            return asked.title, asked.year
         year = str(job.resolved_year) if job.resolved_year else None
         return job.resolved_title or job.release_name, year
 
     def owner(self, key: TitleKey) -> AddedBy | None:
         item = self.items.get(key)
         return item.added_by if item else None
+
+    def asker_of(self, key: TitleKey) -> AddedBy | None:
+        """Of a title that waits for an admin before anything was sent."""
+        mine = (a for a in self.attention if (a.media_type, a.tmdb_id) == key)
+        return next((a.added_by for a in mine), None)
 
     def marks(self, key: TitleKey) -> dict[str, Any]:
         """What a card says about a problem with its title."""
@@ -221,22 +361,96 @@ class _Page:
             "is_delayed": bool(kinds - {AttentionKind.OVER_LIMIT}),
         }
 
-    def problem_card(self, problem: AttentionItem) -> ComingUpCard:
-        assert problem.media_type is not None
-        key = problem.media_type, problem.tmdb_id
-        known = self.items.get(key) or self.details.get(key)
-        return ComingUpCard(
-            media_type=problem.media_type,
-            tmdb_id=problem.tmdb_id,
-            title=problem.title,
-            year=problem.year,
-            poster_path=known.poster_path if known else None,
-            added_by=self.owner(key) or problem.added_by,
-            **self.marks(key),
-        )
+    def missed(self, key: TitleKey, wanted: list[WantedEpisode]) -> list[MissedPart]:
+        """What of it was searched for in vain."""
+        misses, is_movie = self.misses.get(key, {}), key[0] is MediaType.MOVIE
+        return [
+            MissedPart(
+                season=None if is_movie else episode.season,
+                episode=None if is_movie else episode.episode,
+                reason=miss.reason,
+                searched_at=miss.searched_at,
+            )
+            for episode in wanted
+            if (miss := misses.get((episode.season, episode.episode))) is not None
+        ]
+
+    def count(self, key: TitleKey, jobs: list[JobView]) -> tuple[TitleCounts, list[WantedEpisode]]:
+        """Each episode once: as it is when it is there, else as the download that
+        is nearest to ready, else as what is wanted. With what of that is left."""
+        show, is_movie = self.shows.get(key), key[0] is MediaType.MOVIE
+        counted: Counter[str] = Counter()
+        wanted = self.looking_for.get(key, [])
+        there = set(show.ready) if show else set()
+        states = {job.id: _STATE_ORDER.index(part_state(job)) for job in jobs if not is_stuck(job)}
+        bringing: set[str] = set()
+        left: list[WantedEpisode] = []
+
+        def count_job(found: list[JobView]) -> None:
+            moving = [states[job.id] for job in found if job.id in states]
+            if moving:
+                counted[_COUNTED_AS[_STATE_ORDER[min(moving)]]] += 1
+            else:
+                count_stuck({f"job-{job.id}" for job in found})
+
+        def count_stuck(items: set[str]) -> None:
+            counted["with_admin"] += 1
+            self.stuck_episodes.append(items)
+
+        # What was read before the counts were kept has only what is wanted.
+        episodes = list(dict.fromkeys([*(show.asked or []), *show.episodes])) if show else []
+        for episode in episodes:
+            found = [job for job in jobs if _brings(job, episode)]
+            bringing.update(job.id for job in found)
+            if episode in wanted:
+                # A finished download did not bring it, or it would not be wanted.
+                found = [job for job in found if job.status is not JobStatus.DONE]
+            if (episode.season, episode.episode) in there:
+                counted["ready"] += 1
+            elif found:
+                count_job(found)
+            elif episode in wanted:
+                left.append(episode)
+            else:
+                counted["gone"] += 1
+        rest: dict[tuple[int | None, int | None], list[JobView]] = {}
+        for job in jobs:
+            if job.id not in bringing:
+                rest.setdefault((job.season, job.episode), []).append(job)
+        for found in rest.values():
+            count_job(found)
+        if is_movie and not counted:
+            left = list(wanted)
+        about = [item for item in self.attention if (item.media_type, item.tmdb_id) == key]
+        for item in about:
+            if item.kind is AttentionKind.MOVIE_STOPPED:
+                count_stuck({item.id})
+        over = [item for item in about if item.kind is AttentionKind.OVER_LIMIT]
+        # Of a listed title what has no season is the rest of it, else one download.
+        rest_ids = {item.id for item in over if item.season is None and key in self.items}
+        single = [item for item in over if item.id not in rest_ids]
+        for item in single:
+            # What is counted above is there or on its way, and this a better copy.
+            if not any(_brings(item, episode) for episode in episodes):
+                count_stuck({item.id})
+        for episode in list(left):
+            if ids := {item.id for item in single if _brings(item, episode)}:
+                count_stuck(ids | rest_ids)
+                left.remove(episode)
+        missed = {(m.season or 0, m.episode or 0) for m in self.missed(key, left)}
+        unsearched = [e for e in left if (e.season, e.episode) not in missed]
+        counted["not_found"] = len(missed)
+        if rest_ids:
+            for _ in unsearched:
+                count_stuck(rest_ids)
+        else:
+            counted["looking_for"] = len(unsearched)
+        total = counted.total() if show and show.asked is not None else None
+        return TitleCounts(asked=total, **counted), wanted if is_movie else left
 
     def card(self, key: TitleKey, jobs: list[JobView]) -> ComingUpCard:
         title, year = self.name(key, jobs[0] if jobs else None)
+        counts, wanted = self.count(key, jobs)
         item, known = self.items.get(key), self.items.get(key) or self.details.get(key)
         return ComingUpCard(
             media_type=key[0],
@@ -246,10 +460,15 @@ class _Page:
             poster_path=known.poster_path if known else None,
             level=level_of(item) if item else None,
             in_cinemas=key in self.in_cinemas,
-            parts=parts_of(jobs),
-            looking_for=self.looking_for.get(key, 0),
+            job_id=None if key[1] else jobs[0].id,
+            parts=parts_of(job for job in jobs if not is_stuck(job)),
+            counts=counts,
+            looking_for=len(wanted),
+            not_found=self.missed(key, wanted),
             next_release=self.next_release.get(key),
-            added_by=self.owner(key) or next((_added_by(j.added_by) for j in jobs), None),
+            added_by=self.owner(key)
+            or next((_added_by(j.added_by) for j in jobs), None)
+            or self.asker_of(key),
             **self.marks(key),
         )
 
@@ -344,14 +563,15 @@ class ComingUpReader:
             details=self._details.known,
             next_release=next_release,
             in_cinemas={(m.media_type, m.tmdb_id) for m in upcoming.in_cinemas},
-            looking_for={},
+            misses=self._watchlist.misses(),
+            finished=finished,
             countries={key: origin.country for key, origin in self._origins.known.items()},
         )
         page.attention = [_stuck_item(page, job) for job in jobs if is_stuck(job)]
         page.attention += [_over_limit_item(request) for request in over_limit]
         self._add_shows(page, jobs, finished)
         self._add_movies(page)
-        return _grouped(page, [job for job in jobs if not is_stuck(job)], upcoming)
+        return _grouped(page, jobs, upcoming)
 
     async def _jobs(self, finished: Iterable[str]) -> list[JobView]:
         """The unfinished ones, then what finished in the last days, newest first."""
@@ -359,7 +579,7 @@ class ComingUpReader:
         done = {job.id: job for job in jobs if job.status is JobStatus.DONE}
         shown = [job for job in jobs if job.status not in SETTLED_STATUSES]
         shown += [done[job_id] for job_id in finished if job_id in done]
-        return await with_progress(shown, store=self._store, torrent=self._torrent)
+        return await with_progress(shown, store=self._store, torrent=self._torrent, with_stuck=True)
 
     def _add_shows(self, page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
         """How many episodes a show still wants. That is from when it was last read,
@@ -369,6 +589,8 @@ class ComingUpReader:
             item = page.items.get(key)
             if item is None:
                 continue
+            if looking_for is not None:
+                page.shows[key] = looking_for
             fresh = [
                 job
                 for job in jobs
@@ -383,7 +605,7 @@ class ComingUpReader:
             wanted = looking_for.episodes if looking_for else []
             missing = [e for e in wanted if not any(_brings(job, e) for job in fresh)]
             if missing:
-                page.looking_for[key] = len(missing)
+                page.looking_for[key] = missing
 
     def _add_movies(self, page: _Page) -> None:
         """Which movies a copy is looked for, and which have stopped."""
@@ -393,7 +615,7 @@ class ComingUpReader:
                 continue
             stage = movie_stage(item.movie, self._watchlist.movie_jobs(item.tmdb_id), self._store)
             if stage is MovieStage.SEARCHING:
-                page.looking_for[key] = 1
+                page.looking_for[key] = [WantedEpisode(*WHOLE_TITLE, 0)]
             elif stage is MovieStage.STOPPED and key not in flagged:
                 page.attention.append(
                     AttentionItem(
@@ -404,6 +626,7 @@ class ComingUpReader:
                         title=item.title,
                         year=item.year,
                         added_by=item.added_by,
+                        reason=StuckReason.MOVIE_STOPPED,
                     )
                 )
 
@@ -421,6 +644,8 @@ def _stuck_item(page: _Page, job: JobView) -> AttentionItem:
         episode=job.episode,
         job_id=job.id,
         cause=job.attention_cause,
+        reason=stuck_reason(job),
+        progress=job.progress.progress if job.progress else None,
         added_by=_added_by(job.added_by),
     )
 
@@ -447,16 +672,27 @@ def _over_limit_item(request: LimitRequest) -> AttentionItem:
         episode=request.episode,
         added_by=_added_by(request.owner_id),
         limit=request.reason,
+        reason=StuckReason.OVER_LIMIT,
         size_bytes=request.size_bytes,
     )
+
+
+def _titles_of(attention: list[AttentionItem]) -> list[TitleKey]:
+    return [(item.media_type, item.tmdb_id) for item in attention if item.media_type]
+
+
+def _is_waited_for(card: ComingUpCard) -> bool:
+    """More of it is wanted, or something keeps it from coming."""
+    return bool(card.looking_for) or card.is_delayed or card.waits_for_admin
 
 
 def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> ComingUpPage:
     by_title: dict[CardKey, list[JobView]] = {}
     for job in jobs:
         by_title.setdefault(_card_key(job), []).append(job)
-    for media_type, tmdb_id in page.looking_for:
-        by_title.setdefault((media_type, tmdb_id, ""), [])
+    for media_type, tmdb_id in [*page.looking_for, *_titles_of(page.attention)]:
+        if tmdb_id:
+            by_title.setdefault((media_type, tmdb_id, ""), [])
 
     downloading, waiting, ready = [], [], []
     for (media_type, tmdb_id, _), of_title in by_title.items():
@@ -464,10 +700,10 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
         states = {part.state for part in card.parts}
         if states & {PartState.DOWNLOADING, PartState.FINISHING}:
             downloading.append(card)
-        elif card.looking_for or PartState.WAITING in states:
-            waiting.append(card)
-        else:
+        elif states <= {PartState.READY} and not _is_waited_for(card):
             ready.append(card)
+        else:
+            waiting.append(card)
 
     shown = {(c.media_type, c.tmdb_id) for c in downloading + waiting + ready}
     dated = [*upcoming.releases, *upcoming.in_cinemas, *upcoming.undated, *upcoming.ended]
@@ -484,14 +720,13 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
         for key, item in page.items.items()
         if key not in placed
     ]
-    problems = {(a.media_type, a.tmdb_id): a for a in reversed(page.attention)}
-    not_out = _without(upcoming, shown)
+    others = [page.with_country(page.card(key, [])) for key in page.items if key not in shown]
+
+    def dressed(title: FollowedTitle) -> FollowedTitle:
+        owner = page.owner((title.media_type, title.tmdb_id))
+        return page.with_country(title).model_copy(update={"added_by": owner})
+
     return ComingUpPage(
-        delayed=[
-            page.with_country(page.problem_card(a))
-            for key, a in problems.items()
-            if key not in shown
-        ],
         attention=sorted(
             map(page.with_country, page.attention),
             key=lambda a: (a.title.casefold(), a.season or 0, a.episode or 0),
@@ -499,12 +734,8 @@ def _grouped(page: _Page, jobs: list[JobView], upcoming: UpcomingResponse) -> Co
         downloading=downloading,
         waiting=waiting,
         ready=ready,
-        out_now=out_now,
-        not_out=not_out.model_copy(
-            update={
-                "releases": [page.with_country(title) for title in not_out.releases],
-                "undated": [page.with_country(title) for title in not_out.undated],
-                "ended": [page.with_country(title) for title in not_out.ended],
-            }
-        ),
+        out_now=[dressed(title) for title in out_now],
+        not_out=_each(_without(upcoming, shown), dressed),
+        others=others,
+        stuck_episodes=page.stuck_episodes,
     )

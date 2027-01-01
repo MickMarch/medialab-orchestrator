@@ -4,7 +4,7 @@ whole series to single episodes, and the episode view, Retry and Check now route
 import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -18,6 +18,7 @@ from medialab_contracts import (
     LibraryEpisodesResponse,
     LibraryTmdbIdsResponse,
     MediaType,
+    MissReason,
     NumberingMode,
     Season,
     SeasonFollowMode,
@@ -44,6 +45,7 @@ from medialab_orchestrator.services.follow import (
     wanted_episodes,
 )
 from medialab_orchestrator.store import JobStatus, JobStore, Verdict, WatchlistStore
+from medialab_orchestrator.store.watchlist import LookingFor
 
 SHOW_ID = 1396
 OTHER_SHOW_ID = 2
@@ -331,7 +333,19 @@ class TestTick:
             year=2008,
             tmdb_id=SHOW_ID,
             exclude=[],
+            on_miss=ANY,
         )
+
+    async def test_why_an_episode_was_not_found_is_kept(
+        self, poller: FollowPoller, torrent_client, watchlist: WatchlistStore
+    ):
+        async def nothing(*_, on_miss, **__):
+            on_miss(MissReason.FEW_SHARERS)
+
+        torrent_client.pick_torrent.side_effect = nothing
+        await poller.tick()
+        reasons = watchlist.misses()[MediaType.SHOW, SHOW_ID]
+        assert reasons[1, 1].reason is MissReason.FEW_SHARERS
 
     async def test_a_pack_is_checked_against_the_first_day_of_its_season(
         self, poller: FollowPoller, torrent_client
@@ -508,9 +522,17 @@ class TestAdded:
         await asyncio.wait_for(checked.wait(), timeout=1)
         running.cancel()
 
+    @pytest.mark.parametrize("was_read_by_an_older_version", [False, True])
     async def test_a_show_that_was_never_read_is_checked_at_the_start(
-        self, poller: FollowPoller, followed: WatchlistItem, mocker
+        self,
+        poller: FollowPoller,
+        followed: WatchlistItem,
+        watchlist: WatchlistStore,
+        mocker,
+        was_read_by_an_older_version: bool,
     ) -> None:
+        if was_read_by_an_older_version:
+            watchlist.set_looking_for(SHOW_ID, LookingFor(datetime.now(UTC), []))
         checked = asyncio.Event()
         mocker.patch.object(poller, "check_show", AsyncMock(side_effect=lambda _: checked.set()))
         running = asyncio.create_task(poller.run_added())
@@ -1293,8 +1315,28 @@ class TestPickClient:
                 "min_seeders": MIN_SEEDERS,
             },
             accept=(404,),
+            on_accepted=ANY,
             wait_seconds=300.0,
         )
+
+    @pytest.mark.parametrize(
+        ("body", "told"),
+        [
+            ({"reason": "few_sharers"}, [MissReason.FEW_SHARERS]),
+            ({}, []),  # a downloader from before the reasons
+            ({"reason": "moon_phase"}, []),
+        ],
+    )
+    async def test_it_passes_on_why_there_is_no_copy(self, mocker, body, told):
+        mocker.patch.object(torrent_downloader.config, "torrent_downloader_url", "http://td")
+        client = TorrentDownloaderClient()
+        answer = {"status": "error", "code": "NO_CANDIDATE", "detail": "None.", **body}
+        client._transport = httpx.MockTransport(lambda _: httpx.Response(404, json=answer))
+        reasons: list[MissReason] = []
+        picked = await client.pick_torrent(
+            TITLE, season=2, episode=5, resolution=RESOLUTION, on_miss=reasons.append
+        )
+        assert (picked, reasons) == (None, told)
 
     async def test_season_pick_omits_the_episode_and_carries_the_timeout(self, mocker):
         request = mocker.patch.object(TorrentDownloaderClient, "request", AsyncMock())

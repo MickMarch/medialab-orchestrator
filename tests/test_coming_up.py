@@ -1,6 +1,7 @@
 """One card per title, in the first group that applies."""
 
 import asyncio
+import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -12,7 +13,9 @@ from medialab_contracts import (
     FollowRequest,
     FollowStart,
     FollowStartMode,
+    LimitReason,
     MediaType,
+    MissReason,
     MovieAvailability,
     MovieFollowRequest,
     NoticeDetail,
@@ -21,6 +24,7 @@ from medialab_contracts import (
     Season,
     SeriesEpisodesResponse,
     ShowOrigin,
+    StuckReason,
     TitleDetail,
     WatchlistAddRequest,
 )
@@ -28,15 +32,19 @@ from medialab_contracts import (
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import coming_up
 from medialab_orchestrator.services import releases as release_service
+from medialab_orchestrator.services.attention import NOBODY_SHARES_MESSAGE
+from medialab_orchestrator.services.attention_items import items_for
 from medialab_orchestrator.services.coming_up import READY_FOR
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.store import JobStatus
+from medialab_orchestrator.store.limit_requests import LimitRequest
 from medialab_orchestrator.store.watchlist import LookingFor, MovieJobs, WantedEpisode
 
 SEVERANCE, DUNE = 95396, 438631
 SOON = date.today() + timedelta(days=30)
 LATER = SOON + timedelta(days=30)
 LONG_AGO = date(2020, 1, 1)
+SECTIONS = ("needs_you", "downloading", "waiting", "ready")
 
 
 @pytest.fixture
@@ -59,6 +67,7 @@ class World:
     ):
         self.count += 1
         torrent_hash = more.pop("torrent_hash", f"{self.count:040x}")
+        added_by = more.pop("added_by", None)
         job = self.store.create_job(
             torrent_hash=torrent_hash,
             release_name=f"release.{self.count}",
@@ -66,10 +75,27 @@ class World:
             tmdb_id=tmdb_id,
             season=season,
             episode=episode,
+            added_by=added_by,
         )
         if status is JobStatus.DONE:
             return self.context.notices.finish_job(job.id, NoticeDetail.OFF)
         return self.store.update_job(job.id, status=status, **more)
+
+    def ask_over_limit(self, season=None, episode=None) -> None:
+        self.context.limits.requests.ask(
+            LimitRequest(
+                media_type=MediaType.SHOW,
+                tmdb_id=SEVERANCE,
+                season=season,
+                episode=episode,
+                is_listed=season is None,
+                title="Severance",
+                year=2022,
+                owner_id="a",
+                reason=LimitReason.SIZE,
+                size_bytes=1,
+            )
+        )
 
     def show(self, level=FollowLevel.DOWNLOAD) -> None:
         self.watchlist.add(MediaType.SHOW, SEVERANCE, WatchlistAddRequest(title="Severance"))
@@ -95,6 +121,11 @@ class World:
     def wants(self, *episodes: WantedEpisode, since: datetime | None = None) -> None:
         since = since or datetime.now(UTC)
         self.watchlist.set_looking_for(SEVERANCE, LookingFor(since, list(episodes)))
+
+    def seen_by(self, page, role=Role.ADMIN, **who):
+        asker = Asker(role=role, **who)
+        items = items_for(self.context, asker, page.attention)
+        return coming_up.page_for(page, self.context.household, items)
 
     async def page(self):
         return await self.context.coming_up.read()
@@ -162,7 +193,8 @@ async def test_a_failed_download_without_a_torrent_is_not_tried_again(world):
     world.job(JobStatus.FAILED, 1, 1, torrent_hash=None)
     page = await world.page()
     assert len(page.attention) == 1
-    assert page.waiting == []
+    [card] = page.waiting
+    assert (card.parts, card.is_delayed) == ([], True)
 
 
 @pytest.mark.parametrize("status", [JobStatus.DELETED, JobStatus.DISMISSED])
@@ -377,7 +409,7 @@ async def test_a_show_that_shares_its_name_has_its_country_everywhere(world):
 async def test_a_show_with_only_a_problem_has_its_country(world):
     world.torrent.show_origin.side_effect = _from("UK")
     world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
-    assert [card.country for card in (await world.page()).delayed] == ["UK"]
+    assert [card.country for card in (await world.page()).waiting] == ["UK"]
 
 
 async def test_a_show_that_is_not_out_yet_has_its_country(world):
@@ -444,9 +476,287 @@ async def test_a_title_that_waits_for_an_admin_is_listed_once(world):
     world.job(JobStatus.NEEDS_ATTENTION, 1, 2)
     await world.dates((3, 1, SOON))
     page = await world.page()
-    theirs, all_of_it = (
-        coming_up.page_for(Asker(role=role), page, world.context.household, [])
-        for role in (Role.GENERAL, Role.ADMIN)
+    for role, group in ((Role.GENERAL, "waiting"), (Role.ADMIN, "needs_you")):
+        seen = world.seen_by(page, role)
+        groups = {name: len(getattr(seen, name)) for name in SECTIONS}
+        assert groups == {**dict.fromkeys(SECTIONS, 0), group: 1}
+        assert seen.not_out.releases == []
+
+
+def eps(*numbers: int, season: int = 1) -> list[WantedEpisode]:
+    return [WantedEpisode(season, n, season) for n in numbers]
+
+
+def counts(card) -> dict:
+    return card.counts.model_dump(exclude_defaults=True)
+
+
+def transfer(job, *, progress=0.5, idle=0) -> dict:
+    return {
+        "hash": job.torrent_hash,
+        "state": "stalledDL",
+        "progress": progress,
+        "download_speed": 0,
+        "idle_seconds": idle,
+    }
+
+
+async def test_the_counts_add_up_to_what_was_asked_for(world):
+    world.show()
+    asked = eps(*range(1, 11))
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(8, 9, 10), asked, [(1, 1), (1, 2)])
     )
-    assert ([c.tmdb_id for c in theirs.waiting], theirs.not_out.releases) == ([SEVERANCE], [])
-    assert (all_of_it.waiting, len(all_of_it.not_out.releases)) == ([], 1)
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.FEW_SHARERS, (1, 8))
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, 9))
+    # Found since then: no longer missing.
+    world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, 3))
+    moving, slow = world.job(JobStatus.DOWNLOADING, 1, 3), world.job(JobStatus.DOWNLOADING, 1, 4)
+    world.job(JobStatus.DOWNLOAD_SUBMITTED, 1, 5)
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 6)
+    world.job(JobStatus.DONE, 1, 7)
+    world.torrent.transfers.return_value = {"data": [transfer(moving), transfer(slow, idle=3600)]}
+    page = await world.page()
+    [card] = world.seen_by(page).needs_you
+    assert counts(card) == {
+        "asked": 10,
+        "ready": 3,
+        "downloading": 1,
+        "slow": 1,
+        "starting": 1,
+        "needs_you": 1,
+        "not_found": 2,
+        "looking_for": 1,
+    }
+    assert [(m.episode, m.reason) for m in card.not_found] == [
+        (8, MissReason.FEW_SHARERS),
+        (9, MissReason.NOT_LISTED),
+    ]
+    [theirs] = world.seen_by(page, Role.GENERAL).downloading
+    assert (theirs.counts.needs_you, theirs.counts.with_admin, theirs.groups) == (0, 1, [])
+
+
+async def test_a_season_in_one_piece_counts_its_episodes(world):
+    world.show()
+    now = datetime.now(UTC)
+    world.watchlist.set_looking_for(SEVERANCE, LookingFor(now, [], eps(1, 2, 3), []))
+    world.job(JobStatus.DOWNLOADING, 1)
+    world.job(JobStatus.DOWNLOADING, 4, 1)  # asked for by hand
+    [card] = (await world.page()).downloading
+    assert counts(card) == {"asked": 4, "downloading": 4}
+
+
+async def test_a_better_copy_on_its_way_leaves_the_episode_ready(world):
+    world.show()
+    world.watchlist.set_looking_for(SEVERANCE, LookingFor(datetime.now(UTC), [], eps(1), [(1, 1)]))
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1)
+    [card] = world.seen_by(await world.page()).needs_you
+    assert counts(card) == {"asked": 1, "ready": 1}
+
+
+async def test_what_was_read_before_the_counts_says_no_total(world):
+    world.show()
+    world.wants(*eps(1, 2))
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"looking_for": 2}
+
+
+@pytest.mark.parametrize(
+    ("idle", "state", "group"),
+    [
+        (3599, PartState.DOWNLOADING, "downloading"),
+        (3600, PartState.SLOW, "waiting"),
+    ],
+)
+async def test_slow_is_an_hour_without_data(world, idle, state, group):
+    job = world.job(JobStatus.DOWNLOADING, 1, 1)
+    world.torrent.transfers.return_value = {"data": [transfer(job, idle=idle)]}
+    [card] = getattr(await world.page(), group)
+    assert [part.state for part in card.parts] == [state]
+
+
+async def test_what_is_stuck_is_grouped_by_reason(world):
+    nobody = {"last_error": NOBODY_SHARES_MESSAGE}
+    for episode in (3, 1, 2):
+        world.job(JobStatus.NEEDS_ATTENTION, 1, episode, **nobody)
+    half = world.job(JobStatus.NEEDS_ATTENTION, 1, 4, **nobody)
+    world.job(JobStatus.FAILED, 1, 5, torrent_hash=None)
+    world.torrent.transfers.return_value = {"data": [transfer(half, progress=0.4)]}
+    [card] = world.seen_by(await world.page()).needs_you
+    assert [(g.reason, [i.episode for i in g.items]) for g in card.groups] == [
+        (StuckReason.NOBODY_SHARES, [1, 2, 3]),
+        (StuckReason.STOPPED_PARTWAY, [4]),
+        (StuckReason.NOT_STARTED, [5]),
+    ]
+    assert card.groups[1].items[0].progress == 0.4
+    assert counts(card) == {"needs_you": 5}
+
+
+async def test_stuck_downloads_without_a_title_are_cards_of_their_own(world):
+    jobs = [world.job(JobStatus.NEEDS_ATTENTION, tmdb_id=0) for _ in range(2)]
+    cards = world.seen_by(await world.page()).needs_you
+    assert {card.job_id for card in cards} == {job.id for job in jobs}
+    assert [len(card.groups) for card in cards] == [1, 1]
+
+
+async def test_a_movie_says_why_it_was_not_found(world):
+    world.movie(home_date=LONG_AGO)
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"looking_for": 1}
+    world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.OTHER_QUALITY)
+    [card] = (await world.page()).waiting
+    assert counts(card) == {"not_found": 1}
+    assert [(m.season, m.episode, m.reason) for m in card.not_found] == [
+        (None, None, MissReason.OTHER_QUALITY)
+    ]
+
+
+async def test_a_title_off_the_list_forgets_why(world):
+    world.movie(home_date=LONG_AGO)
+    world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.OTHER_QUALITY)
+    world.watchlist.remove(MediaType.MOVIE, DUNE)
+    assert world.watchlist.misses() == {}
+
+
+def test_one_title_has_the_same_card(app_client, world):
+    world.show()
+    url = f"/api/v1/titles/show/{SEVERANCE}/status"
+    assert app_client.get(url).json()["title"] == "Severance"
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1)
+    world.context.coming_up.forget()
+    [card] = app_client.get("/api/v1/coming-up").json()["needs_you"]
+    assert app_client.get(url).json() == card
+    assert app_client.get("/api/v1/titles/show/1/status").status_code == 404
+
+
+async def test_what_came_once_and_is_not_there_is_counted_too(world):
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), [], eps(1, 2), [(1, 1)])
+    )
+    world.context.coming_up.forget()
+    card = coming_up.status_for(
+        await world.page(), world.context.household, [], MediaType.SHOW, SEVERANCE
+    )
+    assert counts(card) == {"asked": 2, "ready": 1, "gone": 1}
+
+
+async def test_a_stuck_episode_is_not_also_missing(world):
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(1, 2), eps(1, 2), [])
+    )
+    for episode in (1, 2):
+        world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, episode))
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1)
+    [card] = world.seen_by(await world.page()).needs_you
+    assert counts(card) == {"asked": 2, "needs_you": 1, "not_found": 1}
+    assert [m.episode for m in card.not_found] == [2]
+
+
+async def test_a_queued_download_is_not_slow(world):
+    job = world.job(JobStatus.DOWNLOADING, 1, 1)
+    queued = transfer(job, idle=9000) | {"state": "queuedDL"}
+    world.torrent.transfers.return_value = {"data": [queued]}
+    [card] = (await world.page()).waiting
+    assert [part.state for part in card.parts] == [PartState.WAITING]
+
+
+async def test_one_of_two_stuck_copies_is_enough_to_need_you(world):
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1, added_by="a")
+    world.job(JobStatus.NEEDS_ATTENTION, 1, 1, added_by="b", tries=9)
+    page = await world.page()
+    [mine] = world.seen_by(page, Role.GENERAL, id="a").needs_you
+    assert counts(mine) == {"needs_you": 1}
+    [theirs] = world.seen_by(page, Role.GENERAL, id="b").waiting
+    assert counts(theirs) == {"with_admin": 1}
+
+
+async def test_the_rest_over_the_limit_needs_an_answer(world):
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(1, 2, 3), eps(1, 2, 3), [])
+    )
+    world.ask_over_limit()
+    page = await world.page()
+    [card] = world.seen_by(page).needs_you
+    assert counts(card) == {"asked": 3, "needs_you": 3}
+    [theirs] = world.seen_by(page, Role.GENERAL).waiting
+    assert counts(theirs) == {"asked": 3, "with_admin": 3}
+
+
+def test_a_general_user_can_ask_for_one_title(world):
+    page = coming_up.ComingUpPage(not_out={"releases": [], "undated": []})
+    assert coming_up.status_for(page, world.context.household, [], MediaType.SHOW, 1) is None
+
+
+def test_an_older_version_still_reads_what_is_wanted(world):
+    """Going back must stay possible: its column keeps its shape."""
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(1), eps(1, 2), [(1, 2)])
+    )
+    with world.watchlist._cursor() as cur:
+        row = cur.execute("SELECT follow_looking_for, follow_asked FROM watchlist_item").fetchone()
+        _, episodes = json.loads(row[0])
+        assert episodes == [[1, 1, 1]]
+        cur.execute("UPDATE watchlist_item SET follow_asked = NULL")
+    [stored] = world.watchlist.looking_for().values()
+    assert (stored.episodes, stored.asked) == (eps(1), None)
+
+
+def test_reasons_are_kept_only_while_they_hold(world):
+    miss = MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, 1)
+    world.watchlist.record_miss(*miss)  # a search that ends after the title was called off
+    assert world.watchlist.misses() == {}
+    world.show()
+    world.watchlist.record_miss(*miss)
+    world.watchlist.record_submission(SEVERANCE, 1, 1, "job")
+    assert world.watchlist.misses() == {}
+    world.watchlist.record_miss(*miss)
+    world.show()  # other options
+    assert world.watchlist.misses() == {}
+    world.movie(home_date=LONG_AGO)
+    world.watchlist.record_miss(MediaType.MOVIE, DUNE, MissReason.NOT_LISTED)
+    world.watchlist.retry_movie(DUNE)
+    assert world.watchlist.misses() == {}
+
+
+@pytest.mark.parametrize(
+    ("asks", "ready", "expected"),
+    [
+        ([(1, 1)], [], {"asked": 2, "needs_you": 1, "looking_for": 1}),
+        ([(1, 1)], [(1, 1), (1, 2)], {"asked": 2, "ready": 2}),
+        ([(1, None)], [], {"asked": 2, "needs_you": 2}),
+        ([(None, None), (1, 1)], [], {"asked": 2, "needs_you": 2}),
+        ([(4, 1)], [], {"asked": 3, "needs_you": 1, "looking_for": 2}),
+    ],
+)
+async def test_an_episode_over_the_limit_counts_once(world, asks, ready, expected):
+    world.show()
+    wanted = [e for e in eps(1, 2) if (e.season, e.episode) not in ready]
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), wanted, eps(1, 2), ready)
+    )
+    for season, episode in asks:
+        world.ask_over_limit(season, episode)
+    [card] = world.seen_by(await world.page()).needs_you
+    assert counts(card) == expected
+
+
+async def test_what_was_given_up_is_not_asked_for_from_then_on(world):
+    world.show()
+    world.watchlist.set_looking_for(
+        SEVERANCE, LookingFor(datetime.now(UTC), eps(1, 2), eps(1, 2), [])
+    )
+    world.watchlist.ignore_episodes(SEVERANCE, [(1, 1)])
+    [stored] = world.watchlist.looking_for().values()
+    assert (stored.episodes, stored.asked) == (eps(2), eps(2))
+
+
+def test_a_found_copy_ends_the_reason_of_that_episode_only(world):
+    world.show()
+    for episode in (1, 2):
+        world.watchlist.record_miss(MediaType.SHOW, SEVERANCE, MissReason.NOT_LISTED, (1, episode))
+    world.watchlist.forget_miss(MediaType.SHOW, SEVERANCE, (1, 1))
+    assert list(world.watchlist.misses()[MediaType.SHOW, SEVERANCE]) == [(1, 2)]

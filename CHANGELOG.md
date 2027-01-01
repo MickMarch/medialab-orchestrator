@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /coming-up` says how each title stands: `counts` in episodes that add up to what was asked for, `groups` of what is stuck by reason, and `not_found` with why the last search took no copy: too few sharers, only another quality, only copies that failed before, or not listed (MickMarch/medialab#286).
+- `GET /titles/{media_type}/{tmdb_id}/status`: the same card for one title.
+- A started download that got no data for an hour is `slow`.
+- Who added a title that is not out yet.
+
+### Changed
+
+- A title is in one place on `GET /coming-up`: in `needs_you` when the person who looks can do something about it, else in the first group that applies. A title with only slow downloads is in `waiting`.
+
 ## [2.28.0] - 2027-01-01
 
 ### Added

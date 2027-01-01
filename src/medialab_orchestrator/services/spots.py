@@ -23,7 +23,7 @@ LONGEST_STEP_SECONDS = 120.0
 """What one look adds at most; the time before it was not watched."""
 
 _PAUSED_STATES = frozenset({"stoppedDL", "pausedDL"})
-_QUEUED_STATES = frozenset({"queuedDL", "checkingDL", "checkingResumeData", "allocating", "moving"})
+QUEUED_STATES = frozenset({"queuedDL", "checkingDL", "checkingResumeData", "allocating", "moving"})
 """qBittorrent has not let it try yet, so no data says nothing."""
 
 type _Transfer = dict[str, Any]
@@ -32,7 +32,7 @@ type _Transfer = dict[str, Any]
 def _has_no_data(transfer: _Transfer) -> bool:
     idle = transfer.get("idle_seconds")
     return (
-        transfer.get("state") not in _QUEUED_STATES
+        transfer.get("state") not in QUEUED_STATES
         and idle is not None
         and idle >= STALLED_AFTER_SECONDS
     )

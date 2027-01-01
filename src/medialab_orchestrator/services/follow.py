@@ -360,6 +360,32 @@ def wanted_episodes(
     return sorted(wanted, key=lambda e: (e.air_date or date.min, e.season, e.episode))
 
 
+def asked_episodes(
+    browse: ShowBrowseResponse,
+    follow: FollowState,
+    submissions: Submissions,
+    *,
+    now: datetime,
+    delay_hours: int,
+) -> list[EpisodeState]:
+    """Every chosen episode that is out, whether or not it is there already, except
+    what was deleted or given up on purpose."""
+    meant = _as_meant(browse, follow)
+
+    def is_dropped(episode: EpisodeState) -> bool:
+        state, _ = submissions.get((episode.season, episode.episode), (None, None))
+        return state is SubmissionState.IGNORED and not episode.in_library
+
+    return [
+        episode
+        for episode in browse.episodes
+        if _is_regular(episode)
+        and _is_chosen(episode, meant)
+        and not is_dropped(episode)
+        and _aired_long_enough(episode, now=now, delay_hours=delay_hours)
+    ]
+
+
 def annotate_follow(
     browse: ShowBrowseResponse,
     follow: FollowState,
@@ -446,11 +472,12 @@ class FollowPoller:
 
     async def run_added(self) -> None:
         """Check each show that ``wake`` names, unless the poll is paused. What a
-        show wants is not known before its first check, so those come first."""
+        show wants is not known before its first check, so those come first, and so
+        do shows last checked before what was asked for was kept."""
         run_in_background()
         self._woken = woken = asyncio.Event()
         for tmdb_id, looking_for in self._watchlist.looking_for().items():
-            if looking_for is None:
+            if looking_for is None or looking_for.asked is None:
                 self.wake(tmdb_id)
         while True:
             await woken.wait()
@@ -640,7 +667,16 @@ class FollowPoller:
                 browse, follow, submissions, now=now, delay_hours=delay_hours
             )
         ]
-        self._watchlist.set_looking_for(browse.tmdb_id, LookingFor(now, wanted))
+        asked = asked_episodes(browse, follow, submissions, now=now, delay_hours=delay_hours)
+        self._watchlist.set_looking_for(
+            browse.tmdb_id,
+            LookingFor(
+                now,
+                wanted,
+                [WantedEpisode(e.season, e.episode, pack_season(e)) for e in asked],
+                [(e.season, e.episode) for e in asked if e.in_library],
+            ),
+        )
 
     def _want_what_packs_lack(self, tmdb_id: int) -> None:
         """Every episode counts as fetched while its pack downloads. What the
@@ -838,11 +874,17 @@ class FollowPoller:
             absolute=absolute_number(numbering, episode),
             prefer_multi_audio=follow.prefer_multi_audio,
             aired=episode.air_date,
+            on_miss=lambda reason: self._watchlist.record_miss(
+                MediaType.SHOW, browse.tmdb_id, reason, (episode.season, episode.episode)
+            ),
             **self._identity(browse, episode),
         )
         if result is None:
             self._missed[browse.tmdb_id, episode.season, episode.episode] = monotonic()
             return
+        self._watchlist.forget_miss(
+            MediaType.SHOW, browse.tmdb_id, (episode.season, episode.episode)
+        )
         code = episode_code(season, number)
         # The job keeps the canonical scope, like a manual download, so the
         # browse view and the next tick see the episode as queued.
