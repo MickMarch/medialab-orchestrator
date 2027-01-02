@@ -125,7 +125,7 @@ class World:
     def seen_by(self, page, role=Role.ADMIN, **who):
         asker = Asker(role=role, **who)
         items = items_for(self.context, asker, page.attention)
-        return coming_up.page_for(page, self.context.household, items, {})
+        return coming_up.page_for(page, self.context.household, items, coming_up.GoingOn())
 
     async def page(self):
         return await self.context.coming_up.read()
@@ -636,7 +636,12 @@ async def test_what_came_once_and_is_not_there_is_counted_too(world):
     )
     world.context.coming_up.forget()
     card = coming_up.status_for(
-        await world.page(), world.context.household, [], MediaType.SHOW, SEVERANCE, {}
+        await world.page(),
+        world.context.household,
+        [],
+        MediaType.SHOW,
+        SEVERANCE,
+        coming_up.GoingOn(),
     )
     assert counts(card) == {"asked": 2, "ready": 1, "gone": 1}
 
@@ -687,7 +692,12 @@ async def test_the_rest_over_the_limit_needs_an_answer(world):
 
 def test_a_general_user_can_ask_for_one_title(world):
     page = coming_up.ComingUpPage(not_out={"releases": [], "undated": []})
-    assert coming_up.status_for(page, world.context.household, [], MediaType.SHOW, 1, {}) is None
+    assert (
+        coming_up.status_for(
+            page, world.context.household, [], MediaType.SHOW, 1, coming_up.GoingOn()
+        )
+        is None
+    )
 
 
 def test_an_older_version_still_reads_what_is_wanted(world):

@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 from medialab_contracts import (
@@ -52,6 +53,12 @@ _DONE_TEXTS = {
 }
 
 type TitleKey = tuple[MediaType, int]
+type Step = Callable[[], Awaitable[None]]
+"""Raises when it does not work out."""
+
+
+class StepFailedError(Exception):
+    """With the reason, for whoever reads the outcome."""
 
 
 @dataclass
@@ -92,15 +99,7 @@ class GroupAnswers:
         items = [item for item in items if action in item.actions]
         if not items:
             raise taken_care_of()
-        # Nothing is awaited from here on, so that two presses cannot both start.
-        current = self._runs.get(title)
-        if current is not None and current.answer.is_running:
-            raise conflict("The last answer for this title is still being carried out.")
-        run = _Run(asker, GroupRun(action=action, total=len(items)))
-        self._runs[title] = run
-        task = asyncio.create_task(self._carry_out(run, items))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self.begin(asker, title, action, [partial(self._answer, asker, i, action) for i in items])
         text = f"Working on {len(items)}."
         left_out = len(asked) - len(items)
         if left_out:
@@ -109,22 +108,41 @@ class GroupAnswers:
             )
         return AttentionResult(text=text)
 
+    def begin(
+        self, asker: Asker, title: TitleKey, action: AttentionAction, steps: Sequence[Step]
+    ) -> None:
+        """Awaits nothing, so that two presses cannot both start."""
+        current = self._runs.get(title)
+        if current is not None and current.answer.is_running:
+            raise conflict("The last answer for this title is still being carried out.")
+        run = _Run(asker, GroupRun(action=action, total=len(steps)))
+        self._runs[title] = run
+        task = asyncio.create_task(self._carry_out(run, steps))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     async def stop(self) -> None:
         for task in list(self._tasks):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    async def _carry_out(self, run: _Run, items: list[AttentionItem]) -> None:
+    async def _carry_out(self, run: _Run, steps: Sequence[Step]) -> None:
         # Leaves searches for people who wait for one.
         run_in_background()
         action = run.answer.action
         problems: Counter[str] = Counter()
         try:
-            for item in items:
-                problem = await self._answer(run.asker, item, action)
-                if problem:
-                    problems[problem] += 1
+            for step in steps:
+                try:
+                    await step()
+                except StepFailedError as exc:
+                    problems[str(exc)] += 1
+                except AppException as exc:
+                    problems[exc.detail] += 1
+                except Exception as exc:  # noqa: BLE001 - the others still get their answer
+                    app_logger.warning("One of several (%s) failed: %s", action.value, exc)
+                    problems[_WENT_WRONG] += 1
                 run.answer.done += 1
         finally:
             run.answer.text = _outcome(action, run.answer.done, problems)
@@ -132,17 +150,10 @@ class GroupAnswers:
             run.ended_at = datetime.now(UTC)
             self._ctx.coming_up.forget()
 
-    async def _answer(self, asker: Asker, item: AttentionItem, action: AttentionAction) -> str:
-        """Why it did not work out; empty when it did."""
-        try:
-            await act(self._ctx, asker, item.id, action)
-        except AppException as exc:
-            return exc.detail
-        except Exception as exc:  # noqa: BLE001 - the others still get their answer
-            app_logger.warning("%s of %s failed: %s", action.value, item.id, exc)
-            return _WENT_WRONG
-        is_handed_on = action is AttentionAction.ASK_ADMIN
-        return _STILL_STUCK_TEXT if not is_handed_on and self._is_still_stuck(item) else ""
+    async def _answer(self, asker: Asker, item: AttentionItem, action: AttentionAction) -> None:
+        await act(self._ctx, asker, item.id, action)
+        if action is not AttentionAction.ASK_ADMIN and self._is_still_stuck(item):
+            raise StepFailedError(_STILL_STUCK_TEXT)
 
     def _is_still_stuck(self, item: AttentionItem) -> bool:
         """By the latest download of the same: another copy is a new one."""

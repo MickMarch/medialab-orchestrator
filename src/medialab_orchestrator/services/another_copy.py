@@ -33,6 +33,24 @@ class OtherCopyTooLargeError(Exception):
         super().__init__("The only other copy is larger than you may add.")
 
 
+def failed_for(
+    ctx: AppContext, media_type: MediaType, tmdb_id: int, season: int | None, episode: int | None
+) -> list[str]:
+    """The copies of something that is not there and came to nothing."""
+    jobs = [
+        job
+        for job in ctx.store.list_jobs_for_title(media_type, tmdb_id)
+        if (job.season, job.episode) == (season, episode) and not job.placed_paths
+    ]
+    replaced = ctx.store.redone_by(job.id for job in jobs)
+    return marks_of(
+        job
+        for job in jobs
+        if job.status in (JobStatus.NEEDS_ATTENTION, JobStatus.DISMISSED)
+        or (job.status is JobStatus.DELETED and job.id in replaced)
+    )
+
+
 def failed_copies(ctx: AppContext, stuck: PipelineJob) -> tuple[list[str], list[str]]:
     """The hash and the name of every copy of the same that came to nothing, and the
     same without the copies that never started, which can still be good."""

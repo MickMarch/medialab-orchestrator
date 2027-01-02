@@ -25,6 +25,7 @@ from medialab_contracts import (
     MediaType,
     MissedPart,
     MovieStage,
+    OptionsSearch,
     PartState,
     ShowOrigin,
     StuckGroup,
@@ -227,8 +228,12 @@ class ComingUpPage(ComingUpResponse):
     """For each episode that is stuck, the ids of the attention items about it."""
 
 
-type Runs = Mapping[tuple[MediaType, int], GroupRun]
-"""By title, the answers for several items that this person may hear about."""
+@dataclass(frozen=True)
+class GoingOn:
+    """By title, what is carried out behind the page and this person may hear about."""
+
+    runs: Mapping[TitleKey, GroupRun] = field(default_factory=dict)
+    searches: Mapping[TitleKey, OptionsSearch] = field(default_factory=dict)
 
 
 class _Viewer:
@@ -239,9 +244,9 @@ class _Viewer:
         page: ComingUpPage,
         household: Household,
         attention: list[AttentionItem],
-        runs: Runs,
+        going_on: GoingOn,
     ) -> None:
-        self._runs = runs
+        self._going_on = going_on
         self._names = household.names()
         self._episodes = page.stuck_episodes
         self._items: dict[CardKey, list[AttentionItem]] = {}
@@ -262,9 +267,14 @@ class _Viewer:
         counts = card.counts.model_copy(
             update={"needs_you": theirs, "with_admin": card.counts.with_admin - theirs}
         )
-        run = self._runs.get((card.media_type, card.tmdb_id))
+        title = card.media_type, card.tmdb_id
         return self.name(card).model_copy(
-            update={"counts": counts, "groups": groups_of(items), "run": run}
+            update={
+                "counts": counts,
+                "groups": groups_of(items),
+                "run": self._going_on.runs.get(title),
+                "search": self._going_on.searches.get(title),
+            }
         )
 
 
@@ -277,10 +287,10 @@ def _needs_them(card: ComingUpCard) -> bool:
 
 
 def page_for(
-    page: ComingUpPage, household: Household, attention: list[AttentionItem], runs: Runs
+    page: ComingUpPage, household: Household, attention: list[AttentionItem], going_on: GoingOn
 ) -> ComingUpResponse:
     """The page as one person sees it, with the items that are for them."""
-    viewer = _Viewer(page, household, attention, runs)
+    viewer = _Viewer(page, household, attention, going_on)
     seen = {
         name: [viewer.card(card) for card in cards]
         for name, cards in (
@@ -305,12 +315,12 @@ def status_for(
     attention: list[AttentionItem],
     media_type: MediaType,
     tmdb_id: int,
-    runs: Runs,
+    going_on: GoingOn,
 ) -> ComingUpCard | None:
     """One title as this person sees it; ``None`` when nothing is known of it."""
     cards = [*page.downloading, *page.waiting, *page.ready, *page.others]
     found = next((c for c in cards if (c.media_type, c.tmdb_id) == (media_type, tmdb_id)), None)
-    return _Viewer(page, household, attention, runs).card(found) if found else None
+    return _Viewer(page, household, attention, going_on).card(found) if found else None
 
 
 def _each(

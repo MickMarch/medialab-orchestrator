@@ -10,6 +10,7 @@ from medialab_contracts import (
     AttentionResult,
     GroupAnswerRequest,
     MediaType,
+    OptionsSearchRequest,
 )
 
 from medialab_orchestrator.core.access import get_asker
@@ -68,6 +69,56 @@ async def deal_with_several(
     ctx: AppContext = Depends(get_context),
 ) -> AttentionResult:
     return await ctx.group_answers.start(asker, (media_type, tmdb_id), body.item_ids, action)
+
+
+@router.post(
+    "/titles/{media_type}/{tmdb_id}/search",
+    response_model=AttentionResult,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Look for other copies with lower quality or fewer sharers. Nothing starts yet.",
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def search_with_options(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    body: OptionsSearchRequest,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
+) -> AttentionResult:
+    return await ctx.options_search.start(asker, (media_type, tmdb_id), body)
+
+
+@router.delete(
+    "/titles/{media_type}/{tmdb_id}/search",
+    response_model=AttentionResult,
+    summary="End that search, or forget what it found.",
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def forget_search(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    ctx: AppContext = Depends(get_context),
+) -> AttentionResult:
+    return await ctx.options_search.forget((media_type, tmdb_id))
+
+
+@router.post(
+    "/titles/{media_type}/{tmdb_id}/search/accept",
+    response_model=AttentionResult,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Get what that search found. It can be used for an hour.",
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def accept_found(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
+) -> AttentionResult:
+    return await ctx.options_search.accept(asker, (media_type, tmdb_id))
 
 
 @router.post(

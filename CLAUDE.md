@@ -209,6 +209,7 @@ src/medialab_orchestrator/
 │                limits (what a general user may add), adding (cancel, over-limit answers),
 │                attention_items (what needs somebody: wording and possible actions),
 │                group_answers (one answer for everything stuck for the same reason),
+│                options_search (other copies with lower quality or fewer sharers, when asked for),
 │                attention_desk (doing them, and telling the admins), another_copy (the best
 │                copy that did not fail before), retry (from the last good state),
 │                discover (watchlist kind + best-effort library annotation),
