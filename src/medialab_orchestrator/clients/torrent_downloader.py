@@ -258,6 +258,8 @@ class TorrentDownloaderClient(DownstreamClient):
         aired: date | None = None,
         whole_series_of: int | None = None,
         on_miss: Callable[[MissReason], None] | None = None,
+        lower_quality: bool = False,
+        any_seeders: bool = False,
     ) -> Any:
         """The downloader's automatic pick: a movie, one episode, a season's
         pack when ``episode`` is unset, or all ``whole_series_of`` seasons. A bare
@@ -269,7 +271,8 @@ class TorrentDownloaderClient(DownstreamClient):
         resolution instead of the downloader's setting. ``exclude`` are the
         hashes and release names of copies that failed. ``tmdb_id`` tells a show
         from others of its name, and ``aired`` refuses older uploads. ``on_miss`` is
-        told why there is no copy. Any other failure
+        told why there is no copy. ``lower_quality`` and ``any_seeders`` are only for
+        what an admin asked for. Any other failure
         (qBittorrent down, unreachable) raises as usual."""
         params: dict[str, Any] = {
             "query": query,
@@ -296,6 +299,10 @@ class TorrentDownloaderClient(DownstreamClient):
             params["timeout_seconds"] = timeout_seconds
         if absolute is not None:
             params["absolute"] = absolute
+        if lower_quality:
+            params["lower_quality"] = _QUERY_TRUE
+        if any_seeders:
+            params["any_seeders"] = _QUERY_TRUE
         if prefer_multi_audio:
             params["prefer_multi_audio"] = _QUERY_TRUE
         if exclude:

@@ -76,6 +76,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await context.tidy.stop()
         context.library_list.stop()
+        await context.options_search.stop()
+        await context.group_answers.stop()
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

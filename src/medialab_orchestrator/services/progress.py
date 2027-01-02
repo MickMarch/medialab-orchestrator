@@ -91,12 +91,14 @@ async def with_progress(
     store: JobStore,
     torrent: TorrentDownloaderClient,
     with_stuck: bool = False,
+    last: dict[str, JobProgress] | None = None,
 ) -> list[JobView]:
     """Job views with live progress attached to active downloads, and when asked
     for also to those that need attention.
 
     No active job means no downstream call. A failed transfers read is logged
-    and the jobs are returned as stored.
+    and the jobs are returned as stored. ``last`` is filled with what the stuck ones
+    had and read when that happens: they stand still, and what arrived of them counts.
     """
     jobs = list(jobs)
     if not any(_active_hash(job, with_stuck) for job in jobs):
@@ -107,7 +109,7 @@ async def with_progress(
     except (AppException, TimeoutError) as exc:
         detail = exc.detail if isinstance(exc, AppException) else "no answer in time"
         app_logger.warning("Job progress skipped: %s", detail)
-        return [JobView.from_job(job) for job in jobs]
+        return [_with_last(job, last or {}) for job in jobs]
 
     views: list[JobView] = []
     for job in jobs:
@@ -120,4 +122,18 @@ async def with_progress(
         view = JobView.from_job(current)
         view.progress = job_progress(transfer)
         views.append(view)
+    if last is not None:
+        last.clear()
+        last.update({v.id: v.progress for v in views if v.progress and _is_still(v)})
     return views
+
+
+def _is_still(job: PipelineJob | JobView) -> bool:
+    return job.status is JobStatus.NEEDS_ATTENTION
+
+
+def _with_last(job: PipelineJob, last: dict[str, JobProgress]) -> JobView:
+    view = JobView.from_job(job)
+    if _is_still(job):
+        view.progress = last.get(job.id)
+    return view

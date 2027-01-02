@@ -45,6 +45,12 @@ def is_stuck(job: PipelineJob) -> bool:
 
 
 def _recovered(job: PipelineJob) -> AppException:
+    if job.status in (JobStatus.DISMISSED, JobStatus.DELETED):
+        return AppException(
+            status_code=fastapi_status.HTTP_409_CONFLICT,
+            code=ErrorCode.JOB_NOT_DONE,
+            detail="Already taken care of.",
+        )
     return AppException(
         status_code=fastapi_status.HTTP_409_CONFLICT,
         code=ErrorCode.JOB_NOT_DONE,

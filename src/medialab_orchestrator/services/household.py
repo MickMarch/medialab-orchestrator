@@ -240,6 +240,22 @@ class Household:
         people = self._bot_people.list_people()
         return next((p for p in people if p.discord_user_id == discord_user_id), None)
 
+    def is_still(self, asker: Asker) -> bool:
+        """Whether somebody may go on with what they started: that can take minutes."""
+        if asker.id is None:
+            return True
+        try:
+            if asker.is_from_discord and asker.discord_user_id:
+                role = self._from_discord(asker.discord_user_id).role
+            else:
+                person = self.people.get(asker.id)
+                if person.state is not PersonState.APPROVED or not person.is_enabled:
+                    return False
+                role = person.role
+        except (AppException, PersonNotFoundError):
+            return False
+        return role in (asker.role, Role.ADMIN)
+
     # What they may do
 
     def may_change(self, asker: Asker, media_type: MediaType, tmdb_id: int) -> bool:

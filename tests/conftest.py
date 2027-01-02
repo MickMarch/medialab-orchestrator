@@ -16,6 +16,7 @@ from medialab_contracts import (
     API_PREFIX,
     EMERGENCY_CALLER,
     PERSON_HEADER,
+    LibraryTitlesResponse,
     Role,
     ShowNumbering,
     ShowOrigin,
@@ -87,7 +88,11 @@ def torrent_client() -> AsyncMock:
 
 @pytest.fixture
 def jellyfin_client() -> AsyncMock:
-    return AsyncMock(spec=JellyfinClient)
+    """The library is empty unless a test says otherwise. Without an answer from the
+    start, the app's background reader could put a made-up one over the test's."""
+    client = AsyncMock(spec=JellyfinClient)
+    client.library_titles.return_value = LibraryTitlesResponse(titles=[])
+    return client
 
 
 @pytest.fixture
