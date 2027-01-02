@@ -382,8 +382,8 @@ wheels = [
 
 [[package]]
 name = "medialab-contracts"
-version = "2.24.0"
-source = { git = "https://github.com/MickMarch/medialab-contracts?tag=v2.24.0#2aefd25bc3236b20c6455581031511ac8544c3f5" }
+version = "2.24.1.dev1+g17c1f6d2a"
+source = { git = "https://github.com/MickMarch/medialab-contracts?branch=feat%2Fgroup-answers#17c1f6d2a2a66f8f4ae3924988805daf8e4098f1" }
 dependencies = [
     { name = "pydantic" },
 ]
@@ -416,7 +416,7 @@ requires-dist = [
     { name = "av", specifier = ">=16.0.0" },
     { name = "fastapi", specifier = ">=0.136.1" },
     { name = "httpx", specifier = ">=0.28.0" },
-    { name = "medialab-contracts", git = "https://github.com/MickMarch/medialab-contracts?tag=v2.24.0" },
+    { name = "medialab-contracts", git = "https://github.com/MickMarch/medialab-contracts?branch=feat%2Fgroup-answers" },
     { name = "parse-torrent-title", specifier = ">=2.8.2" },
     { name = "pydantic-settings", specifier = ">=2.14.2" },
     { name = "slowapi", specifier = ">=0.1.9" },

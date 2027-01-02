@@ -2,12 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Request, status
 from medialab_contracts import (
     LIBRARY_ITEM_ID_PATTERN,
     AttentionAction,
     AttentionResponse,
     AttentionResult,
+    GroupAnswerRequest,
+    MediaType,
 )
 
 from medialab_orchestrator.core.access import get_asker
@@ -47,6 +49,25 @@ async def deal_with(
     ctx: AppContext = Depends(get_context),
 ) -> AttentionResult:
     return await act(ctx, asker, item_id, action)
+
+
+@router.post(
+    "/titles/{media_type}/{tmdb_id}/attention/{action}",
+    response_model=AttentionResult,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="One answer for several items of a title. Its progress is on the card of the title.",
+)
+@limiter.limit(RATE_LIMIT_DEFAULT)
+async def deal_with_several(
+    request: Request,
+    media_type: MediaType,
+    tmdb_id: int,
+    action: AttentionAction,
+    body: GroupAnswerRequest,
+    asker: Asker = Depends(get_asker),
+    ctx: AppContext = Depends(get_context),
+) -> AttentionResult:
+    return await ctx.group_answers.start(asker, (media_type, tmdb_id), body.item_ids, action)
 
 
 @router.post(

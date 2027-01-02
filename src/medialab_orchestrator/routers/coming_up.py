@@ -86,7 +86,8 @@ async def coming_up(
     request: Request, asker: Asker = Depends(get_asker), ctx: AppContext = Depends(get_context)
 ) -> ComingUpResponse:
     page = await ctx.coming_up.current()
-    return page_for(page, ctx.household, items_for(ctx, asker, page.attention))
+    items = items_for(ctx, asker, page.attention)
+    return page_for(page, ctx.household, items, ctx.group_answers.seen_by(asker))
 
 
 @router.delete(
@@ -120,7 +121,8 @@ async def title_status(
 ) -> ComingUpCard:
     page = await ctx.coming_up.current()
     items = items_for(ctx, asker, page.attention)
-    card = status_for(page, ctx.household, items, media_type, tmdb_id)
+    runs = ctx.group_answers.seen_by(asker)
+    card = status_for(page, ctx.household, items, media_type, tmdb_id, runs)
     if card is None:
         raise AppException(
             status_code=fastapi_status.HTTP_404_NOT_FOUND,

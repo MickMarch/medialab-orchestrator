@@ -71,17 +71,17 @@ _SAME = {
 }
 """The button of one item gets another name once part of the title was added."""
 
-_STILL_STUCK = frozenset({JobStatus.FAILED, JobStatus.NEEDS_ATTENTION})
+STILL_STUCK = frozenset({JobStatus.FAILED, JobStatus.NEEDS_ATTENTION})
 
 
-def _conflict(detail: str) -> AppException:
+def conflict(detail: str) -> AppException:
     return AppException(
         status_code=fastapi_status.HTTP_409_CONFLICT, code=ErrorCode.INVALID_INPUT, detail=detail
     )
 
 
-def _taken_care_of() -> AppException:
-    return _conflict("Already taken care of.")
+def taken_care_of() -> AppException:
+    return conflict("Already taken care of.")
 
 
 async def attention_for(ctx: AppContext, asker: Asker) -> list[AttentionItem]:
@@ -92,16 +92,16 @@ async def act(
     ctx: AppContext, asker: Asker, item_id: str, action: AttentionAction
 ) -> AttentionResult:
     if item_id in ctx.attention.being_handled:
-        raise _taken_care_of()
+        raise taken_care_of()
     ctx.attention.being_handled.add(item_id)
     try:
         ctx.coming_up.forget()
         items = await attention_for(ctx, asker)
         item = next((i for i in items if i.id == item_id), None)
         if item is None or not {action, _SAME.get(action)} & set(item.actions):
-            raise _taken_care_of()
+            raise taken_care_of()
         if action in ATTENTION_CHOICES:
-            raise _conflict("This needs a choice first.")
+            raise conflict("This needs a choice first.")
         if action in _SEARCHING:
             # Several pressed in a row wait for each other instead of being refused.
             wait_when_refused()
@@ -118,7 +118,7 @@ async def act(
 def _job(ctx: AppContext, item: AttentionItem) -> PipelineJob:
     job = job_of(ctx, item)
     if job is None:
-        raise _taken_care_of()
+        raise taken_care_of()
     return job
 
 
@@ -134,7 +134,7 @@ async def _try_another(ctx: AppContext, asker: Asker, item: AttentionItem) -> st
         return await _other_copy(ctx, asker, item, stuck)
     except (NoOtherCopyError, OtherCopyTooLargeError) as exc:
         if asker.is_admin:
-            raise _conflict(str(exc)) from exc
+            raise conflict(str(exc)) from exc
         ctx.attention.ask_admin(item.id)
         return f"{exc} {admin_text(only_admin(ctx))}"
 
@@ -143,7 +143,7 @@ async def _other_copy(
     ctx: AppContext, asker: Asker, item: AttentionItem, stuck: PipelineJob
 ) -> str:
     job = await try_another_copy(ctx, asker, stuck, title=item.title)
-    if job.status in _STILL_STUCK:
+    if job.status in STILL_STUCK:
         return f"{scoped_title(item)} is still stuck. The other copy did not start."
     return f"Another copy of {scoped_title(item)} is on its way."
 
@@ -155,7 +155,7 @@ async def _try_again(ctx: AppContext, asker: Asker, item: AttentionItem) -> str:
         ctx.attention.forget(item.id)
         return f"Looking for {item.title} again."
     job = await retry_job(_job(ctx, item), store=ctx.store, torrent=ctx.torrent, worker=ctx.worker)
-    if job.status in _STILL_STUCK:
+    if job.status in STILL_STUCK:
         # The health poll goes on with it, and flags it again when that is no use.
         return f"{scoped_title(item)} did not work yet. It is tried a few more times."
     ctx.attention.forget(item.id)
@@ -199,7 +199,7 @@ async def _wrong_show(ctx: AppContext, asker: Asker, item: AttentionItem) -> str
 def _held(ctx: AppContext, item: AttentionItem) -> PipelineJob:
     job = _job(ctx, item)
     if not is_held(job):
-        raise _taken_care_of()
+        raise taken_care_of()
     return job
 
 

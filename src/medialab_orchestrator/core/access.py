@@ -65,6 +65,7 @@ ACCESS: dict[tuple[str, str], Access] = {
     # Each sees their own items, and an action is refused for any other.
     ("GET", "/attention"): Access.GENERAL,
     ("POST", "/attention/{item_id}/{action}"): Access.GENERAL,
+    ("POST", "/titles/{media_type}/{tmdb_id}/attention/{action}"): Access.GENERAL,
     ("GET", "/watchlist"): Access.GENERAL,
     ("GET", "/watchlist/upcoming"): Access.GENERAL,
     ("GET", "/watchlist/movie/{tmdb_id}/release"): Access.GENERAL,

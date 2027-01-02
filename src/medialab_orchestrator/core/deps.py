@@ -36,6 +36,7 @@ from medialab_orchestrator.store.releases import ReleaseStore
 from medialab_orchestrator.store.tidy import TidyStore
 
 if TYPE_CHECKING:
+    from medialab_orchestrator.services.group_answers import GroupAnswers
     from medialab_orchestrator.services.quick_add import QuickAdds
 
 
@@ -60,13 +61,16 @@ class AppContext:
     credentials: CredentialMonitor | None = None
     library_list: LibraryList = field(init=False)
     quick_adds: QuickAdds = field(init=False)
+    group_answers: GroupAnswers = field(init=False)
 
     def __post_init__(self) -> None:
         self.library_list = LibraryList(self.jellyfin)
         # Needs most of the context itself.
+        from medialab_orchestrator.services.group_answers import GroupAnswers
         from medialab_orchestrator.services.quick_add import QuickAdds
 
         self.quick_adds = QuickAdds(self)
+        self.group_answers = GroupAnswers(self)
 
     @property
     def limits(self) -> Limits:
