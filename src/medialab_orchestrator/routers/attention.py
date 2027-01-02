@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request, status
 from medialab_contracts import (
     LIBRARY_ITEM_ID_PATTERN,
+    AcceptFoundRequest,
     AttentionAction,
     AttentionResponse,
     AttentionResult,
@@ -119,10 +120,11 @@ async def accept_found(
     request: Request,
     media_type: MediaType,
     tmdb_id: int,
+    body: AcceptFoundRequest,
     asker: Asker = Depends(get_asker),
     ctx: AppContext = Depends(get_context),
 ) -> AttentionResult:
-    return await ctx.options_search.accept(asker, (media_type, tmdb_id))
+    return await ctx.options_search.accept(asker, (media_type, tmdb_id), body.search_id)
 
 
 @router.post(

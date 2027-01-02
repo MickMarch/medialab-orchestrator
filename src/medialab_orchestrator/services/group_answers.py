@@ -54,6 +54,7 @@ _OTHER_REASONS = "Other problems."
 _NOT_ALLOWED = "Whoever started this may not do it anymore."
 _TEXTS = {
     ErrorCode.DOWNSTREAM_UNAVAILABLE: "The downloader did not do it.",
+    ErrorCode.SOURCE_UNREACHABLE: "The site with the new copy did not answer.",
     ErrorCode.REDO_DELETION_FAILED: "The old download could not be deleted.",
 }
 """For those whose own text is for the log."""

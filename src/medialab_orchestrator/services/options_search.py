@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from medialab_contracts import (
     AttentionAction,
@@ -21,6 +22,7 @@ from medialab_contracts import (
     AttentionResult,
     BestDownloadRequest,
     FoundCopy,
+    MediaType,
     OptionsSearch,
     OptionsSearchRequest,
     SearchOption,
@@ -52,6 +54,8 @@ from medialab_orchestrator.services.group_answers import (
 from medialab_orchestrator.services.household import Asker
 from medialab_orchestrator.services.metadata import remember_titles, resolve_title_year
 from medialab_orchestrator.services.shows import running_job_ids
+from medialab_orchestrator.store import JobStatus
+from medialab_orchestrator.store.wishes import Wish
 
 if TYPE_CHECKING:
     from medialab_orchestrator.core.deps import AppContext
@@ -67,6 +71,7 @@ _DID_NOT_START = "The download did not start."
 class _Target:
     season: int | None
     episode: int | None
+    asked_at: datetime
     item: AttentionItem | None = None
     """The stuck download that the copy takes the place of."""
 
@@ -77,6 +82,8 @@ class _Search:
     name: str
     state: OptionsSearch
     copies: list[tuple[_Target, OtherCopy]] = field(default_factory=list)
+    failed: int = 0
+    """Those that could not be looked for."""
     ended_at: datetime | None = None
     task: asyncio.Task[None] | None = None
 
@@ -110,6 +117,7 @@ class OptionsSearches:
             raise conflict("Another search is still going on. Try again when it is done.")
         media_type, tmdb_id = title
         state = OptionsSearch(
+            id=uuid4().hex,
             media_type=media_type,
             tmdb_id=tmdb_id,
             title=name,
@@ -117,7 +125,7 @@ class OptionsSearches:
             total=len(targets),
         )
         search = _Search(title, name, state)
-        _describe(state)
+        _describe(search)
         self._search = search
         search.task = asyncio.create_task(self._look(search, targets))
         return AttentionResult(text=f"The search for {len(targets)} has started.")
@@ -133,10 +141,12 @@ class OptionsSearches:
         if self._search is not None:
             await _end(self._search)
 
-    async def accept(self, asker: Asker, title: TitleKey) -> AttentionResult:
+    async def accept(self, asker: Asker, title: TitleKey, search_id: str) -> AttentionResult:
         search = self._search
         if search is None or search.title != title or not search.is_usable:
             raise conflict("What was found is too old by now. Search again.")
+        if search.state.id != search_id:
+            raise conflict("There was another search since. Look at what it found first.")
         if search.state.is_running:
             raise conflict("The search is still going on.")
         if not search.copies:
@@ -157,50 +167,63 @@ class OptionsSearches:
         """What of it is still stuck or missing, in episode order."""
         ids = set(request.item_ids)
         targets, name = [], ""
+        # Jobs note whole seconds.
+        now = datetime.now(UTC).replace(microsecond=0)
         for item in await attention_for(self._ctx, asker):
             is_asked = item.id in ids and (item.media_type, item.tmdb_id) == title
             if is_asked and AttentionAction.TRY_ANOTHER in item.actions:
-                targets.append(_Target(item.season, item.episode, item))
+                targets.append(_Target(item.season, item.episode, now, item))
                 name = item.title
         asked = {(key.season, key.episode) for key in request.episodes}
         page = await self._ctx.coming_up.current()
         for card in (*page.downloading, *page.waiting, *page.ready, *page.others):
             if (card.media_type, card.tmdb_id) == title:
                 name = name or card.title
-                targets += [
-                    _Target(part.season, part.episode)
-                    for part in card.not_found
-                    if (part.season, part.episode) in asked
-                ]
+                for part in card.not_found:
+                    if (part.season, part.episode) in asked:
+                        wish = self._wish_for(title, part.season, part.episode)
+                        targets.append(
+                            _Target(part.season, wish.episode if wish else part.episode, now)
+                        )
         return sorted(targets, key=lambda t: (t.season or 0, t.episode or 0)), name
+
+    def _wish_for(self, title: TitleKey, season: int | None, episode: int | None) -> Wish | None:
+        """What was asked for by itself. A whole season is listed as its episode 0."""
+        media_type, tmdb_id = title
+        if media_type is not MediaType.SHOW:
+            return None
+        wishes = [w for w in self._ctx.quick_adds.wishes.all(tmdb_id) if w.season == season]
+        exact = next((w for w in wishes if w.episode == episode), None)
+        if exact is not None or episode:
+            return exact
+        return next((w for w in wishes if w.episode is None), None)
 
     async def _look(self, search: _Search, targets: list[_Target]) -> None:
         run_in_background()
         remember_titles()
         state = search.state
         try:
-            media_type, tmdb_id = search.title
-            known, year = await resolve_title_year(self._ctx.torrent, media_type, tmdb_id)
             for target in targets:
                 try:
-                    await self._look_for(search, target, known or search.name, year or None)
+                    await self._look_for(search, target)
                 except Exception as exc:  # noqa: BLE001 - the others are still looked for
                     app_logger.warning("No other copy looked for: %s", exc)
+                    search.failed += 1
                 state.done += 1
-                _describe(state)
+                _describe(search)
         finally:
             state.is_running = False
-            _describe(state)
+            _describe(search)
             search.ended_at = datetime.now(UTC)
 
-    async def _look_for(
-        self, search: _Search, target: _Target, name: str, year: int | None
-    ) -> None:
+    async def _look_for(self, search: _Search, target: _Target) -> None:
         ctx, (media_type, tmdb_id) = self._ctx, search.title
+        known, found_year = await resolve_title_year(ctx.torrent, media_type, tmdb_id)
+        year = found_year or None
         request = BestDownloadRequest(
             media_type=media_type,
             tmdb_id=tmdb_id,
-            title=name,
+            title=known or search.name,
             year=year,
             season=target.season,
             episode=target.episode,
@@ -214,9 +237,12 @@ class OptionsSearches:
             torrent=ctx.torrent,
         )
         options = search.state.options
+        failed = failed_for(ctx, media_type, tmdb_id, target.season, target.episode)
+        # Two stuck downloads of the same do not get the same copy.
+        taken = [copy.release_name for copy in search.state.found]
         found = await copies.pick(
             fallback=True,
-            exclude=failed_for(ctx, media_type, tmdb_id, target.season, target.episode),
+            exclude=[*failed, *taken],
             lower_quality=SearchOption.LOWER_QUALITY in options,
             any_seeders=SearchOption.FEWER_SHARERS in options,
         )
@@ -234,6 +260,7 @@ class OptionsSearches:
         resolution = found.get("resolution")
         search.state.found.append(
             FoundCopy(
+                item_id=target.item.id if target.item is not None else None,
                 season=target.season,
                 episode=target.episode,
                 release_name=download.release_name,
@@ -279,37 +306,66 @@ class OptionsSearches:
             for job in ctx.store.list_jobs_for_title(media_type, tmdb_id)
             if (job.season, job.episode) in (scope, (target.season, None), (None, None))
         ]
-        if running_job_ids(jobs):
+        # The list is read again only now and then, and may not know of it yet.
+        is_there = any(
+            job.status is JobStatus.DONE
+            and datetime.fromisoformat(job.updated_at) >= target.asked_at
+            for job in jobs
+        )
+        if is_there or running_job_ids(jobs):
             raise StepFailedError(_TAKEN_MEANWHILE)
-        item = ctx.watchlist.get(media_type, tmdb_id)
-        if item is None:
-            # It was taken off the list since.
-            raise taken_care_of()
+        if not await self._is_missing(title, target):
+            raise StepFailedError(_TAKEN_MEANWHILE)
+        item, wish = ctx.watchlist.get(media_type, tmdb_id), self._wish_for(title, *scope)
+        owner_id = item.added_by.id if item is not None and item.added_by else None
+        if owner_id is None and wish is not None:
+            owner_id = wish.owner_id
         job = create_submitted_job(
             ctx.store,
             copy.download,
-            added_by=item.added_by.id if item.added_by else asker.id,
+            added_by=owner_id or asker.id,
             size_bytes=copy.size_bytes,
             is_picked=True,
         )
+        if wish is not None:
+            # It is on its way now, or stuck like any other download.
+            ctx.quick_adds.wishes.drop(wish)
         job = await submit_job(
             job, copy.download, store=ctx.store, torrent=ctx.torrent, refuse_known=True
         )
-        if target.season is not None and target.episode is not None:
+        if item is not None and target.season is not None and target.episode is not None:
             # As one that Auto-download sent itself.
             ctx.watchlist.record_submission(tmdb_id, target.season, target.episode, job.id)
         if job.status in STILL_STUCK:
             raise StepFailedError(_DID_NOT_START)
 
+    async def _is_missing(self, title: TitleKey, target: _Target) -> bool:
+        """Still asked for and not there, as the page says now."""
+        self._ctx.coming_up.forget()
+        page = await self._ctx.coming_up.current()
+        scope = (
+            target.season,
+            0 if target.season is not None and target.episode is None else target.episode,
+        )
+        return any(
+            (part.season, part.episode) == scope
+            for card in (*page.downloading, *page.waiting, *page.ready, *page.others)
+            if (card.media_type, card.tmdb_id) == title
+            for part in card.not_found
+        )
 
-def _describe(search: OptionsSearch) -> None:
+
+def _describe(of: _Search) -> None:
+    search = of.state
     found, total = search.found, search.total
+    failed = f" {of.failed} could not be looked for. Try again later." if of.failed else ""
     if search.is_running:
         search.text = f"Looking for other copies: {search.done} of {total}"
         return
     search.text = f"Other copies found for {len(found)} of {total}"
     if not found:
-        search.details = "Nothing was found."
+        nothing = "" if of.failed == total else "Nothing was found."
+        search.details = f"{nothing}{failed}".strip()
         return
     counts = Counter(copy.resolution or "lower quality" for copy in found)
     which = ", ".join(f"{count} in {quality}" for quality, count in counts.items())
@@ -318,7 +374,7 @@ def _describe(search: OptionsSearch) -> None:
         search.details += (
             f" {arrived} of these had partly arrived. That part is deleted once you get them."
         )
-    search.details += (
+    search.details += failed + (
         " Search sites often list sharers that are gone, so some of these may not work either."
     )
 

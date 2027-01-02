@@ -21,6 +21,7 @@ from medialab_orchestrator.services.household import EMERGENCY, Asker
 from medialab_orchestrator.services.options_search import FOUND_FOR
 from medialab_orchestrator.store import JobStatus
 from medialab_orchestrator.store.watchlist import LookingFor, WantedEpisode
+from medialab_orchestrator.store.wishes import Wish
 
 TITLE = (MediaType.SHOW, SHOW)
 LOWER = [SearchOption.LOWER_QUALITY]
@@ -41,7 +42,9 @@ def copy(name="Severance.S02E01.480p", resolution="Other", seeders=12) -> dict:
 def copies(home, finds, monkeypatch):
     monkeypatch.setattr(group_answers, "STEP_EVERY_SECONDS", 0)
     finds(5)
-    home.torrent.pick_torrent.return_value = copy()
+    home.torrent.pick_torrent.side_effect = lambda *_, **more: copy(
+        f"Severance.S{more['season']}E{more['episode']}.480p"
+    )
     hashes = (f"{n:040x}" for n in range(100, 200))
     home.torrent.download.side_effect = lambda *_, **__: {"torrent_hash": next(hashes)}
     return home
@@ -68,8 +71,12 @@ async def look(home, *, jobs=(), episodes=(), options=None) -> None:
     await home.options_search._search.task
 
 
+def search_id(home) -> str:
+    return home.options_search._search.state.id
+
+
 async def get(home) -> str:
-    await home.options_search.accept(EMERGENCY, TITLE)
+    await home.options_search.accept(EMERGENCY, TITLE, search_id(home))
     await asyncio.gather(*home.group_answers._tasks)
     return home.group_answers.seen_by(EMERGENCY)[TITLE].text
 
@@ -138,7 +145,7 @@ async def test_nothing_is_deleted_without_a_vpn(home):
     await look(home, jobs=[show_job(home, episode=1)])
     home.torrent.vpn_bound.return_value = False
     with pytest.raises(AppException, match="no VPN"):
-        await home.options_search.accept(EMERGENCY, TITLE)
+        await home.options_search.accept(EMERGENCY, TITLE, search_id(home))
     assert state_of(home) is not None
 
 
@@ -155,17 +162,19 @@ async def test_one_search_that_fails_leaves_the_others(home, missing):
     await look(home, episodes=missing)
     state = state_of(home)
     assert (state.done, state.is_running, len(state.found)) == (2, False, 1)
+    assert " 1 could not be looked for." in state.details
 
 
 async def test_nothing_found_and_too_old(home, missing):
+    home.torrent.pick_torrent.side_effect = None
     home.torrent.pick_torrent.return_value = None
     await look(home, episodes=missing)
     with pytest.raises(AppException, match="Nothing was found"):
-        await home.options_search.accept(EMERGENCY, TITLE)
+        await home.options_search.accept(EMERGENCY, TITLE, search_id(home))
     home.options_search._search.ended_at -= FOUND_FOR + timedelta(seconds=1)
     assert state_of(home) is None
     with pytest.raises(AppException, match="too old"):
-        await home.options_search.accept(EMERGENCY, TITLE)
+        await home.options_search.accept(EMERGENCY, TITLE, search_id(home))
 
 
 async def test_one_at_a_time_and_it_can_be_ended(home, missing):
@@ -182,7 +191,7 @@ async def test_one_at_a_time_and_it_can_be_ended(home, missing):
     with pytest.raises(AppException, match="still going on"):
         await home.options_search.start(EMERGENCY, TITLE, request)
     with pytest.raises(AppException, match="still going on"):
-        await home.options_search.accept(EMERGENCY, TITLE)
+        await home.options_search.accept(EMERGENCY, TITLE, search_id(home))
     task = home.options_search._search.task
     await home.options_search.forget(TITLE)
     assert task.done() and state_of(home) is None
@@ -210,3 +219,66 @@ def test_only_for_an_admin(call, home, missing):
     assert not listed[ALEX]["can_search"] and listed[ALEX]["search"] is None
     assert call(SAM, "POST", PATH, json={"options": ["lower_quality"]}).status_code == 422
     assert call(SAM, "DELETE", PATH).status_code == 200
+
+
+async def test_a_search_that_did_not_work_says_so(home, missing):
+    home.torrent.tmdb_detail.side_effect = AppException(502, ErrorCode.DOWNSTREAM_UNAVAILABLE, "x")
+    await look(home, episodes=missing)
+    assert state_of(home).details == "2 could not be looked for. Try again later."
+
+
+async def test_one_that_arrived_meanwhile_is_not_fetched_again(home, missing):
+    await look(home, episodes=missing)
+    other = show_job(home, season=1, episode=1)
+    home.store.update_job(other.id, status=JobStatus.DONE)
+    assert "1 of 2. 1: Already on its way or in the library." in await get(home)
+    assert home.torrent.download.await_count == 1
+
+
+async def test_only_what_was_seen_is_accepted(home, missing):
+    await look(home, episodes=missing)
+    seen = search_id(home)
+    await look(home, episodes=missing)
+    with pytest.raises(AppException, match="another search since"):
+        await home.options_search.accept(EMERGENCY, TITLE, seen)
+    home.torrent.download.assert_not_awaited()
+
+
+def wish_for(home, season: int, episode: int | None) -> None:
+    wish = Wish(SHOW, season, episode, "Severance", 2022, ALEX, True, datetime.now(UTC))
+    home.quick_adds.wishes.ask([wish])
+    home.quick_adds.wishes.missed(wish, MissReason.FEW_SHARERS)
+
+
+@pytest.mark.parametrize(("listed", "episode"), [(4, 4), (0, None), (0, 0)])
+async def test_what_was_added_by_itself(home, listed, episode):
+    wish_for(home, 1, episode)
+    await look(home, episodes=[EpisodeKey(season=1, episode=listed)])
+    asked = home.torrent.pick_torrent.await_args.kwargs
+    assert (asked["season"], asked["episode"]) == (1, episode)
+    assert await get(home) == "Another copy is on its way: 1 of 1."
+    [job] = home.store.list_jobs_for_title(*TITLE)
+    assert (job.season, job.episode, job.added_by) == (1, episode, ALEX)
+    assert home.quick_adds.wishes.all() == []
+
+
+async def test_what_was_undone_meanwhile_is_not_fetched(home):
+    wish_for(home, 1, 4)
+    await look(home, episodes=[EpisodeKey(season=1, episode=4)])
+    home.quick_adds.wishes.drop(home.quick_adds.wishes.all()[0])
+    assert "0 of 1" in await get(home)
+    home.torrent.download.assert_not_awaited()
+
+
+async def test_two_of_the_same_get_different_copies(home):
+    jobs = [show_job(home, episode=1, torrent_hash=h * 40) for h in "12"]
+    await look(home, jobs=jobs)
+    first = state_of(home).found[0].release_name
+    assert first in home.torrent.pick_torrent.await_args.kwargs["exclude"]
+
+
+async def test_an_unreachable_site_costs_one_and_not_all(home):
+    jobs = [show_job(home, episode=n, torrent_hash=f"{n}" * 40) for n in (1, 2, 3)]
+    await look(home, jobs=jobs)
+    home.torrent.download.side_effect = AppException(502, ErrorCode.SOURCE_UNREACHABLE, "x")
+    assert "1: The site with the new copy did not answer. The other 2" in await get(home)
