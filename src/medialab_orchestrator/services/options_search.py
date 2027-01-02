@@ -72,6 +72,8 @@ class _Target:
     season: int | None
     episode: int | None
     asked_at: datetime
+    is_wish: bool = False
+    """Asked for by itself, and not as part of a title on the list."""
     item: AttentionItem | None = None
     """The stuck download that the copy takes the place of."""
 
@@ -172,7 +174,7 @@ class OptionsSearches:
         for item in await attention_for(self._ctx, asker):
             is_asked = item.id in ids and (item.media_type, item.tmdb_id) == title
             if is_asked and AttentionAction.TRY_ANOTHER in item.actions:
-                targets.append(_Target(item.season, item.episode, now, item))
+                targets.append(_Target(item.season, item.episode, now, item=item))
                 name = item.title
         asked = {(key.season, key.episode) for key in request.episodes}
         page = await self._ctx.coming_up.current()
@@ -182,9 +184,8 @@ class OptionsSearches:
                 for part in card.not_found:
                     if (part.season, part.episode) in asked:
                         wish = self._wish_for(title, part.season, part.episode)
-                        targets.append(
-                            _Target(part.season, wish.episode if wish else part.episode, now)
-                        )
+                        episode = wish.episode if wish else part.episode
+                        targets.append(_Target(part.season, episode, now, is_wish=wish is not None))
         return sorted(targets, key=lambda t: (t.season or 0, t.episode or 0)), name
 
     def _wish_for(self, title: TitleKey, season: int | None, episode: int | None) -> Wish | None:
@@ -301,6 +302,10 @@ class OptionsSearches:
     ) -> None:
         ctx, (media_type, tmdb_id) = self._ctx, title
         scope = target.season, target.episode
+        if not await self._is_missing(title, target):
+            raise StepFailedError(_TAKEN_MEANWHILE)
+        # Nothing is awaited from here until the job is there: an undo or Auto-download
+        # could come in between.
         jobs = [
             job
             for job in ctx.store.list_jobs_for_title(media_type, tmdb_id)
@@ -314,12 +319,12 @@ class OptionsSearches:
         )
         if is_there or running_job_ids(jobs):
             raise StepFailedError(_TAKEN_MEANWHILE)
-        if not await self._is_missing(title, target):
-            raise StepFailedError(_TAKEN_MEANWHILE)
         item, wish = ctx.watchlist.get(media_type, tmdb_id), self._wish_for(title, *scope)
-        owner_id = item.added_by.id if item is not None and item.added_by else None
-        if owner_id is None and wish is not None:
-            owner_id = wish.owner_id
+        if wish is None and (target.is_wish or item is None):
+            raise taken_care_of()
+        owner_id = wish.owner_id if wish is not None else None
+        if owner_id is None and item is not None and item.added_by is not None:
+            owner_id = item.added_by.id
         job = create_submitted_job(
             ctx.store,
             copy.download,

@@ -282,3 +282,39 @@ async def test_an_unreachable_site_costs_one_and_not_all(home):
     await look(home, jobs=jobs)
     home.torrent.download.side_effect = AppException(502, ErrorCode.SOURCE_UNREACHABLE, "x")
     assert "1: The site with the new copy did not answer. The other 2" in await get(home)
+
+
+async def test_an_undo_while_the_page_is_read_counts(home, monkeypatch):
+    wish_for(home, 1, 4)
+    await look(home, episodes=[EpisodeKey(season=1, episode=4)])
+
+    async def undone(*_):
+        home.quick_adds.wishes.drop(home.quick_adds.wishes.all()[0])
+        return True
+
+    monkeypatch.setattr(home.options_search, "_is_missing", undone)
+    assert "0 of 1" in await get(home)
+    home.torrent.download.assert_not_awaited()
+
+
+async def test_a_download_that_starts_while_the_page_is_read_counts(home, monkeypatch):
+    wish_for(home, 1, 4)
+    await look(home, episodes=[EpisodeKey(season=1, episode=4)])
+
+    async def started(*_):
+        job = show_job(home, season=1, episode=4)
+        home.store.update_job(job.id, status=JobStatus.DOWNLOADING)
+        return True
+
+    monkeypatch.setattr(home.options_search, "_is_missing", started)
+    assert "0 of 1. 1: Already on its way" in await get(home)
+    assert len(home.quick_adds.wishes.all()) == 1
+
+
+async def test_it_goes_to_whoever_asked_for_the_episode(home):
+    follow_show(home, SAM)
+    wish_for(home, 2, 4)
+    await look(home, episodes=[EpisodeKey(season=2, episode=4)])
+    await get(home)
+    [job] = home.store.list_jobs_for_title(*TITLE)
+    assert job.added_by == ALEX
