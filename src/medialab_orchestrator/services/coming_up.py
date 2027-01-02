@@ -22,6 +22,7 @@ from medialab_contracts import (
     FollowedTitle,
     FollowLevel,
     GroupRun,
+    JobProgress,
     MediaType,
     MissedPart,
     MovieStage,
@@ -299,6 +300,7 @@ def page_for(
             ("ready", page.ready),
         )
     }
+    shown = {(card.media_type, card.tmdb_id) for cards in seen.values() for card in cards}
     needs_you = [card for cards in seen.values() for card in cards if _needs_them(card)]
     return ComingUpResponse(
         attention=attention,
@@ -306,6 +308,7 @@ def page_for(
         **{name: [c for c in cards if not _needs_them(c)] for name, cards in seen.items()},
         out_now=[viewer.name(title) for title in page.out_now],
         not_out=_each(page.not_out, viewer.name),
+        other_runs=[run for title, run in going_on.runs.items() if title not in shown],
     )
 
 
@@ -549,6 +552,7 @@ class ComingUpReader:
         torrent_client: TorrentDownloaderClient,
     ) -> None:
         self._store = store
+        self._last_progress: dict[str, JobProgress] = {}
         self._limit_requests = LimitRequestStore(store)
         self._wishes = WishStore(store)
         self._watchlist = watchlist
@@ -612,7 +616,13 @@ class ComingUpReader:
         done = {job.id: job for job in jobs if job.status is JobStatus.DONE}
         shown = [job for job in jobs if job.status not in SETTLED_STATUSES]
         shown += [done[job_id] for job_id in finished if job_id in done]
-        return await with_progress(shown, store=self._store, torrent=self._torrent, with_stuck=True)
+        return await with_progress(
+            shown,
+            store=self._store,
+            torrent=self._torrent,
+            with_stuck=True,
+            last=self._last_progress,
+        )
 
     def _add_shows(self, page: _Page, jobs: list[JobView], finished: dict[str, datetime]) -> None:
         """How many episodes a show still wants. That is from when it was last read,

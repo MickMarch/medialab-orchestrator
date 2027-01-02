@@ -33,7 +33,11 @@ _ITEM_ID_MAX_LENGTH = 100
 async def attention(
     request: Request, asker: Asker = Depends(get_asker), ctx: AppContext = Depends(get_context)
 ) -> AttentionResponse:
-    return AttentionResponse(items=await attention_for(ctx, asker))
+    return AttentionResponse(
+        items=await attention_for(ctx, asker),
+        can_search=asker.is_admin,
+        search=next(iter(ctx.options_search.seen_by(asker).values()), None),
+    )
 
 
 @router.post(

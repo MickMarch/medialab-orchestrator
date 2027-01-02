@@ -16,6 +16,7 @@ from medialab_contracts import (
 from test_attention import follow_show, show_job
 
 from medialab_orchestrator.core.errors import AppException, ErrorCode
+from medialab_orchestrator.services import group_answers
 from medialab_orchestrator.services.household import EMERGENCY, Asker
 from medialab_orchestrator.services.options_search import FOUND_FOR
 from medialab_orchestrator.store import JobStatus
@@ -37,7 +38,8 @@ def copy(name="Severance.S02E01.480p", resolution="Other", seeders=12) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def copies(home, finds):
+def copies(home, finds, monkeypatch):
+    monkeypatch.setattr(group_answers, "STEP_EVERY_SECONDS", 0)
     finds(5)
     home.torrent.pick_torrent.return_value = copy()
     hashes = (f"{n:040x}" for n in range(100, 200))
@@ -92,6 +94,9 @@ async def test_it_only_looks(home, options, asked):
     assert job.torrent_hash in more["exclude"]
     [found] = state_of(home).found
     assert (found.season, found.episode, found.seeders, found.resolution) == (2, 1, 12, None)
+    state = state_of(home)
+    assert state.text == "Other copies found for 1 of 1"
+    assert state.details.startswith("0.3 GB: 1 in lower quality. Search sites")
     assert home.store.get_job_by_id(job.id).status is JobStatus.NEEDS_ATTENTION
     home.torrent.download.assert_not_awaited()
 
@@ -127,6 +132,14 @@ async def test_a_stuck_one_that_recovered_is_left_alone(home):
     assert "0 of 1" in await get(home)
     assert home.store.get_job_by_id(job.id).status is JobStatus.DOWNLOADING
     home.torrent.download.assert_not_awaited()
+
+
+async def test_nothing_is_deleted_without_a_vpn(home):
+    await look(home, jobs=[show_job(home, episode=1)])
+    home.torrent.vpn_bound.return_value = False
+    with pytest.raises(AppException, match="no VPN"):
+        await home.options_search.accept(EMERGENCY, TITLE)
+    assert state_of(home) is not None
 
 
 async def test_a_title_that_left_the_list_gets_nothing(home, missing):
@@ -192,5 +205,8 @@ def test_only_for_an_admin(call, home, missing):
     assert state_of(home, Asker(id=ALEX, role=Role.GENERAL)) is None
     assert call(SAM, "POST", PATH, json=body).status_code == 202
     assert call(SAM, "GET", f"/titles/show/{SHOW}/status").json()["search"]["total"] == 1
+    listed = {who: call(who, "GET", "/attention").json() for who in (SAM, ALEX)}
+    assert listed[SAM]["can_search"] and listed[SAM]["search"]["tmdb_id"] == SHOW
+    assert not listed[ALEX]["can_search"] and listed[ALEX]["search"] is None
     assert call(SAM, "POST", PATH, json={"options": ["lower_quality"]}).status_code == 422
     assert call(SAM, "DELETE", PATH).status_code == 200

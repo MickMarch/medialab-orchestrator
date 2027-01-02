@@ -4,12 +4,12 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from household_helpers import ALEX, KIM, SAM, SHOW, stuck_job
+from household_helpers import ALEX, KIM, SAM, SHOW, account, stuck_job
 from medialab_contracts import AttentionAction, MediaType, Role
 from test_attention import show_job
 
 from medialab_orchestrator.clients.pace import is_background
-from medialab_orchestrator.core.errors import AppException
+from medialab_orchestrator.core.errors import AppException, ErrorCode
 from medialab_orchestrator.services import group_answers
 from medialab_orchestrator.services.household import EMERGENCY, Asker
 from medialab_orchestrator.store import JobStatus
@@ -18,7 +18,8 @@ TITLE = (MediaType.SHOW, SHOW)
 
 
 @pytest.fixture(autouse=True)
-def found(home, finds):
+def found(home, finds, monkeypatch):
+    monkeypatch.setattr(group_answers, "STEP_EVERY_SECONDS", 0)
     finds(5)
     home.jellyfin.scan.return_value = None
     return home
@@ -66,7 +67,7 @@ def test_one_episode_is_no_group(call, home):
 async def test_giving_up_all_of_them(home):
     jobs = episodes(home, 1, 2, 3)
     left = episodes(home, 4)
-    assert await answer(home, jobs, AttentionAction.GIVE_UP) == "Working on 3."
+    assert await answer(home, jobs, AttentionAction.GIVE_UP) == "Started for 3."
     assert all(home.store.get_job_by_id(j.id).status is JobStatus.DISMISSED for j in jobs)
     assert home.store.get_job_by_id(left[0].id).status is JobStatus.NEEDS_ATTENTION
     run = run_of(home)
@@ -116,7 +117,7 @@ async def test_what_changed_meanwhile_is_left_out(home):
     jobs = episodes(home, 1, 2, 3)
     home.store.update_job(jobs[0].id, status=JobStatus.DONE)
     text = await answer(home, jobs, AttentionAction.GIVE_UP)
-    assert text == "Working on 2. 1 changed meanwhile and is left out."
+    assert text == "Started for 2. 1 changed meanwhile and is left out."
     assert home.store.get_job_by_id(jobs[0].id).status is JobStatus.DONE
 
 
@@ -141,12 +142,107 @@ async def test_one_at_a_time_for_a_title(home, mocker):
 
 
 async def test_stopping_medialab_ends_it(home, mocker):
+    mocker.patch.object(group_answers, "STOPS_WITHIN_SECONDS", 0)
     jobs = episodes(home, 1, 2)
     mocker.patch.object(group_answers, "act", mocker.AsyncMock(side_effect=asyncio.Event().wait))
     await home.group_answers.start(EMERGENCY, TITLE, ids(jobs), AttentionAction.GIVE_UP)
     await asyncio.sleep(0)
     await home.group_answers.stop()
     assert not run_of(home).is_running
+
+
+async def test_what_is_being_done_is_finished_before_medialab_stops(home, mocker):
+    jobs = episodes(home, 1, 2)
+    go_on, done = asyncio.Event(), []
+
+    async def act(ctx, asker, item_id, action):
+        await go_on.wait()
+        done.append(item_id)
+
+    mocker.patch.object(group_answers, "act", act)
+    alex = Asker(id=ALEX, role=Role.GENERAL)
+    await home.group_answers.start(alex, TITLE, ids(jobs), AttentionAction.ASK_ADMIN)
+    await asyncio.sleep(0)
+    stopping = asyncio.create_task(home.group_answers.stop())
+    await asyncio.sleep(0)
+    go_on.set()
+    await stopping
+    assert len(done) == 1
+    assert run_of(home).text == "An admin is asked: 1 of 2. The other 1 were left as they are."
+
+
+async def test_somebody_who_was_removed_goes_no_further(home, mocker):
+    jobs = episodes(home, 1, 2, 3)
+    alex = Asker(id=ALEX, role=Role.GENERAL)
+
+    async def act(*args):
+        home.household.people.remove(ALEX)
+
+    mocker.patch.object(group_answers, "act", act)
+    await answer(home, jobs, AttentionAction.ASK_ADMIN, alex)
+    text = "An admin is asked: 1 of 3. 2: Whoever started this may not do it anymore."
+    assert run_of(home).text == text
+
+
+async def test_an_admin_who_is_none_anymore(home):
+    people = home.household.people
+    people.arrived(account(KIM, "Kim"))
+    people.approve(KIM, Role.ADMIN)
+    kim = Asker(id=KIM, role=Role.ADMIN)
+    assert home.household.is_still(kim)
+    people.set_role(KIM, Role.GENERAL)
+    assert not home.household.is_still(kim)
+
+
+async def test_a_refusal_for_all_leaves_the_others(home):
+    jobs = episodes(home, 1, 2, 3)
+    home.torrent.download.side_effect = AppException(
+        502, ErrorCode.DOWNSTREAM_UNAVAILABLE, "torrent-downloader returned 503."
+    )
+    await answer(home, jobs, AttentionAction.TRY_ANOTHER)
+    states = [home.store.get_job_by_id(job.id).status for job in jobs]
+    assert states.count(JobStatus.NEEDS_ATTENTION) == 2
+    assert run_of(home).text == (
+        "Another copy is on its way: 0 of 3. 1: The downloader did not do it."
+        " The other 2 were left as they are."
+    )
+
+
+async def test_nothing_starts_without_a_vpn(home):
+    home.torrent.vpn_bound.return_value = False
+    with pytest.raises(AppException, match="no VPN"):
+        await answer(home, episodes(home, 1, 2), AttentionAction.TRY_ANOTHER)
+
+
+async def test_a_general_user_hears_that_an_admin_has_it_now(home):
+    home.torrent.pick_torrent.return_value = None
+    alex = Asker(id=ALEX, role=Role.GENERAL)
+    await answer(home, episodes(home, 1, 2), AttentionAction.TRY_ANOTHER, alex)
+    text = run_of(home).text
+    assert "0 of 2. 2: No other good copy can be found right now. " in text and "Sam" in text
+
+
+async def test_few_reasons_and_no_ids(home, mocker):
+    jobs = episodes(home, 1, 2, 3, 4, 5)
+    errors = [AppException(409, ErrorCode.INVALID_INPUT, f"Reason {n}.") for n in range(4)]
+    errors.append(AppException(502, ErrorCode.REDO_DELETION_FAILED, f"Deleting {'a' * 32} failed"))
+    mocker.patch.object(group_answers, "act", mocker.AsyncMock(side_effect=errors))
+    await answer(home, jobs, AttentionAction.GIVE_UP)
+    text = run_of(home).text
+    assert "a" * 32 not in text and text.endswith("2: Other problems.")
+
+
+async def test_the_title_is_looked_up_once(home):
+    home.torrent.download.side_effect = [{"torrent_hash": h * 40} for h in "ef"]
+    await answer(home, episodes(home, 1, 2), AttentionAction.TRY_ANOTHER)
+    assert home.torrent.tmdb_detail.await_count == 1
+
+
+async def test_what_came_of_a_title_without_a_card(call, home):
+    await answer(home, episodes(home, 1, 2), AttentionAction.GIVE_UP)
+    [run] = call(SAM, "GET", "/coming-up").json()["other_runs"]
+    assert (run["title"], run["text"]) == ("Severance", "Given up: 2 of 2.")
+    assert call(ALEX, "GET", "/coming-up").json()["other_runs"] == []
 
 
 async def test_who_hears_about_it_and_for_how_long(home):
@@ -171,7 +267,7 @@ def test_only_what_is_theirs_and_offered(call, home):
 def test_the_answer_comes_at_once(call, home):
     answered = post(call, episodes(home, 1, 2), "give_up")
     assert answered.status_code == 202, answered.text
-    assert (answered.status_code, answered.json()["text"]) == (202, "Working on 2.")
+    assert (answered.status_code, answered.json()["text"]) == (202, "Started for 2.")
 
 
 def test_a_movie_is_no_part_of_it(call, home):

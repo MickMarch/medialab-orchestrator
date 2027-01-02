@@ -209,6 +209,21 @@ class TestSharedRule:
         await progress.with_progress([job], store=store, torrent=torrent_client)
         spy.assert_called_once()
 
+    async def test_what_arrived_of_a_stuck_one_is_kept(self, store, torrent_client: AsyncMock):
+        job = _seed(store, JobStatus.NEEDS_ATTENTION)
+        last: dict = {}
+
+        async def read():
+            return await progress.with_progress(
+                [job], store=store, torrent=torrent_client, with_stuck=True, last=last
+            )
+
+        torrent_client.transfers.return_value = {"data": [_transfer()]}
+        [before] = await read()
+        torrent_client.transfers.side_effect = TimeoutError
+        [after] = await read()
+        assert before.progress is not None and after.progress == before.progress
+
     def test_rule_is_forward_only(self, store: JobStore):
         job = _seed(store, JobStatus.DOWNLOADING)
         before = store.get_job_by_id(job.id).updated_at

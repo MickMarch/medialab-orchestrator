@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -34,7 +35,7 @@ from medialab_orchestrator.services.attention_desk import (
     conflict,
     taken_care_of,
 )
-from medialab_orchestrator.services.attention_items import job_of
+from medialab_orchestrator.services.attention_items import job_of, size_text
 from medialab_orchestrator.services.best_download import CopySearch, preferred_resolution
 from medialab_orchestrator.services.download import (
     create_submitted_job,
@@ -42,9 +43,14 @@ from medialab_orchestrator.services.download import (
     pick_size,
     submit_job,
 )
-from medialab_orchestrator.services.group_answers import StepFailedError, TitleKey
+from medialab_orchestrator.services.group_answers import (
+    StepFailedError,
+    TitleKey,
+    refuse_without_vpn,
+    stops_when_refused,
+)
 from medialab_orchestrator.services.household import Asker
-from medialab_orchestrator.services.metadata import resolve_title_year
+from medialab_orchestrator.services.metadata import remember_titles, resolve_title_year
 from medialab_orchestrator.services.shows import running_job_ids
 
 if TYPE_CHECKING:
@@ -102,10 +108,19 @@ class OptionsSearches:
         # Nothing is awaited from here on, so that two presses cannot both start.
         if self._search is not None and self._search.state.is_running:
             raise conflict("Another search is still going on. Try again when it is done.")
-        search = _Search(title, name, OptionsSearch(options=request.options, total=len(targets)))
+        media_type, tmdb_id = title
+        state = OptionsSearch(
+            media_type=media_type,
+            tmdb_id=tmdb_id,
+            title=name,
+            options=request.options,
+            total=len(targets),
+        )
+        search = _Search(title, name, state)
+        _describe(state)
         self._search = search
         search.task = asyncio.create_task(self._look(search, targets))
-        return AttentionResult(text=f"Looking for other copies of {len(targets)}.")
+        return AttentionResult(text=f"The search for {len(targets)} has started.")
 
     async def forget(self, title: TitleKey) -> AttentionResult:
         search = self._search
@@ -126,10 +141,13 @@ class OptionsSearches:
             raise conflict("The search is still going on.")
         if not search.copies:
             raise conflict("Nothing was found.")
+        await refuse_without_vpn(self._ctx)
+        if self._search is not search:
+            raise taken_care_of()
         steps = [partial(self._get, asker, title, *found) for found in search.copies]
-        self._ctx.group_answers.begin(asker, title, AttentionAction.TRY_ANOTHER, steps)
+        self._ctx.group_answers.begin(asker, title, search.name, AttentionAction.TRY_ANOTHER, steps)
         self._search = None
-        return AttentionResult(text=f"Getting {len(steps)}.")
+        return AttentionResult(text=f"Started for {len(steps)}.")
 
     # Looking
 
@@ -158,6 +176,7 @@ class OptionsSearches:
 
     async def _look(self, search: _Search, targets: list[_Target]) -> None:
         run_in_background()
+        remember_titles()
         state = search.state
         try:
             media_type, tmdb_id = search.title
@@ -168,8 +187,10 @@ class OptionsSearches:
                 except Exception as exc:  # noqa: BLE001 - the others are still looked for
                     app_logger.warning("No other copy looked for: %s", exc)
                 state.done += 1
+                _describe(state)
         finally:
             state.is_running = False
+            _describe(state)
             search.ended_at = datetime.now(UTC)
 
     async def _look_for(
@@ -226,10 +247,11 @@ class OptionsSearches:
     # Getting what was found
 
     async def _get(self, asker: Asker, title: TitleKey, target: _Target, copy: OtherCopy) -> None:
-        if target.item is None:
-            await self._get_missing(asker, title, target, copy)
-        else:
-            await self._replace(target.item, copy)
+        with stops_when_refused(self._ctx, title, (target.season, target.episode)):
+            if target.item is None:
+                await self._get_missing(asker, title, target, copy)
+            else:
+                await self._replace(target.item, copy)
         self._ctx.coming_up.forget()
 
     async def _replace(self, item: AttentionItem, copy: OtherCopy) -> None:
@@ -278,6 +300,27 @@ class OptionsSearches:
             ctx.watchlist.record_submission(tmdb_id, target.season, target.episode, job.id)
         if job.status in STILL_STUCK:
             raise StepFailedError(_DID_NOT_START)
+
+
+def _describe(search: OptionsSearch) -> None:
+    found, total = search.found, search.total
+    if search.is_running:
+        search.text = f"Looking for other copies: {search.done} of {total}"
+        return
+    search.text = f"Other copies found for {len(found)} of {total}"
+    if not found:
+        search.details = "Nothing was found."
+        return
+    counts = Counter(copy.resolution or "lower quality" for copy in found)
+    which = ", ".join(f"{count} in {quality}" for quality, count in counts.items())
+    search.details = f"{size_text(sum(copy.size_bytes for copy in found))}: {which}."
+    if arrived := sum(copy.arrived > 0 for copy in found):
+        search.details += (
+            f" {arrived} of these had partly arrived. That part is deleted once you get them."
+        )
+    search.details += (
+        " Search sites often list sharers that are gone, so some of these may not work either."
+    )
 
 
 async def _end(search: _Search) -> None:

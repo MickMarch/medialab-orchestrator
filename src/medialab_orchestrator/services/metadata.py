@@ -8,6 +8,7 @@ year, with movies and shows using TMDB's own field names.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import PTN
@@ -18,6 +19,15 @@ from medialab_orchestrator.clients import TorrentDownloaderClient
 from medialab_orchestrator.core.errors import AppException, ErrorCode
 
 _YEAR_LENGTH = 4
+
+_seen: ContextVar[dict[tuple[MediaType, int], tuple[str, int]] | None] = ContextVar(
+    "seen_titles", default=None
+)
+
+
+def remember_titles() -> None:
+    """From here on this task asks once per title: it does the same for many episodes."""
+    _seen.set({})
 
 
 ORPHAN_TMDB_ID = 0
@@ -74,5 +84,11 @@ async def resolve_title_year(
     client: TorrentDownloaderClient, media_type: MediaType, tmdb_id: int
 ) -> tuple[str, int]:
     """Fetch TMDB detail and extract ``(title, year)``."""
+    seen = _seen.get()
+    if seen is not None and (media_type, tmdb_id) in seen:
+        return seen[media_type, tmdb_id]
     detail = await client.tmdb_detail(media_type, tmdb_id)
-    return extract_title_year(media_type, detail)
+    found = extract_title_year(media_type, detail)
+    if seen is not None:
+        seen[media_type, tmdb_id] = found
+    return found
