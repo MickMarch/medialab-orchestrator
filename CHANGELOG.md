@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.32.0] - 2027-01-01
+
 ### Added
 
 - `POST /titles/{type}/{id}/attention/{action}`: one answer for everything of a title that is stuck for the same reason. It is carried out in the background, with its progress on the card (MickMarch/medialab#286).
