@@ -382,8 +382,8 @@ wheels = [
 
 [[package]]
 name = "medialab-contracts"
-version = "2.24.1.dev1+g17c1f6d2a"
-source = { git = "https://github.com/MickMarch/medialab-contracts?branch=feat%2Fgroup-answers#17c1f6d2a2a66f8f4ae3924988805daf8e4098f1" }
+version = "2.24.1.dev2+g4ebc09dc5"
+source = { git = "https://github.com/MickMarch/medialab-contracts?branch=feat%2Fgroup-answers#4ebc09dc591a7a1a35d6e18ce268dca4c1d5498b" }
 dependencies = [
     { name = "pydantic" },
 ]

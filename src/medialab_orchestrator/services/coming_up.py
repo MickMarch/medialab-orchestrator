@@ -12,9 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from medialab_contracts import (
-    GROUP_ACTIONS,
     AddedBy,
-    AttentionAction,
     AttentionCause,
     AttentionItem,
     AttentionKind,
@@ -37,6 +35,7 @@ from medialab_contracts import (
     UpcomingResponse,
     WatchlistItem,
     WatchlistKind,
+    shared_actions,
 )
 
 from medialab_orchestrator.clients import TorrentDownloaderClient
@@ -128,15 +127,10 @@ def groups_of(items: Iterable[AttentionItem]) -> list[StuckGroup]:
     for item in items:
         by_reason.setdefault(item.reason or StuckReason.OTHER, []).append(item)
     groups = [
-        StuckGroup(reason=reason, items=found, actions=_shared_actions(found))
+        StuckGroup(reason=reason, items=found, actions=shared_actions(found))
         for reason, found in by_reason.items()
     ]
     return sorted(groups, key=lambda g: (not any(i.actions for i in g.items), -len(g.items)))
-
-
-def _shared_actions(items: list[AttentionItem]) -> list[AttentionAction]:
-    offered = Counter(action for item in items for action in item.actions)
-    return [action for action in GROUP_ACTIONS if offered[action] > 1]
 
 
 def is_stuck(job: JobView) -> bool:
